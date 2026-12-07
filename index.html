@@ -1218,7 +1218,64 @@
   <!-- ==================== LABS TAB (LAYER 3 HARDWARE MISUSE) ==================== -->
   <div x-show="tab==='labs'">
     <div class="kv" style="margin-bottom:14px;border-left:3px solid var(--accent);font-size:12.5px">
-      <b>Layer 3 Hardware Labs:</b> Creative, benevolent uses of the PN532 silicon and 13.56 MHz ISM physics. All tools below restore RF Field and CIU registers automatically when stopped.
+      <b>Layer 3 Hardware Labs &amp; 2-Unit Air-Gapped Link:</b> Creative, benevolent uses of PN532 silicon and 13.56 MHz physics — including <b>PN532-to-PN532 air-gapped file transfer ("NFC AirDrop")</b>, encrypted chat, RF sniffing, Apple ECP, stego dead-drops, peak forensics, and harmonic FM/AM radio.
+    </div>
+
+    <!-- 2-UNIT AIR-GAPPED FILE TRANSFER, CHAT & LINK BENCHMARK -->
+    <div class="card" style="border-color:var(--green)">
+      <h3>
+        <span>2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Chat &amp; RF Link Test</span>
+        <span class="pill pill-green">ISO 18092 NFC-DEP · 106–424 kbps</span>
+      </h3>
+      <p class="muted" style="margin-top:0;font-size:12px">Transfer files or encrypted messages directly between <b>two PN532 units</b> (on two air-gapped computers OR two browser tabs on one machine) with zero Wi-Fi, Bluetooth, or cables. <b>How to use:</b> Put the Receiver unit in <b>Listen</b> mode first, place antennas face-to-face (1–3 cm), then click <b>Send</b> on the Sender unit.</p>
+      <div class="grid2" style="gap:12px">
+        <div>
+          <div class="row" style="gap:8px;margin-bottom:8px">
+            <div class="field" style="width:155px;margin:0">
+              <label class="tip-label" title="ISO 18092 NFC-DEP link speed (424 kbps is fastest; step down to 212 or 106 kbps if antennas are slightly separated).">DEP Link Speed</label>
+              <select x-model.number="p2pBaud">
+                <option value="2">424 kbps (Fastest)</option>
+                <option value="1">212 kbps (Balanced)</option>
+                <option value="0">106 kbps (Longer Range)</option>
+              </select>
+            </div>
+            <div class="field" style="flex:1;margin:0">
+              <label class="tip-label" title="Optional shared passphrase for end-to-end AES-128-CBC + CMAC encryption over 13.56 MHz. Leave blank for unencrypted CRC-32 verified transfer.">Shared AES-128 Passphrase (opt.)</label>
+              <input type="password" x-model="p2pPassphrase" placeholder="Optional E2E encryption key">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;margin-bottom:8px">
+            <label class="btn btn-sm" style="margin:0" title="Choose any file (configs, SSH keys, .nfc dumps, JSON, small images) to transmit over 13.56 MHz NFC-DEP.">Pick File to Send<input type="file" @change="pickP2pFile($event)" style="display:none"></label>
+            <button class="btn-sm btn-primary" @click="runP2pSendFile()" :disabled="!connected || p2pRunning || !p2pSelectedFile" title="Act as DEP Initiator (Unit A) and stream the selected file in CRC-32 verified 196-byte chunks.">▲ Send File</button>
+            <button class="btn-sm btn-green" @click="runP2pReceiveFile()" :disabled="!connected || p2pRunning" title="Act as DEP Target (Unit B) and wait for an incoming file transfer from another PN532.">▼ Listen for File</button>
+            <button class="btn-sm btn-danger" x-show="p2pRunning" @click="abortP2p()">■ Abort</button>
+            <button class="btn-sm btn-blue" x-show="p2pReceivedFile" @click="downloadP2pReceivedFile()" title="Save the CRC-32 verified file received over 13.56 MHz.">Download File</button>
+          </div>
+          <div x-show="p2pProgress" style="margin-bottom:6px">
+            <div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden">
+              <div style="height:100%;background:var(--green);transition:width .15s" :style="'width:' + (p2pProgress ? p2pProgress.pct : 0) + '%'"></div>
+            </div>
+            <div class="muted mono" style="font-size:11px;margin-top:3px" x-text="p2pProgress ? (p2pProgress.pct + '% · Chunk ' + p2pProgress.chunk + '/' + p2pProgress.totalChunks + ' · ' + p2pProgress.kbps + ' KB/s') : ''"></div>
+          </div>
+          <div class="kv mono" style="font-size:11.5px" x-show="p2pStatus" x-text="p2pStatus"></div>
+        </div>
+
+        <div>
+          <div class="row" style="gap:6px;margin-bottom:8px">
+            <input type="text" x-model="p2pChatInput" @keydown.enter="runP2pSendChat()" style="flex:1" placeholder="Type air-gapped 13.56 MHz chat message…" title="Message to send to a listening second PN532 over 424 kbps NFC-DEP (encrypted if passphrase set).">
+            <button class="btn-sm btn-primary" @click="runP2pSendChat()" :disabled="!connected || p2pRunning" title="Send this message over DEP to a listening PN532.">Send Chat</button>
+            <button class="btn-sm btn-green" @click="runP2pListenChat()" :disabled="!connected || p2pRunning" title="Listen in DEP Target mode for an incoming chat message and send back an ACK/reply.">Listen Chat</button>
+          </div>
+          <div class="row" style="gap:6px;margin-bottom:8px">
+            <button class="btn-sm btn-blue" @click="runP2pBenchmark('initiator')" :disabled="!connected || p2pRunning" title="Send 8x 64-byte DEP PING packets to a second PN532 in Ping Responder mode to measure real RF round-trip latency and packet loss.">Ping Benchmark (Initiator)</button>
+            <button class="btn-sm" @click="runP2pBenchmark('target')" :disabled="!connected || p2pRunning" title="Act as DEP Target Ping Responder to echo 8 incoming 64-byte PING packets back to Unit A.">Ping Responder (Target)</button>
+          </div>
+          <div class="kv mono" style="font-size:11.5px;margin-bottom:6px" x-show="p2pBenchResult" x-text="p2pBenchResult"></div>
+          <div class="kv mono" style="font-size:11px;max-height:84px;overflow-y:auto" x-show="p2pChatLog.length">
+            <template x-for="(ln, i) in p2pChatLog" :key="i"><div x-text="ln"></div></template>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="grid2">

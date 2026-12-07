@@ -172,7 +172,8 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
-### Labs Tab (Layer 3 Hardware Experiments)
+### Labs Tab (Layer 3 Hardware Experiments & 2-Unit Air-Gapped Link)
+* **2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Encrypted Chat & Link Test:** Transfer files (any type, chunked 196B frames, CRC-32 verified, live KB/s progress bar, optional AES-128 E2E encryption), send encrypted chat messages, or benchmark 106/212/424 kbps RF link latency & loss directly between two PN532 units over ISO 18092 NFC-DEP (`InJumpForDEP` <-> `TgInitAsTarget`) — works across two air-gapped computers or two browser tabs on one machine.
 * **Passive 13.56 MHz RF Field Sniffer & Geiger Counter:** Turns PN532 TX OFF and samples the internal RF Level Detector with optional Web Audio Geiger clicks to spot nearby NFC readers, phones, or skimmers.
 * **13.56 MHz OOK Radio Terminal & ITU Morse Beacon:** Keys the 13.56 MHz ISM carrier ON/OFF to transmit Morse code or 8N1 OOK data, plus a live **Listen & Decode OOK** receiver for 2-PN532 radio chat.
 * **Inductive Proximity Radar, Presence Watchdog & Desktop Macros:** Sweeps `Diagnose 0x07` across 16 antenna impedance thresholds to detect nearby metal/phones/hands, plus a UID enter/leave watchdog with chimes, auto-copy UID, and HTTP Webhook POST triggers.
@@ -231,7 +232,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (43 tests across 19 suites):
+Run the automated JavaScript test suite (45 tests across 20 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -268,6 +269,7 @@ field532/
 │   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
 │   ├── forensics.js             # Peak read-only multi-layer silicon/timing/applet forensics engine
+│   ├── p2p_link.js              # 2-Unit air-gapped NFC-DEP file transfer, encrypted chat & link test
 │   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine
 │   ├── ndefdocs.js              # Complete NDEF modal & per-field hover documentation
@@ -277,7 +279,7 @@ field532/
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (43 tests)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (45 tests)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

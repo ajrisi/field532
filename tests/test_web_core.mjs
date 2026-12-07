@@ -33,6 +33,13 @@ import {
   checkDualLaunchKey, HARMONIC_FREQUENCIES, transmitRhythmBeacon,
 } from '../js/labs_strange.js';
 import { runDeepTagForensics, formatForensicsReport } from '../js/forensics.js';
+import {
+  crc32Hex, encryptLinkPayload, decryptLinkPayload,
+  sendFileOverDep, receiveFileOverDep,
+  sendChatOverDep, receiveChatOverDep,
+  benchmarkTwoUnitLink, respondTwoUnitPing,
+} from '../js/p2p_link.js';
+import { CMD_IN_JUMP_FOR_DEP, CMD_TG_SET_DATA } from '../js/constants.js';
 import { inspectFido2Card, inspectOpenPgpCard, inspectPivCard, inspectEPassportCard, inspectSecurityCardDeep } from '../js/security_cards.js';
 import { crc8Radio, buildRadioPacket, parseRadioPacketBits, decodeMorseTimings, transmitHarmonicPacket, receiveHarmonicData } from '../js/labs_radio.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
@@ -1719,5 +1726,136 @@ describe('v1.1.0 Suite 15: Complete Apple ECP 1.0/2.0 Tooling & Peak Multi-Layer
     assert.ok(rep2.manufacturer.includes('Fudan'));
     assert.ok(rep2.anomalies.some((a) => a.includes('Fudan')));
     assert.ok(rep2.anomalies.some((a) => a.includes('Hidden')));
+  });
+});
+
+describe('v1.1.0 Suite 16: 2-Unit Air-Gapped 13.56 MHz DEP File Transfer, Encrypted Chat & Link Benchmark', () => {
+  // Build a virtual 13.56 MHz DEP RF channel pairing two real PN532Driver instances
+  function createVirtualTwoUnitLink() {
+    const tA = new MockPN532Transport(null);
+    const tB = new MockPN532Transport(null);
+    let pendingFromA = null;
+    let resolveBGet = null;
+    let resolveAExch = null;
+
+    const origA = tA.write.bind(tA);
+    const origB = tB.write.bind(tB);
+
+    tA.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origA(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_JUMP_FOR_DEP) {
+        tA._enqueue(cmd, new Uint8Array([0x00, 0x01])); // Status 0x00, Tg 0x01
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const data = p.payload.slice(2);
+        if (resolveBGet) {
+          const fn = resolveBGet; resolveBGet = null;
+          fn(data);
+        } else {
+          pendingFromA = data;
+        }
+        await new Promise((res) => { resolveAExch = res; }).then((reply) => {
+          tA._enqueue(cmd, concatBytes(new Uint8Array([0x00]), reply));
+        });
+        return;
+      }
+      return origA(bytes);
+    };
+
+    tB.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origB(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_TG_INIT_AS_TARGET) {
+        tB._enqueue(cmd, new Uint8Array([0x01, 0x00]));
+        return;
+      }
+      if (cmd === CMD_TG_GET_DATA) {
+        if (pendingFromA) {
+          const d = pendingFromA; pendingFromA = null;
+          tB._enqueue(cmd, concatBytes(new Uint8Array([0x00]), d));
+        } else {
+          new Promise((res) => { resolveBGet = res; }).then((d) => {
+            tB._enqueue(cmd, concatBytes(new Uint8Array([0x00]), d));
+          });
+        }
+        return;
+      }
+      if (cmd === CMD_TG_SET_DATA) {
+        const reply = p.payload.slice(1);
+        tB._enqueue(cmd, new Uint8Array([0x00]));
+        if (resolveAExch) {
+          const fn = resolveAExch; resolveAExch = null;
+          fn(reply);
+        }
+        return;
+      }
+      return origB(bytes);
+    };
+    return { tA, tB };
+  }
+
+  it('transfers multi-chunk plain & AES-128 encrypted files between two PN532 drivers with CRC-32 verification', async () => {
+    assert.equal(crc32Hex(new TextEncoder().encode('123456789')), 'CBF43926');
+    const enc = encryptLinkPayload(new TextEncoder().encode('SecretFile'), 'pw');
+    assert.equal(new TextDecoder().decode(decryptLinkPayload(enc, 'pw')), 'SecretFile');
+    assert.throws(() => decryptLinkPayload(enc, 'wrong'), /CMAC/);
+
+    // 1. Plain 750-byte multi-chunk file transfer
+    const { tA, tB } = createVirtualTwoUnitLink();
+    const drvA = new PN532Driver();
+    const drvB = new PN532Driver();
+    await drvA.connect(tA);
+    await drvB.connect(tB);
+
+    const sample = new Uint8Array(750);
+    for (let i = 0; i < sample.length; i++) sample[i] = (i * 17 + 3) & 0xFF;
+
+    const [txRes, rxRes] = await Promise.all([
+      sendFileOverDep(drvA, { filename: 'keys.bin', mime: 'application/octet-stream', bytes: sample, baudCode: 2 }),
+      receiveFileOverDep(drvB),
+    ]);
+    assert.equal(txRes.chunks, 4);
+    assert.equal(rxRes.filename, 'keys.bin');
+    assert.equal(rxRes.crcValid, true);
+    assert.ok(equalBytes(rxRes.bytes, sample));
+
+    // 2. AES-128 Encrypted file transfer
+    const secretBytes = new TextEncoder().encode('TOP-SECRET-AIRGAPPED-PAYLOAD-'.repeat(20));
+    const [txEnc, rxEnc] = await Promise.all([
+      sendFileOverDep(drvA, { filename: 'secret.txt', mime: 'text/plain', bytes: secretBytes, passphrase: 'my-shared-key' }),
+      receiveFileOverDep(drvB, { passphrase: 'my-shared-key' }),
+    ]);
+    assert.equal(txEnc.encrypted, true);
+    assert.equal(rxEnc.encrypted, true);
+    assert.ok(equalBytes(rxEnc.bytes, secretBytes));
+  });
+
+  it('runs air-gapped AES-128 encrypted chat and 2-unit RF PING/PONG link benchmark', async () => {
+    const { tA, tB } = createVirtualTwoUnitLink();
+    const drvA = new PN532Driver();
+    const drvB = new PN532Driver();
+    await drvA.connect(tA);
+    await drvB.connect(tB);
+
+    // Encrypted Chat
+    const [chatTx, chatRx] = await Promise.all([
+      sendChatOverDep(drvA, 'Hello from air-gapped laptop A!', { passphrase: 'chat-key' }),
+      receiveChatOverDep(drvB, { passphrase: 'chat-key', replyText: 'Copy that from B!' }),
+    ]);
+    assert.equal(chatRx.text, 'Hello from air-gapped laptop A!');
+    assert.equal(chatTx.replyText, 'Copy that from B!');
+
+    // 2-Unit RF Link Benchmark (5 PING/PONG round-trips)
+    const [bench, resp] = await Promise.all([
+      benchmarkTwoUnitLink(drvA, { count: 5, baudCode: 2 }),
+      respondTwoUnitPing(drvB, { count: 5 }),
+    ]);
+    assert.equal(bench.ok, 5);
+    assert.equal(bench.lossPct, 0);
+    assert.equal(resp.echoed, 5);
   });
 });

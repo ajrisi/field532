@@ -35,6 +35,11 @@ import {
 } from './labs_strange.js';
 import { runDeepTagForensics, formatForensicsReport } from './forensics.js';
 import {
+  sendFileOverDep, receiveFileOverDep,
+  sendChatOverDep, receiveChatOverDep,
+  benchmarkTwoUnitLink, respondTwoUnitPing,
+} from './p2p_link.js';
+import {
   FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
 } from './labs_radio.js';
 
@@ -249,6 +254,19 @@ window.pn532App = function () {
     fmRxMode: 'packet', // 'packet' | 'morse'
     fmRxRunning: false,
     fmRxResult: null,
+    // 2-Unit NFC-DEP Link (Air-Gapped File Transfer, Chat & Link Benchmark)
+    p2pBaud: 2, // 0=106k, 1=212k, 2=424k
+    p2pPassphrase: '',
+    p2pSelectedFile: null, // { name, mime, bytes }
+    p2pRunning: false,
+    p2pAbort: false,
+    p2pProgress: null,
+    p2pReceivedFile: null,
+    p2pStatus: '',
+    p2pChatInput: '',
+    p2pChatReply: 'Received OK',
+    p2pChatLog: [],
+    p2pBenchResult: null,
 
     // PWA Install
     installPrompt: null,
@@ -431,6 +449,8 @@ window.pn532App = function () {
       this.ecpLoopRunning = false;
       this.fmRunning = false;
       this.fmRxRunning = false;
+      this.p2pAbort = true;
+      this.p2pRunning = false;
       if (emulator.running) await emulator.stop();
       await driver.disconnect();
       this.connected = false;
@@ -1953,6 +1973,120 @@ window.pn532App = function () {
         this.fmRxRunning = false;
         this.rfFieldOn = driver.rfFieldOn;
       }
+    },
+
+    // ==================== 2-UNIT PN532-TO-PN532 LINK ====================
+    pickP2pFile(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      if (f.size > 256 * 1024) {
+        this.notify('File >256 KB is very slow over 13.56 MHz NFC-DEP; consider a smaller file (<64 KB recommended)', 'info');
+      }
+      const rd = new FileReader();
+      rd.onload = () => {
+        this.p2pSelectedFile = { name: f.name, mime: f.type || 'application/octet-stream', bytes: new Uint8Array(rd.result) };
+        this.p2pStatus = `Ready to send: ${f.name} (${f.size} bytes)`;
+      };
+      rd.readAsArrayBuffer(f);
+      ev.target.value = '';
+    },
+    abortP2p() {
+      this.p2pAbort = true;
+      driver.sendAck().catch(() => {});
+    },
+    async runP2pSendFile() {
+      if (!this.p2pSelectedFile) { this.notify('Pick a file to send first', 'err'); return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.p2pRunning = true;
+      this.p2pAbort = false;
+      this.p2pProgress = { pct: 0, kbps: 0, chunk: 0, totalChunks: 1 };
+      this.p2pStatus = `Sending ${this.p2pSelectedFile.name} over 13.56 MHz DEP…`;
+      try {
+        const res = await sendFileOverDep(driver, {
+          filename: this.p2pSelectedFile.name,
+          mime: this.p2pSelectedFile.mime,
+          bytes: this.p2pSelectedFile.bytes,
+          baudCode: this.p2pBaud,
+          passphrase: this.p2pPassphrase,
+          onProgress: (p) => { this.p2pProgress = p; },
+          shouldStop: () => this.p2pAbort,
+        });
+        this.p2pStatus = `Sent ${res.filename} (${res.size}B, CRC32=${res.crc32}, ${res.kbps} KB/s${res.encrypted ? ', AES-128' : ''})`;
+        this.notify(`File delivered & CRC-32 verified (${res.kbps} KB/s)!`);
+      } catch (e) {
+        this.p2pStatus = `Send error: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally { this.p2pRunning = false; }
+    },
+    async runP2pReceiveFile() {
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.p2pRunning = true;
+      this.p2pAbort = false;
+      this.p2pReceivedFile = null;
+      this.p2pProgress = { pct: 0, kbps: 0, chunk: 0, totalChunks: 1 };
+      this.p2pStatus = 'Listening in NFC-DEP Target mode… Place Sender PN532 close and click Send.';
+      try {
+        const res = await receiveFileOverDep(driver, {
+          passphrase: this.p2pPassphrase,
+          onProgress: (p) => { this.p2pProgress = p; this.p2pStatus = `Receiving ${p.filename || 'file'} (${p.pct}% · ${p.kbps} KB/s)…`; },
+          shouldStop: () => this.p2pAbort,
+        });
+        this.p2pReceivedFile = res;
+        this.p2pStatus = `Received ${res.filename} (${res.size}B, CRC32=${res.crc32} VALID, ${res.kbps} KB/s${res.encrypted ? ', AES-128' : ''})`;
+        this.notify(`Received ${res.filename} (${res.size}B, CRC-32 OK)!`);
+      } catch (e) {
+        this.p2pStatus = `Receive stopped: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally { this.p2pRunning = false; }
+    },
+    downloadP2pReceivedFile() {
+      if (!this.p2pReceivedFile) return;
+      this.downloadBlob(this.p2pReceivedFile.bytes, this.p2pReceivedFile.filename, this.p2pReceivedFile.mime);
+    },
+    async runP2pSendChat() {
+      if (!this.p2pChatInput.trim()) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.p2pRunning = true;
+      try {
+        const ts = new Date().toTimeString().slice(0, 8);
+        const r = await sendChatOverDep(driver, this.p2pChatInput, { baudCode: this.p2pBaud, passphrase: this.p2pPassphrase });
+        this.p2pChatLog.unshift(`${ts}  TX → ${r.sent}${r.replyText ? ('   |   RX ← ' + r.replyText) : ''}`);
+        this.p2pChatInput = '';
+        this.notify('Sent 13.56 MHz DEP chat message');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.p2pRunning = false; }
+    },
+    async runP2pListenChat() {
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.p2pRunning = true;
+      try {
+        const ts = new Date().toTimeString().slice(0, 8);
+        const r = await receiveChatOverDep(driver, { passphrase: this.p2pPassphrase, replyText: this.p2pChatReply });
+        this.p2pChatLog.unshift(`${ts}  RX ← ${r.text}${r.encrypted ? ' [AES-128]' : ''}`);
+        this.notify(`Received chat: ${r.text}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.p2pRunning = false; }
+    },
+    async runP2pBenchmark(role = 'initiator') {
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.p2pRunning = true;
+      this.p2pAbort = false;
+      try {
+        if (role === 'target') {
+          const r = await respondTwoUnitPing(driver, { count: 8, shouldStop: () => this.p2pAbort });
+          this.p2pBenchResult = `Target Responder echoed ${r.echoed}/8 PING packets`;
+        } else {
+          const r = await benchmarkTwoUnitLink(driver, { count: 8, baudCode: this.p2pBaud });
+          this.p2pBenchResult = `${r.baud}: ${r.ok}/${r.count} OK (${r.lossPct}% loss) · avg ${r.avgMs ?? '-'}ms (min ${r.minMs ?? '-'}ms, max ${r.maxMs ?? '-'}ms)`;
+        }
+        this.notify('2-Unit RF Link test complete');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.p2pRunning = false; }
     },
   };
 };

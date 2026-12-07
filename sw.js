@@ -26,6 +26,7 @@ const APP_SHELL = [
   './js/labs_radio.js',
   './js/tags.js',
   './js/forensics.js',
+  './js/p2p_link.js',
   './js/emulator.js',
   './js/memdocs.js',
   './js/markdown.js',
