@@ -28,6 +28,7 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 9. [Building Standalone Binaries (macOS, Windows, Linux)](#9-building-standalone-binaries-macos-windows-linux)
 10. [Testing & Project Layout](#10-testing--project-layout)
 11. [Safety Notes](#11-safety-notes)
+12. [About](#12-about)
 
 ---
 
@@ -242,3 +243,9 @@ field532/
 
 * **Permanent Write Lock (`Lock0`/`Lock1`/`DLock`/`CC3`):** OTP lock bits can only flip from `0` to `1` and cannot be undone. Field532 requires arming the lock control, reviewing a byte preview, and typing `LOCK` before writing.
 * **`CFGLCK` & `AUTHLIM`:** Password setup leaves `CFGLCK = 0` so you can change or remove the password later, and defaults `AUTHLIM = 0` (unlimited attempts) to avoid locking out a tag.
+
+---
+
+## 12. About
+
+**Field532** was created by **Adam Risi** for install-free work with **NXP PN532** USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.
