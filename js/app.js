@@ -120,21 +120,21 @@ window.pn532App = function () {
     toast: { show: false, msg: '', kind: 'info', _t: null },
 
     recordTypes: [
-      { kind: 'text', icon: 'TXT', label: 'Text', hint: 'Plain text + lang' },
-      { kind: 'uri', icon: 'URL', label: 'URL / URI', hint: 'Website or shortcut' },
-      { kind: 'wifi', icon: 'WIFI', label: 'Wi-Fi', hint: 'Tap to join Wi-Fi' },
-      { kind: 'vcard', icon: 'CARD', label: 'Contact', hint: 'vCard 3.0' },
-      { kind: 'calendar', icon: 'CAL', label: 'Calendar', hint: 'VEVENT invite' },
-      { kind: 'smart_poster', icon: 'SP', label: 'Smart Poster', hint: 'URL + title + action' },
-      { kind: 'email', icon: 'MAIL', label: 'Email', hint: 'mailto: link' },
-      { kind: 'tel', icon: 'TEL', label: 'Phone', hint: 'tel: number' },
-      { kind: 'sms', icon: 'SMS', label: 'SMS', hint: 'Number + message' },
-      { kind: 'geo', icon: 'GEO', label: 'Location', hint: 'GPS lat/lon' },
-      { kind: 'bluetooth', icon: 'BT', label: 'Bluetooth', hint: 'OOB MAC pairing' },
-      { kind: 'aar', icon: 'APP', label: 'Launch App', hint: 'Android AAR' },
-      { kind: 'mime', icon: 'MIME', label: 'MIME / File', hint: 'JSON, binary, file' },
-      { kind: 'external', icon: 'EXT', label: 'External', hint: 'domain:type' },
-      { kind: 'raw', icon: 'RAW', label: 'Raw / Empty', hint: 'Any TNF & hex' },
+      { kind: 'text', icon: '📝', label: 'Text', hint: 'Plain text + lang' },
+      { kind: 'uri', icon: '🔗', label: 'URL / URI', hint: 'Website or shortcut' },
+      { kind: 'wifi', icon: '📶', label: 'Wi-Fi', hint: 'Tap to join Wi-Fi' },
+      { kind: 'vcard', icon: '👤', label: 'Contact', hint: 'vCard 3.0' },
+      { kind: 'calendar', icon: '📅', label: 'Calendar', hint: 'VEVENT invite' },
+      { kind: 'smart_poster', icon: '🪧', label: 'Smart Poster', hint: 'URL + title + action' },
+      { kind: 'email', icon: '✉️', label: 'Email', hint: 'mailto: link' },
+      { kind: 'tel', icon: '📞', label: 'Phone', hint: 'tel: number' },
+      { kind: 'sms', icon: '💬', label: 'SMS', hint: 'Number + message' },
+      { kind: 'geo', icon: '📍', label: 'Location', hint: 'GPS lat/lon' },
+      { kind: 'bluetooth', icon: '🎧', label: 'Bluetooth', hint: 'OOB MAC pairing' },
+      { kind: 'aar', icon: '📱', label: 'Launch App', hint: 'Android AAR' },
+      { kind: 'mime', icon: '📄', label: 'MIME / File', hint: 'JSON, binary, file' },
+      { kind: 'external', icon: '🧩', label: 'External', hint: 'domain:type' },
+      { kind: 'raw', icon: '🧱', label: 'Raw / Empty', hint: 'Any TNF & hex' },
     ],
 
     async init() {
@@ -396,7 +396,7 @@ window.pn532App = function () {
     },
 
     recordMeta(kind) {
-      return this.recordTypes.find((t) => t.kind === kind) || { icon: 'RAW', label: kind || 'Raw', hint: '' };
+      return this.recordTypes.find((t) => t.kind === kind) || { icon: '🧱', label: kind || 'Raw', hint: '' };
     },
 
     recordPreview(r) {

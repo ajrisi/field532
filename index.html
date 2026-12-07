@@ -339,7 +339,7 @@
       <div class="picker-grid">
         <template x-for="rt in recordTypes" :key="rt.kind">
           <button class="picker-btn" @click="openNewRecord(rt.kind)">
-            <span class="mono" style="font-size:11px;font-weight:800;color:var(--accent)" x-text="rt.icon"></span>
+            <span style="font-size:18px" x-text="rt.icon"></span>
             <span style="font-weight:700;font-size:12.5px" x-text="rt.label"></span>
             <span style="font-size:11px;color:var(--muted)" x-text="rt.hint"></span>
           </button>
@@ -904,15 +904,9 @@
     </div>
 
     <div x-show="helpModalTab==='about'">
-      <p style="margin-top:0;line-height:1.6">
-        <b>Field532</b> is created by <b>Adam Risi</b> for super-charged, in-the-field work with <b>NXP PN532</b> USB NFC controllers. It runs zero-install in Chrome/Edge via Web Serial (as an installable offline PWA) or locally via the Python Serial Bridge.
+      <p style="margin:0 0 14px;line-height:1.6">
+        <b>Field532</b> is created by <b>Adam Risi</b> for field-ready work with <b>NXP PN532</b> USB NFC controllers. It runs zero-install in Chrome/Edge via Web Serial (as an installable offline PWA) or locally via the Python Serial Bridge, and is released under the MIT license.
       </p>
-      <div class="grid-kv" style="margin-bottom:12px">
-        <div class="kv"><div class="kv-label">Creator</div><div class="kv-val">Adam Risi</div></div>
-        <div class="kv"><div class="kv-label">Hardware</div><div class="kv-val">NXP PN532 (HSU UART)</div></div>
-        <div class="kv"><div class="kv-label">NDEF Types</div><div class="kv-val">15 Record Types</div></div>
-        <div class="kv"><div class="kv-label">License</div><div class="kv-val">MIT Open Source</div></div>
-      </div>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Open Full README Docs</button>
         <button class="btn-primary" @click="helpModalOpen=false">Close</button>
