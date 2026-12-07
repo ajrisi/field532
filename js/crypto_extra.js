@@ -9,7 +9,7 @@ import { parseHex, fmtHex, concatBytes, equalBytes } from './constants.js';
 // 1. PURE-JS AES-128 (FIPS 197) + CBC + RFC 4493 AES-CMAC
 // =============================================================================
 
-const SBOX = new Uint8Array([
+const AES_SBOX = new Uint8Array([
   0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
   0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
   0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
@@ -28,8 +28,8 @@ const SBOX = new Uint8Array([
   0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
 ]);
 
-const INV_SBOX = new Uint8Array(256);
-for (let i = 0; i < 256; i++) INV_SBOX[SBOX[i]] = i;
+const AES_INV_SBOX = new Uint8Array(256);
+for (let i = 0; i < 256; i++) AES_INV_SBOX[AES_SBOX[i]] = i;
 
 const RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36];
 
@@ -51,10 +51,10 @@ function aesExpandKey128(key) {
   for (let i = 16; i < 176; i += 4) {
     let t0 = w[i - 4], t1 = w[i - 3], t2 = w[i - 2], t3 = w[i - 1];
     if (i % 16 === 0) {
-      const tmp = SBOX[t0];
-      t0 = SBOX[t1] ^ RCON[(i / 16) - 1];
-      t1 = SBOX[t2];
-      t2 = SBOX[t3];
+      const tmp = AES_SBOX[t0];
+      t0 = AES_SBOX[t1] ^ RCON[(i / 16) - 1];
+      t1 = AES_SBOX[t2];
+      t2 = AES_SBOX[t3];
       t3 = tmp;
     }
     w[i] = w[i - 16] ^ t0;
@@ -71,7 +71,7 @@ export function aes128EncryptBlock(block, key) {
   for (let i = 0; i < 16; i++) s[i] ^= rk[i];
 
   for (let r = 1; r <= 10; r++) {
-    for (let i = 0; i < 16; i++) s[i] = SBOX[s[i]];
+    for (let i = 0; i < 16; i++) s[i] = AES_SBOX[s[i]];
     // ShiftRows
     let t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
     t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
@@ -102,7 +102,7 @@ export function aes128DecryptBlock(block, key) {
     let t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
     t = s[2]; s[2] = s[10]; s[10] = t; t = s[6]; s[6] = s[14]; s[14] = t;
     t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
-    for (let i = 0; i < 16; i++) s[i] = INV_SBOX[s[i]];
+    for (let i = 0; i < 16; i++) s[i] = AES_INV_SBOX[s[i]];
     const off = r * 16;
     for (let i = 0; i < 16; i++) s[i] ^= rk[off + i];
     if (r > 0) {

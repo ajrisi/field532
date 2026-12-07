@@ -96,7 +96,7 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 | **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD` + **3x Counters/Tearing (`0x39`/`0xA5`/`0x3E`)**; UL-C **3DES `0x1A`** | Guarded OTP | Every byte & bit |
 | **MIFARE Classic 1K / 4K (incl. Gen1a / Gen2)** | ATQA + SAK | 16/40-sector scan + **Gen1a Backdoor Dump** | NDEF (**MAD1 Formatter**), Raw Block, Value Blocks | NDEF & **Full 1K Magic Clone** | Key A/B + **`.dic` Dictionary**, **Sector Trailer `C1/C2/C3` Builder**, Block 0 Writer | Guarded Trailer | Block 0 + Value Blocks + C1/C2/C3 |
 | **MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA** | `GetVersion` (`0x60`) | Apps, Files, FreeMemory, SUN params | Type 4 `UPDATE BINARY` + **DESFire `ReadData`/`WriteData`** | NDEF | **AES-128 Mutual Auth (`0xAA`/`0xAF`)**, **NTAG 424 SUN `PICCData` Decrypt + CMAC Verify** | - | Directory & CC |
-| **ISO 14443-4A / 4B & EMV Smart Cards** | SAK `0x20` / `BrTy 0x03` + PPSE | PPSE apps + **EMV Public Records** + APDU Console | Type 4A/4B `UPDATE BINARY` | NDEF | `SW1/SW2` + BER-TLV decoder | - | SW1/SW2 + BER-TLV |
+| **ISO 14443-4A / 4B, EMV & Security Keys** | SAK `0x20` / `BrTy 0x03` + PPSE | PPSE apps + **EMV Public Records** + **FIDO2/OpenPGP/PIV/ePassport** + APDU Console | Type 4A/4B `UPDATE BINARY` | NDEF | `SW1/SW2` + BER-TLV + CTAP2/PGP/PIV | - | SW1/SW2 + BER-TLV |
 | **FeliCa (Type 3, 212 / 424 kbps)** | `InListPassiveTarget` (`0x01`/`0x02`) | NDEF (`0x06`) + **System Codes (`0x0C`) & Custom Services** | Yes (`Update 0x08`) | NDEF | **Full 8-byte IDm + PMm Emulation** | - | AIB & NDEF |
 | **Jewel / Topaz (Type 1)** | `InListPassiveTarget` (`0x04`) | NDEF (`RALL 0x00`) | Yes (`WRITE-E 0x53`) | NDEF | - | - | CC & NDEF |
 
@@ -133,7 +133,8 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **Self-Documenting Memory Explorer:** Hover over any page/block or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it).
   * Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0` (`MIRROR_CONF`, `AUTH0`), `CFG1` (`PROT`, `CFGLCK`, `NFC_CNT_EN`, `AUTHLIM`), and MIFARE Classic `C1/C2/C3` sector trailer access bits.
 * **Safe Single-Page Edit:** Edit user-memory pages directly; UID, lock, CC, and config pages are protected from accidental overwrites.
-* **Universal Save & Load:** Export and import **lossless Field532 `.json`** (all tag families including DESFire, NTAG 424 DNA, EMV, MIFARE Classic, Type 1/2/3/4), **Flipper Zero `.nfc`** (Type 2 pages, MIFARE Classic 1K/4K blocks, DESFire/Type 4), and **raw binary `.bin` / `.mfd` / `.ndef`** dumps. Pin any tag to diff page-by-page against another tag.
+* **Universal Save & Load (v2):** Export and import **lossless Field532 v2 `.json`** (preserving ALL tag families, pages, sectors, DESFire, NTAG 424 DNA, EMV, FIDO2/OpenPGP/PIV/ePassport metadata, **hidden post-`0xFE` trailing data & stego vaults**, FeliCa, EV1 counters, and tamper status), **Flipper Zero `.nfc`**, and **raw binary `.bin` / `.mfd` / `.ndef`** dumps.
+* **Hidden Post-`0xFE` Detection & Writing:** Automatically detects non-zero trailing bytes and Field532 AES-128 stego vaults (`0xF532`) hidden after the NDEF `0xFE` terminator on Read, `.bin`, and `.nfc` import — with inline Read-tab decryption and optional post-`0xFE` hidden writing right on the Write tab.
 
 ### Write Tab
 * Click any of the 15 record types to add it via a tailored form.
@@ -180,7 +181,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **Zero-Arduino USB-to-GPIO Automation:** Fires `P30–P35` hardware rules automatically on tag UID entry.
 * **Smartcard Hardware TRNG Entropy Harvester:** Harvests certified hardware random bytes (`RndB`) from any DESFire / NTAG 424 DNA / Ultralight C card with no key required.
 * **RF Coupling Benchmarker, Wallet Shielding Tester & NTAG 213 TT Tamper Inspector:** Benchmarks tag coupling across `33–48 dB`, tests RFID-blocking wallets / stacked-card clashes at `48 dB`, and reads NTAG 213 TT physical tamper-loop continuity (`0xA4`).
-* **Strange Labs Pack:** Apple ECP Wallet wakeup injector, Post-`0xFE` AES-128 Steganographic Dead-Drop Vault, YubiKey/FIDO2/PIV/OpenPGP/ePassport & Silicon Forensics Scanner, FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`), Dynamic Next-Payload-Per-Tap Emulator, Dual-Card Launch Key (`MaxTg=2`), and 13.56 MHz Harmonic Radio Guide & Rhythm Beacon.
+* **Strange Labs Pack:** Apple ECP Wallet wakeup injector, Post-`0xFE` AES-128 Steganographic Dead-Drop Vault, YubiKey/FIDO2/PIV/OpenPGP/ePassport & Silicon Forensics Scanner, FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`), Dynamic Next-Payload-Per-Tap Emulator, Dual-Card Launch Key (`MaxTg=2`), and **Harmonic FM/AM Transmitter (94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 Framed Data Packets) + Passive Receiver/Decoder**.
 
 ---
 
@@ -230,7 +231,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (38 tests across 16 suites):
+Run the automated JavaScript test suite (41 tests across 18 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -258,10 +259,12 @@ field532/
 │   ├── mifare_tools.js          # Sector Trailer C1/C2/C3 builder, MAD1 formatter, .dic parser
 │   ├── desfire.js               # DESFire EV1/2/3 inspector, AES auth, file R/W, NTAG 424 SUN
 │   ├── iso7816.js               # ISO 7816-4 SW1/SW2, BER-TLV, EMV PPSE & public records
+│   ├── security_cards.js        # Deep read-only FIDO2/CTAP2, OpenPGP, PIV & ePassport inspector
 │   ├── ciuhacks.js              # RF Gain Boost, Gen1a/Gen2 Magic UID, Raw ISO 14443-A
 │   ├── selftest.js              # 12-point safe PN532 hardware diagnostic & report engine
 │   ├── labs.js                  # Layer 3 Labs: RF sniffer, OOK radio, radar, dimmer, SRAM, TRNG
 │   ├── labs_strange.js          # Layer 3 Strange Labs: ECP, stego vault, forensics, transit, dual-key
+│   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
 │   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine

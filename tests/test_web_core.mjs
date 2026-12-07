@@ -8,7 +8,7 @@ import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
-import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock } from '../js/tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData } from '../js/tags.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
@@ -31,6 +31,8 @@ import {
   scanSmartcardAppletsAndForensics, decodeFeliCaTransitBlock, readFeliCaTransitHistory,
   checkDualLaunchKey, HARMONIC_FREQUENCIES, transmitRhythmBeacon,
 } from '../js/labs_strange.js';
+import { inspectFido2Card, inspectOpenPgpCard, inspectPivCard, inspectEPassportCard, inspectSecurityCardDeep } from '../js/security_cards.js';
+import { crc8Radio, buildRadioPacket, parseRadioPacketBits, decodeMorseTimings, transmitHarmonicPacket, receiveHarmonicData } from '../js/labs_radio.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
@@ -1473,5 +1475,161 @@ describe('v1.1.0 Suite 12: Layer 3 Strange Labs (ECP, Stego Vault, Forensics, Tr
     assert.ok(HARMONIC_FREQUENCIES.some((h) => h.mhz === '94.920'));
     const beacon = await transmitRhythmBeacon(drv, 'chirp', { unitMs: 1, cycles: 1 });
     assert.equal(beacon.pulses, 2);
+  });
+});
+
+describe('v1.1.0 Suite 13: Integrated Hidden Post-0xFE R/W, v2 Universal Save/Load & Crypto Smartcards', () => {
+  it('writes hidden post-0xFE stego vault & raw hidden bytes via writeNdef, detects them on read/import, and round-trips v2 JSON', async () => {
+    const t = new MockPN532Transport(new MockNTAG215());
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    // 1. Write decoy URL + hidden AES-128 stego vault in one writeNdef call
+    const w1 = await mgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'public.example' }], {
+      hiddenMode: 'stego', hiddenText: 'Hidden Cargo 99', hiddenPassphrase: 'vault-key',
+    });
+    assert.ok(w1.hidden_bytes >= 24);
+
+    // 2. Read back -> visible NDEF is ONLY the decoy URL, AND hidden_data flags hasStegoVault=true!
+    const rd1 = await mgr.readTag();
+    assert.equal(rd1.records[0].full_uri, 'https://public.example');
+    assert.ok(rd1.hidden_data && rd1.hidden_data.detected);
+    assert.equal(rd1.hidden_data.hasStegoVault, true);
+    const dec = unpackStegoVault(parseHex(rd1.hidden_data.rawAfterFeHex), 'vault-key');
+    assert.equal(dec.plaintext, 'Hidden Cargo 99');
+
+    // 3. Raw .bin & Flipper .nfc imports ALSO detect the hidden post-0xFE vault!
+    const binImported = importRawBinary(exportRawBinary(rd1), 'stego.bin');
+    assert.equal(binImported.hidden_data.hasStegoVault, true);
+    const nfcImported = importFlipperNfc(exportFlipperNfc(rd1));
+    assert.equal(nfcImported.hidden_data.hasStegoVault, true);
+
+    // 4. Write raw plain hidden trailing bytes after 0xFE
+    await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Visible' }], {
+      hiddenMode: 'raw', hiddenText: 'SECRET-TAIL',
+    });
+    const rd2 = await mgr.readTag();
+    assert.equal(rd2.records[0].text, 'Visible');
+    assert.ok(rd2.hidden_data.trailingAscii.includes('SECRET-TAIL'));
+
+    // 5. v2 JSON lossless round-trip preserves ALL extended fields (hidden_data, security_card, felica, ev1_counters, tamper_status)
+    const fullRich = {
+      ...rd2,
+      signature_verified: true,
+      signature_key_name: 'NXP NTAG21x',
+      security_card: { fido2: { versions: ['FIDO_2_1'], aaguid: '00112233-4455-6677-8899-aabbccddeeff' } },
+      felica: { systemCodes: ['0003'] },
+      ev1_counters: [{ index: 0, value: 7, tearing: '0xBD' }],
+      tamper_status: { intact: true },
+    };
+    const json = exportTagJson(fullRich);
+    assert.ok(json.includes('field532-tag-dump-v2'));
+    const loaded = importTagJson(json);
+    assert.equal(loaded.hidden_data.trailingAscii, rd2.hidden_data.trailingAscii);
+    assert.equal(loaded.security_card.fido2.aaguid, '00112233-4455-6677-8899-aabbccddeeff');
+    assert.equal(loaded.ev1_counters[0].value, 7);
+    assert.equal(loaded.tamper_status.intact, true);
+    assert.equal(loaded.signature_verified, true);
+  });
+
+  it('deep-inspects FIDO2/CTAP2 (AAGUID), OpenPGP (cardholder + fingerprints), PIV (CHUID), and ePassport (PACE)', async () => {
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    let activeAid = '';
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[0] === 0x00 && d[1] === 0xA4 && d[2] === 0x04) {
+          activeAid = fmtHex(d.slice(5, 5 + d[4])).replace(/\s+/g, '');
+          if (activeAid === 'A0000006472F0001') { t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), new TextEncoder().encode('U2F_V2'), parseHex('9000'))); return; }
+          if (activeAid === 'D27600012401') { t._enqueue(cmd, parseHex('009000')); return; }
+          if (activeAid === 'A000000308') { t._enqueue(cmd, parseHex('00610B500950495620546F6B656E9000')); return; }
+          if (activeAid === 'A0000002471001') { t._enqueue(cmd, parseHex('009000')); return; }
+          t._enqueue(cmd, parseHex('006A82')); return;
+        }
+        // FIDO2 CTAP2 GetInfo (80 10 00 00 01 04 00)
+        if (d[0] === 0x80 && d[1] === 0x10 && activeAid === 'A0000006472F0001') {
+          const fakeCbor = concatBytes(new TextEncoder().encode('FIDO_2_1'), new Uint8Array([0x03, 0x50]), parseHex('0102030405060708090A0B0C0D0E0F10'));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0x00]), fakeCbor, parseHex('9000')));
+          return;
+        }
+        // OpenPGP GET DATA 0065 & 006E
+        if (d[0] === 0x00 && d[1] === 0xCA && d[3] === 0x65) {
+          t._enqueue(cmd, parseHex('00650B5B09526973693C3C4164619000')); // "Risi<<Ada"
+          return;
+        }
+        if (d[0] === 0x00 && d[1] === 0xCA && d[3] === 0x6E) {
+          const fp60 = new Uint8Array(60);
+          fp60.fill(0xAA, 0, 20); fp60.fill(0xBB, 20, 40); fp60.fill(0xCC, 40, 60);
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0xC5, 60]), fp60, parseHex('9000')));
+          return;
+        }
+        // PIV CHUID (00 CB 3F FF ...)
+        if (d[0] === 0x00 && d[1] === 0xCB) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0x53, 18, 0x34, 16]), parseHex('11223344556677889900AABBCCDDEEFF'), parseHex('9000')));
+          return;
+        }
+        // ePassport EF.CardAccess SELECT 011C & READ BINARY
+        if (d[0] === 0x00 && d[1] === 0xA4 && d[2] === 0x02) { t._enqueue(cmd, parseHex('009000')); return; }
+        if (d[0] === 0x00 && d[1] === 0xB0) { t._enqueue(cmd, parseHex('0031063004060201029000')); return; }
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const sec = await inspectSecurityCardDeep(drv, 1);
+    assert.ok(sec.fido2.versions.includes('FIDO_2_1'));
+    assert.equal(sec.fido2.aaguid, '01020304-0506-0708-090a-0b0c0d0e0f10');
+    assert.equal(sec.openpgp.cardholder, 'Risi, Ada');
+    assert.equal(sec.openpgp.signFp, 'AA'.repeat(20));
+    assert.equal(sec.piv.guid, '11223344556677889900AABBCCDDEEFF');
+    assert.equal(sec.epassport.paceSupported, true);
+  });
+});
+
+describe('v1.1.0 Suite 14: Harmonic FM/AM Transmitter & Packet/Morse Receiver', () => {
+  it('encodes/decodes CRC-8 framed radio packets, rejects bit-flips, decodes Morse timings, and runs TX/RX', async () => {
+    // 1. CRC-8 framed packet round-trip with leading noise bits
+    const pkt = buildRadioPacket('HELLO FM');
+    assert.equal(pkt.frame[0], 0xAA);
+    assert.equal(pkt.frame[1], 0x53);
+    const noisyStream = [0, 0, 1, 0, 0, ...pkt.bits, 0, 0];
+    const parsed = parseRadioPacketBits(noisyStream);
+    assert.equal(parsed.found, true);
+    assert.equal(parsed.crcValid, true);
+    assert.equal(parsed.text, 'HELLO FM');
+
+    // Flip 1 payload bit -> CRC-8 must detect corruption!
+    const badBits = [...pkt.bits];
+    badBits[30] ^= 1;
+    const parsedBad = parseRadioPacketBits(badBits);
+    assert.equal(parsedBad.found, true);
+    assert.equal(parsedBad.crcValid, false);
+
+    // 2. Morse timing decoder -> "SOS"
+    const sosRuns = [
+      { on: true, ms: 80 }, { on: false, ms: 80 }, { on: true, ms: 80 }, { on: false, ms: 80 }, { on: true, ms: 80 },
+      { on: false, ms: 240 },
+      { on: true, ms: 240 }, { on: false, ms: 80 }, { on: true, ms: 240 }, { on: false, ms: 80 }, { on: true, ms: 240 },
+      { on: false, ms: 240 },
+      { on: true, ms: 80 }, { on: false, ms: 80 }, { on: true, ms: 80 }, { on: false, ms: 80 }, { on: true, ms: 80 },
+    ];
+    const mDec = decodeMorseTimings(sosRuns, 80);
+    assert.equal(mDec.morse, '... --- ...');
+    assert.equal(mDec.text, 'SOS');
+
+    // 3. Hardware TX & RX graceful execution
+    const t = new MockPN532Transport(null);
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const tx = await transmitHarmonicPacket(drv, 'OK', { bitMs: 1 });
+    assert.equal(tx.frame.length, 6);
+    const rx = await receiveHarmonicData(drv, { mode: 'packet', bitMs: 2, listenMs: 10, shouldStop: () => true });
+    assert.equal(rx.mode, 'packet');
   });
 });

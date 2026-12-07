@@ -16,10 +16,12 @@ MODULES = [
     "js/mifare_tools.js",
     "js/desfire.js",
     "js/iso7816.js",
+    "js/security_cards.js",
     "js/ciuhacks.js",
     "js/selftest.js",
     "js/labs.js",
     "js/labs_strange.js",
+    "js/labs_radio.js",
     "js/tags.js",
     "js/emulator.js",
     "js/memdocs.js",
@@ -32,6 +34,8 @@ MODULES = [
 def strip_module_syntax(code: str) -> str:
     # Remove import statements (single and multi-line)
     code = re.sub(r"^\s*import\s+[\s\S]*?from\s+['\"][^'\"]+['\"];?\s*$", "", code, flags=re.MULTILINE)
+    # Remove export { ... }; re-export lists
+    code = re.sub(r"^\s*export\s*\{[^}]*\};?\s*$", "", code, flags=re.MULTILINE)
     # Remove leading `export ` keywords
     code = re.sub(r"^\s*export\s+(?=(?:async\s+)?(?:function|class|const|let|var)\b)", "", code, flags=re.MULTILINE)
     return code

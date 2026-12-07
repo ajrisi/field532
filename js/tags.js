@@ -11,14 +11,67 @@ import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from './ndef
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { inspectDesfire, desfireAuthAes, desfireReadData, desfireWriteData } from './desfire.js';
 import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
+import { inspectSecurityCardDeep } from './security_cards.js';
 import { verifyNxpOriginalitySignature } from './crypto_extra.js';
 import { buildMad1NdefLayout } from './mifare_tools.js';
 import { unlockGen1aMagic } from './ciuhacks.js';
+import { packStegoVault } from './labs_strange.js';
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
 export const MIFARE_CMD_INCREMENT = 0xC1;
 export const MIFARE_CMD_RESTORE = 0xC2;
 export const MIFARE_CMD_TRANSFER = 0xB0;
+
+/**
+ * Inspect Type 2 user memory for hidden data stored AFTER the 0xFE NDEF Terminator TLV byte.
+ * Phones stop reading at 0xFE, so trailing non-zero bytes (or a 0xF532 AES-128 stego vault) are invisible to phones.
+ */
+export function detectHiddenTrailingData(userBytes) {
+  if (!userBytes || !userBytes.length) return null;
+  let i = 0;
+  let termOff = -1;
+  while (i < userBytes.length) {
+    const t = userBytes[i];
+    if (t === 0x00) { i++; continue; }
+    if (t === 0xFE) { termOff = i; break; }
+    if (i + 1 >= userBytes.length) break;
+    let len = userBytes[i + 1];
+    let hdr = 2;
+    if (len === 0xFF && i + 3 < userBytes.length) {
+      len = (userBytes[i + 2] << 8) | userBytes[i + 3];
+      hdr = 4;
+    }
+    i += hdr + len;
+  }
+  if (termOff < 0 || termOff + 1 >= userBytes.length) return null;
+
+  const after = userBytes.slice(termOff + 1);
+  // Find first and last non-zero byte after 0xFE
+  let firstNz = -1, lastNz = -1;
+  for (let k = 0; k < after.length; k++) {
+    if (after[k] !== 0x00) {
+      if (firstNz < 0) firstNz = k;
+      lastNz = k;
+    }
+  }
+  if (firstNz < 0) return null;
+
+  const hiddenSlice = after.slice(firstNz, lastNz + 1);
+  let hasStegoVault = false;
+  for (let k = 0; k + 26 <= after.length; k++) {
+    if (after[k] === 0xF5 && after[k + 1] === 0x32) { hasStegoVault = true; break; }
+  }
+  return {
+    detected: true,
+    hasStegoVault,
+    terminatorOffset: termOff,
+    startByte: termOff + 1 + firstNz,
+    totalBytes: hiddenSlice.length,
+    trailingHex: fmtHex(hiddenSlice),
+    trailingAscii: Array.from(hiddenSlice, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''),
+    rawAfterFeHex: fmtHex(after),
+  };
+}
 
 export function encodeValueBlock(value, addr = 0) {
   const v = value | 0;
@@ -196,6 +249,11 @@ export class TagManager {
       sectors: [],
       desfire: null,
       emv: null,
+      security_card: null,
+      hidden_data: null,
+      felica: null,
+      ev1_counters: null,
+      tamper_status: null,
       timestamp: new Date().toISOString(),
     };
 
@@ -283,10 +341,12 @@ export class TagManager {
     for (let p = profile.userStart; p <= profile.userEnd; p++) {
       if (allPages.has(p)) userChunks.push(allPages.get(p));
     }
-    const ndefBytes = unwrapNdefTlv(concatBytes(...userChunks));
+    const allUserBytes = concatBytes(...userChunks);
+    const ndefBytes = unwrapNdefTlv(allUserBytes);
     result.ndef_hex = fmtHex(ndefBytes);
     result.used_bytes = ndefBytes.length;
     result.records = decodeRecords(ndefBytes);
+    result.hidden_data = detectHiddenTrailingData(allUserBytes);
 
     for (let p = 0; p < profile.totalPages; p++) {
       const d = allPages.get(p);
@@ -354,6 +414,18 @@ export class TagManager {
       if (emv) {
         result.emv = emv;
         if (!result.desfire) result.chip = 'Contactless EMV / Smart Card';
+      }
+    } catch {}
+    try {
+      const sec = await inspectSecurityCardDeep(this.drv, tg);
+      if (sec) {
+        result.security_card = sec;
+        if (!result.desfire && !result.emv) {
+          if (sec.epassport) result.chip = 'ICAO 9303 ePassport / eMRTD';
+          else if (sec.fido2) result.chip = 'FIDO2 / YubiKey Security Key';
+          else if (sec.openpgp) result.chip = 'OpenPGP Smartcard';
+          else if (sec.piv) result.chip = 'NIST PIV Smartcard';
+        }
       }
     } catch {}
   }
@@ -471,7 +543,10 @@ export class TagManager {
     } catch {}
   }
 
-  async writeNdef(records, { passwordHex = '', ulcKeyHex = '', customKeys = [], verify = true, timeoutMs = 1500 } = {}) {
+  async writeNdef(records, {
+    passwordHex = '', ulcKeyHex = '', customKeys = [], verify = true, timeoutMs = 1500,
+    hiddenMode = 'none', hiddenText = '', hiddenPassphrase = '', hiddenAsHex = false,
+  } = {}) {
     const ndefBytes = encodeRecords(records);
     let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
     if (!targets.length) {
@@ -619,6 +694,22 @@ export class TagManager {
     let tlv = wrapNdefTlv(ndefBytes);
     if (tlv.length % 4 !== 0) tlv = concatBytes(tlv, new Uint8Array(4 - (tlv.length % 4)));
 
+    // Optional hidden post-0xFE trailing data (AES-128 stego vault or raw hidden bytes)
+    let hiddenWrittenBytes = 0;
+    if (hiddenMode === 'stego' && hiddenText) {
+      const vault = packStegoVault(hiddenText, hiddenPassphrase);
+      hiddenWrittenBytes = vault.length;
+      tlv = concatBytes(tlv, vault);
+      if (tlv.length % 4 !== 0) tlv = concatBytes(tlv, new Uint8Array(4 - (tlv.length % 4)));
+    } else if (hiddenMode === 'raw' && hiddenText) {
+      const rawH = hiddenAsHex ? parseHex(hiddenText) : new TextEncoder().encode(String(hiddenText));
+      if (rawH.length) {
+        hiddenWrittenBytes = rawH.length;
+        tlv = concatBytes(tlv, rawH);
+        if (tlv.length % 4 !== 0) tlv = concatBytes(tlv, new Uint8Array(4 - (tlv.length % 4)));
+      }
+    }
+
     if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
     else if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
     const hdr = await this._type2ReadPages(t.tg, 0, 3);
@@ -651,10 +742,10 @@ export class TagManager {
       verified = true;
     }
 
-    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B) to ${chip} (UID: ${fmtHex(t.uid)}) - verified=${verified}`, {
+    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B${hiddenWrittenBytes ? ` + ${hiddenWrittenBytes}B hidden post-0xFE` : ''}) to ${chip} (UID: ${fmtHex(t.uid)}) - verified=${verified}`, {
       level: 'tag', category: 'ndef', tx: tlv,
     });
-    return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, pages_written: numPages, verified };
+    return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, hidden_bytes: hiddenWrittenBytes, pages_written: numPages, verified };
   }
 
   async writeSinglePage(page, dataHex, { passwordHex = '', ulcKeyHex = '' } = {}) {
@@ -1180,7 +1271,7 @@ export class TagManager {
 
 export function exportTagJson(tag) {
   return JSON.stringify({
-    schema: 'field532-tag-dump-v1',
+    schema: 'field532-tag-dump-v2',
     exported_by: 'Field532 (Adam Risi <ajrisi@gmail.com>)',
     ...tag,
   }, null, 2);
@@ -1198,6 +1289,7 @@ export function importTagJson(text) {
       user_bytes: ndef.length, used_bytes: ndef.length, writable: true, locked: false,
       password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef),
       records: decodeRecords(ndef), pages: [], sectors: [], desfire: null, emv: null,
+      security_card: null, hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
       timestamp: new Date().toISOString(),
     };
   }
@@ -1220,6 +1312,8 @@ export function importTagJson(text) {
     auth0: obj.auth0 ?? null,
     counter: obj.counter ?? null,
     signature: obj.signature || '',
+    signature_verified: obj.signature_verified ?? null,
+    signature_key_name: obj.signature_key_name || '',
     cc_hex: obj.cc_hex || '',
     ndef_hex: obj.ndef_hex || '',
     records,
@@ -1227,6 +1321,11 @@ export function importTagJson(text) {
     sectors: obj.sectors || [],
     desfire: obj.desfire || null,
     emv: obj.emv || null,
+    security_card: obj.security_card || null,
+    hidden_data: obj.hidden_data || null,
+    felica: obj.felica || null,
+    ev1_counters: obj.ev1_counters || null,
+    tamper_status: obj.tamper_status || null,
     timestamp: obj.timestamp || new Date().toISOString(),
   };
 }
@@ -1317,13 +1416,15 @@ export function importRawBinary(bytes, filename = '') {
     pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''), region });
   }
   const uid = len >= 8 ? concatBytes(bytes.slice(0, 3), bytes.slice(4, 8)) : new Uint8Array(0);
-  const ndef = unwrapNdefTlv(concatBytes(...userChunks));
+  const allUserBytes = concatBytes(...userChunks);
+  const ndef = unwrapNdefTlv(allUserBytes);
   return {
     protocol: 'ISO14443-A', chip, family: 'type2',
     uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '00 44', sak: '0x00',
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
     password_protected: false, cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
     records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
+    security_card: null, hidden_data: detectHiddenTrailingData(allUserBytes), felica: null, ev1_counters: null, tamper_status: null,
     timestamp: new Date().toISOString(),
   };
 }
@@ -1421,13 +1522,15 @@ export function importFlipperNfc(text) {
     .filter((p) => p.page >= profile.userStart && p.page <= profile.userEnd)
     .sort((a, b) => a.page - b.page)
     .map((p) => parseHex(p.hex));
-  const ndef = userChunks.length ? unwrapNdefTlv(concatBytes(...userChunks)) : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
+  const allUserBytes = userChunks.length ? concatBytes(...userChunks) : new Uint8Array(0);
+  const ndef = userChunks.length ? unwrapNdefTlv(allUserBytes) : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
   return {
     protocol: 'ISO14443-A', chip, family: pages.length ? 'type2' : 'type4',
     uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
     password_protected: false, cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',
     ndef_hex: fmtHex(ndef), records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
+    security_card: null, hidden_data: userChunks.length ? detectHiddenTrailingData(allUserBytes) : null, felica: null, ev1_counters: null, tamper_status: null,
     timestamp: new Date().toISOString(),
   };
 }

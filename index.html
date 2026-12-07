@@ -84,6 +84,9 @@
 
   <!-- ==================== READ TAB ==================== -->
   <div x-show="tab==='read'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+      <b>Read &amp; Inspect:</b> Tap any NFC tag, smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>).
+    </div>
     <div class="card">
       <h3>
         <span>Scan &amp; Inspect Tag</span>
@@ -112,6 +115,7 @@
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
             <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
             <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
+            <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)')" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
             <span style="flex:1"></span>
             <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
             <button class="btn-sm btn-green" @click="emulateLastTag()">Emulate</button>
@@ -150,6 +154,62 @@
           </div>
         </div>
       </template>
+    </div>
+
+    <!-- Hidden Post-0xFE Trailing Data / Stego Vault Card -->
+    <div class="card" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected" style="border-color:var(--purple)">
+      <h3>
+        <span>Hidden Post-<code>0xFE</code> Trailing Data Detected</span>
+        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasStegoVault ? 'Field532 AES-128 Stego Vault (0xF532)' : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes')) : ''"></span>
+      </h3>
+      <p class="muted" style="margin-top:0;font-size:12px">Phones stop reading Type 2 NFC tags at the <code>0xFE</code> terminator byte. Field532 found non-zero hidden data starting at user-memory byte offset <b x-text="lastTag && lastTag.hidden_data ? lastTag.hidden_data.startByte : 0"></b>.</p>
+      <div class="row" style="gap:8px;margin-bottom:8px" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasStegoVault">
+        <input type="password" x-model="readStegoPass" style="flex:1" placeholder="Enter Stego Vault passphrase to decrypt…" title="Passphrase used to derive the AES-128-CBC + CMAC key for this hidden vault.">
+        <button class="btn-sm btn-primary" @click="decryptReadStegoVault()">Decrypt Hidden Vault</button>
+      </div>
+      <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--green)" x-show="readStegoDecrypted">
+        <div class="kv-label">Decrypted Hidden Secret (CMAC Verified)</div>
+        <div class="kv-val mono" x-text="readStegoDecrypted"></div>
+      </div>
+      <div class="kv mono" style="font-size:11.5px;word-break:break-all">
+        <div class="kv-label">Raw Trailing Bytes After 0xFE</div>
+        <div x-text="lastTag && lastTag.hidden_data ? ('ASCII: ' + lastTag.hidden_data.trailingAscii) : ''"></div>
+        <div class="muted" x-text="lastTag && lastTag.hidden_data ? ('HEX: ' + lastTag.hidden_data.trailingHex) : ''"></div>
+      </div>
+    </div>
+
+    <!-- Cryptographic & Security Smartcard Card (FIDO2 / OpenPGP / PIV / ePassport) -->
+    <div class="card" x-show="lastTag && lastTag.security_card">
+      <h3>
+        <span>Cryptographic &amp; Security Smartcard Inspector (Read-Only)</span>
+        <span class="pill pill-blue">ISO 7816-4</span>
+      </h3>
+      <div class="grid-kv">
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.fido2">
+          <div class="kv">
+            <div class="kv-label">FIDO2 / CTAP2 / U2F Security Key</div>
+            <div class="kv-val" x-text="(lastTag.security_card.fido2.versions.join(', ') || lastTag.security_card.fido2.protocol) + (lastTag.security_card.fido2.aaguid ? (' · AAGUID ' + lastTag.security_card.fido2.aaguid) : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.openpgp">
+          <div class="kv">
+            <div class="kv-label">OpenPGP Smartcard</div>
+            <div class="kv-val" x-text="(lastTag.security_card.openpgp.cardholder || 'Present') + (lastTag.security_card.openpgp.signFp ? (' · Sign FP: ' + lastTag.security_card.openpgp.signFp.slice(0,16) + '…') : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.piv">
+          <div class="kv">
+            <div class="kv-label">NIST PIV Smartcard</div>
+            <div class="kv-val" x-text="(lastTag.security_card.piv.label || 'Present') + (lastTag.security_card.piv.guid ? (' · GUID: ' + lastTag.security_card.piv.guid) : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.epassport">
+          <div class="kv">
+            <div class="kv-label">ICAO 9303 ePassport / eMRTD</div>
+            <div class="kv-val" x-text="lastTag.security_card.epassport.paceSupported ? 'Active · PACE (EF.CardAccess) Supported' : 'Active · BAC / Standard MRTD'"></div>
+          </div>
+        </template>
+      </div>
     </div>
 
     <!-- DESFire / NTAG 424 DNA Inspector Card -->
@@ -439,6 +499,9 @@
 
   <!-- ==================== WRITE TAB ==================== -->
   <div x-show="tab==='write'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--accent);font-size:12.5px">
+      <b>Build &amp; Write Tags:</b> Compose any combination of all 16 NFC Forum NDEF record types (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
+    </div>
     <div class="card">
       <h3>
         <span>Add an NDEF Record</span>
@@ -505,6 +568,29 @@
         </div>
       </template>
 
+      <!-- Optional Hidden Post-0xFE Trailing Data (Type 2 NTAG21x) -->
+      <div style="margin-top:14px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px;background:var(--card2)">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px">
+          <label class="tip-label" style="font-size:12px;font-weight:700" title="Tuck hidden encrypted or raw data into the unused Type 2 user pages strictly AFTER the 0xFE NDEF terminator. iPhones and Android phones stop at 0xFE and only see the visible decoy records above.">Optional Hidden Trailing Data (Post-0xFE Dead-Drop, Type 2 Only)</label>
+          <select x-model="writeHiddenMode" style="width:230px">
+            <option value="none">None (Standard NDEF Only)</option>
+            <option value="stego">AES-128 Encrypted Stego Vault</option>
+            <option value="raw">Raw Hidden Trailing Text / Hex</option>
+          </select>
+        </div>
+        <div class="grid2" style="gap:8px" x-show="writeHiddenMode !== 'none'">
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Hidden payload written strictly after the 0xFE NDEF terminator byte.">Hidden Payload</label>
+            <input type="text" x-model="writeHiddenText" class="mono" placeholder="Hidden secret or raw bytes after 0xFE">
+          </div>
+          <div class="field" style="margin:0" x-show="writeHiddenMode === 'stego'">
+            <label class="tip-label" title="Passphrase used to encrypt the hidden payload with AES-128-CBC + CMAC.">Vault Passphrase</label>
+            <input type="password" x-model="writeHiddenPassphrase" placeholder="Passphrase (required for Stego Vault)">
+          </div>
+          <label class="row" style="font-size:12px;margin-top:18px" x-show="writeHiddenMode === 'raw'" title="Interpret Hidden Payload as hexadecimal bytes instead of UTF-8 text."><input type="checkbox" x-model="writeHiddenAsHex"> Parse as Raw Hex</label>
+        </div>
+      </div>
+
       <div class="row" style="margin-top:14px;justify-content:space-between">
         <div class="row">
           <input type="text" x-model="writePassword" placeholder="Optional PWD (8 hex)" style="width:165px" class="mono">
@@ -547,6 +633,9 @@
 
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--amber);font-size:12.5px">
+      <b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES, and verify NTAG 424 DNA SUN signatures.
+    </div>
     <div class="grid2">
       <div class="card">
         <h3>Clone / Duplicate Tag</h3>
@@ -883,6 +972,9 @@
 
   <!-- ==================== TERMINAL TAB ==================== -->
   <div x-show="tab==='terminal'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+      <b>Protocol Terminal:</b> Send manual PN532 HSU commands (auto-framed), ISO 7816-4 smartcard APDUs (with live SW1/SW2 + BER-TLV decoding), raw unframed ISO 14443-A RF frames (manual CRC &amp; bit framing), or raw serial bytes.
+    </div>
     <div class="card">
       <h3>Manual PN532 &amp; ISO 7816-4 APDU Terminal</h3>
       <div class="row" style="margin-bottom:10px">
@@ -935,6 +1027,9 @@
 
   <!-- ==================== ACTIVITY & BYTE LOG TAB ==================== -->
   <div x-show="tab==='log'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+      <b>Live Interaction &amp; Wire Byte Log:</b> Every PN532 command, tag read/write, emulation APDU, and serial frame in plain English alongside exact <code>TX</code> / <code>RX</code> hex bytes and round-trip latency. Filter, search, or export to JSON.
+    </div>
     <div class="card">
       <h3>
         <span>Human-Readable Interaction &amp; Byte Log</span>
@@ -976,6 +1071,9 @@
 
   <!-- ==================== HARDWARE TAB ==================== -->
   <div x-show="tab==='hardware'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--green);font-size:12.5px">
+      <b>PN532 Hardware Workbench:</b> Run the 100% safe 12-point Device Health Check &amp; Diagnostic Report, tune RF Receiver Gain (18–48 dB), switch HSU baud rate, inspect/edit CIU &amp; SFR registers, configure SAM/RF analog profiles, and safely manage GPIO pins.
+    </div>
     <!-- Full 12-Point Safe PN532 Device Check & Diagnostic Report -->
     <div class="card">
       <h3>
@@ -1042,13 +1140,17 @@
 
       <div class="card">
         <h3>GPIO Pins (P3 &amp; P7)</h3>
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red);font-size:11.5px">
+          <b>Electrical &amp; Board Safety Warning:</b> PN532 GPIO pins are <b>3.3V CMOS logic only (max ~10 mA)</b>. Never connect relays, motors, or 5V loads directly without a transistor driver, and avoid toggling pins wired to IRQ/Reset on your breakout board.
+        </div>
         <div class="row" style="margin-bottom:10px">
-          <button @click="readGpio()" :disabled="!connected || busy">Read GPIO</button>
+          <button @click="readGpio()" :disabled="!connected || busy" title="Safely read current logic levels of P3, P7, and I0/I1 without changing any pin state.">Read GPIO</button>
+          <label class="row" style="font-size:12px;font-weight:600;color:var(--red)" title="You must explicitly arm GPIO outputs before toggling any P3 pin."><input type="checkbox" x-model="hwGpioArmed"> Arm GPIO Outputs</label>
           <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0')) : ''"></span>
         </div>
         <div class="row" x-show="gpio">
           <template x-for="bit in [0,1,2,3,4,5]" :key="bit">
-            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" x-text="'P3' + bit"></button>
+            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" :disabled="!hwGpioArmed" x-text="'P3' + bit" :title="'Toggle 3.3V CMOS pin P3' + bit + ' (requires Arm GPIO Outputs).'"></button>
           </template>
         </div>
       </div>
@@ -1375,21 +1477,73 @@
         </div>
       </div>
 
-      <!-- 16. 13.56 MHz Harmonic Radio Guide & Rhythm Beacon -->
+      <!-- 16. Harmonic FM / AM Transmitter (Morse & CRC-8 Framed Data Packets) -->
       <div class="card">
-        <h3>16. 13.56 MHz Harmonic Radio Guide &amp; Rhythm Beacon</h3>
-        <p class="muted" style="margin-top:0;font-size:12px">Tune a pocket AM/SW/FM radio or SDR to any harmonic below and key rhythmic carrier patterns via <code>RFConfiguration 0x01</code>.</p>
-        <div class="row" style="gap:8px;margin-bottom:8px">
-          <select x-model="rhythmSelected" style="flex:1" title="Choose a rhythmic carrier keying pattern for short-range radio experiments.">
+        <h3>16. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</h3>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF, producing near-field harmonics (e.g., <b>94.92 MHz</b> in the FM broadcast band). For ultra-short-range bench/SDR experiments only.
+        </div>
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Reference harmonic frequency to tune a nearby FM radio (94.9 MHz), AM shortwave radio (13.56 MHz), or SDR.">Target Harmonic Band</label>
+            <select x-model="fmBand">
+              <template x-for="b in fmBands" :key="b.id">
+                <option :value="b.id" x-text="b.mhz + ' - ' + b.note"></option>
+              </template>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Framed Packet adds [0xAA, 0x53] sync header + length + CRC-8 integrity check; ITU Morse keys audible dots and dashes.">Modulation Mode</label>
+            <select x-model="fmTxMode">
+              <option value="packet">Low-Speed Framed Packet (0xAA 0x53 + CRC-8)</option>
+              <option value="morse">ITU Morse Code (Audible on FM/AM Radio)</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Text payload to key as Morse code or CRC-8 framed OOK data packet (up to 64 bytes).">Text Message</label>
+            <input type="text" x-model="fmTxText" class="mono" placeholder="FIELD532">
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Bit / dot duration in milliseconds (35-250 ms). Match this setting on the Receiver card below.">Bit / Dot ms</label>
+            <input type="number" x-model.number="fmBitMs" min="35" max="250">
+          </div>
+        </div>
+        <div class="kv mono" style="font-size:11px;margin-bottom:8px;word-break:break-all" x-text="fmPacketPreview()"></div>
+        <div class="row">
+          <button :class="fmRunning ? 'btn-danger' : 'btn-primary'" @click="runFmTx()" :disabled="!connected || fmRxRunning" x-text="fmRunning ? '■ Abort TX' : '▶ Transmit Harmonic Signal'" title="Key the 13.56 MHz carrier ON/OFF to transmit your Morse or CRC-8 framed data packet."></button>
+          <select x-model="rhythmSelected" style="width:165px" title="Quick carrier rhythm beacon preset.">
             <template x-for="[k, p] in Object.entries(rhythmPatterns)" :key="k">
               <option :value="k" x-text="p.name"></option>
             </template>
           </select>
-          <button :class="rhythmRunning ? 'btn-danger' : 'btn-blue'" class="btn-sm" @click="runRhythmBeacon()" :disabled="!connected" x-text="rhythmRunning ? '■ Stop Beacon' : '▶ Key Rhythm Beacon'" title="Key the 13.56 MHz carrier ON/OFF in the chosen rhythm pattern (2 cycles)."></button>
+          <button :class="rhythmRunning ? 'btn-danger' : 'btn-blue'" class="btn-sm" @click="runRhythmBeacon()" :disabled="!connected" x-text="rhythmRunning ? '■ Stop' : '▶ Beacon'" title="Key a rhythmic carrier beacon (2 cycles)."></button>
         </div>
-        <div class="kv mono" style="font-size:11px">
-          <template x-for="h in harmonics" :key="h.n">
-            <div x-text="h.mhz + ' MHz  (' + h.band + ')'"></div>
+        <div class="muted mono" style="font-size:11px;margin-top:6px" x-show="fmTxInfo" x-text="fmTxInfo"></div>
+      </div>
+
+      <!-- 17. Harmonic Radio Receiver & Packet / Morse Decoder -->
+      <div class="card">
+        <h3>17. Harmonic Radio Receiver &amp; Packet / Morse Decoder</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Turns this PN532's TX carrier <b>OFF</b> and listens passively on 13.56 MHz for 4.5s to capture and decode incoming <b>CRC-8 Framed Data Packets</b> (<code>0xAA 0x53</code>) or <b>ITU Morse Code</b> from a second PN532.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <select x-model="fmRxMode" style="flex:1" title="Select whether to lock onto [0xAA 0x53] CRC-8 framed data packets or measure ON/OFF durations to decode ITU Morse code.">
+            <option value="packet">Decode Framed Data Packet (0xAA 0x53 + CRC-8)</option>
+            <option value="morse">Decode ITU Morse Pulse Timings</option>
+          </select>
+          <button :class="fmRxRunning ? 'btn-danger' : 'btn-green'" @click="runFmRx()" :disabled="!connected || fmRunning" x-text="fmRxRunning ? '■ Stop Listening' : '◎ Listen & Decode (4.5s)'" title="Switch PN532 to passive RX mode (TX OFF) and attempt to decode incoming 13.56 MHz carrier pulses."></button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="fmRxResult">
+          <template x-if="fmRxResult && fmRxResult.mode === 'packet'">
+            <div>
+              <span class="pill" :class="fmRxResult.found && fmRxResult.crcValid ? 'pill-green' : 'pill-amber'" x-text="fmRxResult.found ? (fmRxResult.crcValid ? 'CRC-8 VALID' : 'CRC MISMATCH') : 'NO SYNC LOCK'"></span>
+              <div style="margin-top:4px" x-text="fmRxResult.found ? ('Decoded: ' + fmRxResult.text + '  [' + fmRxResult.hex + ']') : ('Captured ' + (fmRxResult.bitCount || 0) + ' bit samples without 0xAA 0x53 sync.')"></div>
+            </div>
+          </template>
+          <template x-if="fmRxResult && fmRxResult.mode === 'morse'">
+            <div>
+              <div x-text="'Morse: ' + (fmRxResult.morse || '(none)')"></div>
+              <div style="font-weight:700" x-text="'Decoded Text: ' + (fmRxResult.text || '(no signal)')"></div>
+            </div>
           </template>
         </div>
       </div>

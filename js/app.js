@@ -29,10 +29,13 @@ import {
 } from './labs.js';
 import {
   APPLE_ECP_PRESETS, sendAppleEcpFrame,
-  writeStegoVaultToTag, readStegoVaultFromTag,
+  packStegoVault, unpackStegoVault, writeStegoVaultToTag, readStegoVaultFromTag,
   scanSmartcardAppletsAndForensics, readFeliCaTransitHistory,
   checkDualLaunchKey, HARMONIC_FREQUENCIES, RHYTHM_PATTERNS, transmitRhythmBeacon,
 } from './labs_strange.js';
+import {
+  FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
+} from './labs_radio.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -65,6 +68,8 @@ window.pn532App = function () {
 
     // Read tab
     lastTag: null,
+    readStegoPass: '',
+    readStegoDecrypted: '',
     multiTargets: [],
     emvPublicResult: null,
     felicaServiceHex: '090F',
@@ -89,6 +94,10 @@ window.pn532App = function () {
     writeRecords: [],
     writePassword: '',
     writeVerify: true,
+    writeHiddenMode: 'none', // 'none' | 'stego' | 'raw'
+    writeHiddenText: '',
+    writeHiddenPassphrase: '',
+    writeHiddenAsHex: false,
     targetCapacity: 504,
     ndefSize: { ndef_bytes: 0, tlv_bytes: 0 },
     dragIdx: -1,
@@ -162,6 +171,7 @@ window.pn532App = function () {
     regAddr: '6302',
     regVal: '00',
     gpio: null,
+    hwGpioArmed: false,
     paramFlags: 0x14,
     rfRetries: 0x20,
     rfGainLevels: RF_GAIN_LEVELS,
@@ -223,6 +233,16 @@ window.pn532App = function () {
     rhythmPatterns: RHYTHM_PATTERNS,
     rhythmSelected: 'heartbeat',
     rhythmRunning: false,
+    fmBands: FM_HARMONIC_BANDS,
+    fmBand: 'fm94',
+    fmTxText: 'FIELD532',
+    fmTxMode: 'packet', // 'morse' | 'packet'
+    fmBitMs: 55,
+    fmRunning: false,
+    fmTxInfo: '',
+    fmRxMode: 'packet', // 'packet' | 'morse'
+    fmRxRunning: false,
+    fmRxResult: null,
 
     // PWA Install
     installPrompt: null,
@@ -425,6 +445,7 @@ window.pn532App = function () {
           customKeys: this.customKeys,
         });
         this.lastTag = tag;
+        this.readStegoDecrypted = '';
         this.expandedRecords = {};
         this.inspectPinned = false;
         if (tag.pages && tag.pages.length) this.inspected = describeType2Byte(tag, 3, 0);
@@ -689,6 +710,9 @@ window.pn532App = function () {
     },
 
     async writeToTag() {
+      if (this.writeHiddenMode === 'stego' && (!this.writeHiddenText || !this.writeHiddenPassphrase)) {
+        this.notify('Enter both hidden secret text and passphrase for AES-128 Stego Vault', 'err'); return;
+      }
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -697,10 +721,27 @@ window.pn532App = function () {
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
           customKeys: this.customKeys,
           verify: this.writeVerify,
+          hiddenMode: this.writeHiddenMode,
+          hiddenText: this.writeHiddenText,
+          hiddenPassphrase: this.writeHiddenPassphrase,
+          hiddenAsHex: this.writeHiddenAsHex,
         });
-        this.notify(`Wrote ${res.ndef_bytes}B to ${res.chip} (verified=${res.verified})`);
+        const hNote = res.hidden_bytes ? ` + ${res.hidden_bytes}B hidden after 0xFE` : '';
+        this.notify(`Wrote ${res.ndef_bytes}B${hNote} to ${res.chip} (verified=${res.verified})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    decryptReadStegoVault() {
+      if (!this.lastTag || !this.lastTag.hidden_data) return;
+      try {
+        const raw = parseHex(this.lastTag.hidden_data.rawAfterFeHex || this.lastTag.hidden_data.trailingHex);
+        const dec = unpackStegoVault(raw, this.readStegoPass);
+        this.readStegoDecrypted = dec.plaintext;
+        this.notify('Decrypted hidden post-0xFE AES-128 stego vault!');
+      } catch (e) {
+        this.readStegoDecrypted = '';
+        this.notify(e.message, 'err');
+      }
     },
 
     async toggleBatchWrite() {
@@ -1356,7 +1397,8 @@ window.pn532App = function () {
     },
     async toggleGpioP3(bit) {
       if (!this.gpio) return;
-      if (!window.confirm(`WARNING: Toggle PN532 GPIO pin P3${bit}? Only toggle GPIO pins if you know what is electrically connected to P3${bit}.`)) return;
+      if (!this.hwGpioArmed) { this.notify('Check "Arm GPIO Outputs" first to prevent accidental pin changes', 'err'); return; }
+      if (!window.confirm(`ELECTRICAL WARNING: Toggle PN532 3.3V CMOS pin P3${bit}?\n\nEnsure nothing drawing >10mA or wired to IRQ/Reset is connected directly to P3${bit}. Continue?`)) return;
       try {
         await driver.writeGPIO(this.gpio.p3 ^ (1 << bit), null);
         this.gpio = await driver.readGPIO();
@@ -1813,6 +1855,57 @@ window.pn532App = function () {
         this.notify(`Harmonic Beacon "${r.pattern}" done (${r.pulses} carrier pulses)`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.rhythmRunning = false; this.rfFieldOn = driver.rfFieldOn; }
+    },
+    fmPacketPreview() {
+      if (this.fmTxMode === 'morse') return `Morse: ${encodeMorse(this.fmTxText)}`;
+      const pkt = buildRadioPacket(this.fmTxText);
+      return `Packet (${pkt.frame.length}B, CRC-8=0x${pkt.crc.toString(16).toUpperCase().padStart(2, '0')}): ${pkt.frameHex}`;
+    },
+    async runFmTx() {
+      if (this.fmRunning) { this.fmRunning = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.fmRunning = true;
+      const bandObj = this.fmBands.find((b) => b.id === this.fmBand) || this.fmBands[0];
+      try {
+        if (this.fmTxMode === 'morse') {
+          const r = await transmitOokMorse(driver, this.fmTxText, { dotMs: this.fmBitMs, shouldStop: () => !this.fmRunning });
+          this.fmTxInfo = `TX Morse on ${bandObj.mhz}: "${r.text}" (${r.morse})`;
+        } else {
+          const r = await transmitHarmonicPacket(driver, this.fmTxText, { bitMs: this.fmBitMs, shouldStop: () => !this.fmRunning });
+          this.fmTxInfo = `TX Packet on ${bandObj.mhz}: ${r.frame.length}B @ ~${r.baud} bps (CRC-8 0x${r.crc.toString(16).toUpperCase().padStart(2, '0')})`;
+        }
+        this.notify(`Harmonic ${this.fmTxMode.toUpperCase()} transmission finished`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally {
+        this.fmRunning = false;
+        await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
+      }
+    },
+    async runFmRx() {
+      if (this.fmRxRunning) { this.fmRxRunning = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.fmRxRunning = true;
+      this.fmRxResult = null;
+      try {
+        const r = await receiveHarmonicData(driver, {
+          mode: this.fmRxMode, bitMs: this.fmBitMs, listenMs: 4500, shouldStop: () => !this.fmRxRunning,
+        });
+        this.fmRxResult = r;
+        if (r.mode === 'packet' && r.found) {
+          this.notify(`Decoded Radio Packet (${r.crcValid ? 'CRC-8 VALID' : 'CRC MISMATCH'}): "${r.text}"`, r.crcValid ? 'ok' : 'err');
+        } else if (r.mode === 'morse' && r.text) {
+          this.notify(`Decoded Morse RX: "${r.text}"`);
+        } else {
+          this.notify('Listen window finished - no complete frame/morse locked', 'info');
+        }
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally {
+        this.fmRxRunning = false;
+        this.rfFieldOn = driver.rfFieldOn;
+      }
     },
   };
 };
