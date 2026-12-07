@@ -11,7 +11,7 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
 | **Tag Families** | NTAG203/210/212/213/215/216 · NTAG 424 DNA · MIFARE Ultralight / EV1 / C (3DES) · MIFARE Classic 1K/4K · MIFARE DESFire EV1/EV2/EV3 · ISO 14443-4 / EMV · FeliCa · Jewel/Topaz |
 | **NDEF Types** | 16 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster + Icon/Size, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Absolute URI, Raw) |
-| **Import / Export** | JSON · Raw `.ndef` · Flipper Zero `.nfc` |
+| **Import / Export** | Lossless JSON (all families) · Flipper Zero `.nfc` (Type 2, Classic 1K/4K, DESFire/Type 4) · Raw `.bin` / `.mfd` / `.ndef` |
 
 ---
 
@@ -131,7 +131,7 @@ Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Recor
 * **Self-Documenting Memory Explorer:** Hover over any page/block or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it).
   * Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0` (`MIRROR_CONF`, `AUTH0`), `CFG1` (`PROT`, `CFGLCK`, `NFC_CNT_EN`, `AUTHLIM`), and MIFARE Classic `C1/C2/C3` sector trailer access bits.
 * **Safe Single-Page Edit:** Edit user-memory pages directly; UID, lock, CC, and config pages are protected from accidental overwrites.
-* **Tag Diff & Flipper `.nfc`:** Pin any tag to diff against another tag page-by-page, or import/export **Flipper Zero `.nfc`** and **JSON** dumps.
+* **Universal Save & Load:** Export and import **lossless Field532 `.json`** (all tag families including DESFire, NTAG 424 DNA, EMV, MIFARE Classic, Type 1/2/3/4), **Flipper Zero `.nfc`** (Type 2 pages, MIFARE Classic 1K/4K blocks, DESFire/Type 4), and **raw binary `.bin` / `.mfd` / `.ndef`** dumps. Pin any tag to diff page-by-page against another tag.
 
 ### Write Tab
 * Click any of the 15 record types to add it via a tailored form.
@@ -144,22 +144,28 @@ Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Recor
 * **Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
 * **Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
 * **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
+* **MIFARE Classic Custom Keys & Value Blocks:** Save custom 6-byte Key A/B keys for automatic sector scanning, and format, increment, decrement, or restore MIFARE Value Blocks.
+* **MIFARE Ultralight C (3DES Auth `0x1A`):** Authenticate with 2-key 3DES and update keys + `AUTH0`/`AUTH1` pages.
+* **Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer:** Probe the Gen1a 7-bit `0x40` + `0x43` CIU backdoor and rewrite Block 0 (4-byte UID + auto-calculated BCC + SAK + ATQA) on Gen1a and Gen2 (CUID) cards.
 * **Permanent Write Lock (Danger Zone):** Requires arming the control, reviewing the exact lock bytes to be written, and typing `LOCK` to confirm.
 
 ### Emulate Tab (Read → Emulate)
-* Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder).
+* Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder), or switch to **FeliCa Target Mode** to emulate any custom 8-byte IDm and 8-byte PMm.
 * Tap an **iPhone or Android phone** to the PN532 antenna - the phone opens the emulated URL/vCard/Wi-Fi record natively, while the app counts taps and logs every `SELECT` / `READ BINARY` / `UPDATE BINARY` APDU live.
 
 ### Terminal Tab
 * Send any PN532 command manually using the **Preset Dropdown** or raw hex input.
-* **Payload Mode (default):** Type just the command + parameters (e.g., `02` or `4A 01 00`) and the app automatically wraps `00 00 FF LEN LCS D4 <payload> DCS 00` and validates ACK + response checksums.
-* **Raw Mode:** Send arbitrary raw bytes over serial.
+* **PN532 Command Mode (default):** Type just the command + parameters (e.g., `02` or `4A 01 00`) and the app automatically wraps `00 00 FF LEN LCS D4 <payload> DCS 00` and validates ACK + response checksums.
+* **ISO 7816-4 APDU Mode:** Send APDUs directly to Type 4 / DESFire / EMV cards with automatic `SW1/SW2` status decoding and BER-TLV inspection.
+* **Raw ISO 14443-A (CIU) Mode:** Transmit custom unframed ISO 14443-A RF frames with manual `TxCRC`, `RxCRC`, and `TxLastBits` (1-8) control via `CIU_TxMode`/`CIU_RxMode`/`CIU_BitFraming`.
+* **Raw Serial Mode:** Send arbitrary raw bytes over HSU serial.
 
 ### Activity & Byte Log Tab
 * Real-time chronological log of every interaction in plain English, paired with exact `TX →` and `RX ←` hex bytes, byte counts, and round-trip latency (`ms`). Filter by category, search by text or hex, toggle raw byte visibility, or export to JSON.
 
 ### Hardware Tab
 * Run PN532 `Diagnose` self-tests (Comm Line, ROM, RAM, Poll Target, Antenna), `InAutoPoll` multi-protocol scanner, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
+* **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ---
 

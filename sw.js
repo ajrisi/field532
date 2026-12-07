@@ -15,6 +15,7 @@ const APP_SHELL = [
   './js/des3.js',
   './js/desfire.js',
   './js/iso7816.js',
+  './js/ciuhacks.js',
   './js/tags.js',
   './js/emulator.js',
   './js/memdocs.js',

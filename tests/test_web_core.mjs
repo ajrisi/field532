@@ -8,7 +8,7 @@ import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
-import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock } from '../js/tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock } from '../js/tags.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
@@ -16,7 +16,8 @@ import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from '../js/des3.js';
 import { inspectDesfire, parseSunParameters } from '../js/desfire.js';
 import { decodeStatusWord, parseBerTlv, inspectEmvPpse } from '../js/iso7816.js';
-import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, concatBytes } from '../js/constants.js';
+import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, CIU_RF_CFG, CIU_TX_MODE, CIU_RX_MODE, CIU_BIT_FRAMING } from '../js/ciuhacks.js';
+import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
   it('builds and parses normal frames', () => {
@@ -660,5 +661,168 @@ describe('v1.1.0 Suite 5: Type 1 (Topaz) & Type 3 (FeliCa) NDEF Write + Read', (
     assert.ok(wr.chip.includes('FeliCa'));
     const rd = await mgr.readTag();
     assert.equal(rd.records[0].full_uri, 'https://felica.example');
+  });
+});
+
+describe('v1.1.0 Suite 6: Universal Save & Load File System (.json, .nfc, .bin/.mfd/.ndef)', () => {
+  it('round-trips lossless Field532 JSON across DESFire, EMV, and MIFARE Classic metadata', () => {
+    const sample = {
+      protocol: 'ISO14443-4',
+      chip: 'MIFARE DESFire EV2 4K',
+      family: 'desfire',
+      uid: '04 11 22 33 44 55 66',
+      uid_compact: '04112233445566',
+      atqa: '03 44',
+      sak: '0x20',
+      user_bytes: 4096,
+      used_bytes: 16,
+      ndef_hex: fmtHex(encodeRecords([{ kind: 'text', lang: 'en', text: 'DESFire' }])),
+      desfire: { chip: 'MIFARE DESFire EV2 4K', freeMemory: 3072, applications: [{ aid: '010203', files: [] }] },
+      emv: { apps: [{ aid: 'A0000000031010', label: 'VISA', knownName: 'Visa Credit/Debit', priority: 1 }] },
+    };
+    const json = exportTagJson(sample);
+    const loaded = importTagJson(json);
+    assert.equal(loaded.chip, sample.chip);
+    assert.equal(loaded.uid_compact, '04112233445566');
+    assert.equal(loaded.desfire.freeMemory, 3072);
+    assert.equal(loaded.emv.apps[0].label, 'VISA');
+    assert.equal(loaded.records[0].text, 'DESFire');
+  });
+
+  it('round-trips MIFARE Classic 1K in both Flipper .nfc and raw .mfd binary formats', () => {
+    const raw = new Uint8Array(1024);
+    raw.set(parseHex('DEADBEEF'), 0); // UID
+    raw[4] = 0xDE ^ 0xAD ^ 0xBE ^ 0xEF; // BCC
+    raw[5] = 0x08; // SAK
+    raw.set(parseHex('0004'), 6); // ATQA
+    const ndefTlv = wrapNdefTlv(encodeRecords([{ kind: 'uri', prefix: 'https://', uri: 'field532.dev' }]));
+    raw.set(ndefTlv, 4 * 16); // Sector 1 Block 4
+
+    const fromBin = importRawBinary(raw, 'card.mfd');
+    assert.equal(fromBin.chip, 'MIFARE Classic 1K');
+    assert.equal(fromBin.sectors.length, 16);
+    assert.equal(fromBin.records[0].full_uri, 'https://field532.dev');
+
+    const binBack = exportRawBinary(fromBin);
+    assert.equal(binBack.length, 1024);
+    assert.ok(equalBytes(binBack.slice(0, 4), parseHex('DEADBEEF')));
+
+    const nfcTxt = exportFlipperNfc(fromBin);
+    assert.ok(nfcTxt.includes('Mifare Classic type: 1K'));
+    assert.ok(nfcTxt.includes('Block 4:'));
+    const fromNfc = importFlipperNfc(nfcTxt);
+    assert.equal(fromNfc.chip, 'MIFARE Classic 1K');
+    assert.equal(fromNfc.records[0].full_uri, 'https://field532.dev');
+  });
+
+  it('imports raw .bin (NTAG215 540B) and raw .ndef files cleanly', () => {
+    const ntag = new MockNTAG215();
+    const raw540 = concatBytes(...ntag.pages);
+    const loaded = importRawBinary(raw540, 'dump.bin');
+    assert.equal(loaded.chip, 'NTAG215');
+    assert.equal(loaded.pages.length, 135);
+
+    const ndefBytes = encodeRecords([{ kind: 'text', lang: 'en', text: 'Raw NDEF' }]);
+    const loadedNdef = importRawBinary(ndefBytes, 'payload.ndef');
+    assert.equal(loadedNdef.family, 'ndef');
+    assert.equal(loadedNdef.records[0].text, 'Raw NDEF');
+  });
+});
+
+describe('v1.1.0 Suite 7: PN532 CIU Power Tricks & FeliCa IDm Emulation', () => {
+  it('reads/sets CIU RF Gain (0x6316), computes Block 0 BCC, and restores CIU registers on raw ISO 14443-A', async () => {
+    const regs = new Map([[CIU_RF_CFG, 0x48], [CIU_TX_MODE, 0x80], [CIU_RX_MODE, 0x80], [CIU_BIT_FRAMING, 0x00]]);
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_READ_REGISTER) {
+        const out = [];
+        for (let i = 1; i + 1 < p.payload.length; i += 2) {
+          const addr = (p.payload[i] << 8) | p.payload[i + 1];
+          out.push(regs.get(addr) ?? 0);
+        }
+        t._enqueue(cmd, new Uint8Array(out));
+        return;
+      }
+      if (cmd === CMD_WRITE_REGISTER) {
+        for (let i = 1; i + 2 < p.payload.length; i += 3) {
+          const addr = (p.payload[i] << 8) | p.payload[i + 1];
+          regs.set(addr, p.payload[i + 2]);
+        }
+        t._enqueue(cmd, new Uint8Array(0));
+        return;
+      }
+      if (cmd === CMD_IN_COMMUNICATE_THRU) {
+        const frame = p.payload.slice(1);
+        if (frame.length === 1 && frame[0] === 0x40) t._enqueue(cmd, new Uint8Array([0x00, 0x0A]));
+        else if (frame.length === 1 && frame[0] === 0x43) t._enqueue(cmd, new Uint8Array([0x00, 0x0A]));
+        else t._enqueue(cmd, new Uint8Array([0x00, 0x0A]));
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    const g0 = await getRfGain(drv);
+    assert.equal(g0.code, 0x40);
+    const g1 = await setRfGain(drv, 0x70);
+    assert.equal(g1.code, 0x70);
+    assert.equal(regs.get(CIU_RF_CFG), 0x78);
+
+    const b0 = buildBlock0('01020304', '08', '0400');
+    assert.equal(b0.length, 16);
+    assert.equal(b0[4], 0x01 ^ 0x02 ^ 0x03 ^ 0x04);
+
+    const rawRes = await sendRawIso14443A(drv, '26', { txCrc: false, rxCrc: false, txLastBits: 7 });
+    assert.equal(rawRes.status, 0);
+    assert.equal(regs.get(CIU_TX_MODE), 0x80);
+    assert.equal(regs.get(CIU_BIT_FRAMING), 0x00);
+
+    const ul = await unlockGen1aMagic(drv);
+    assert.equal(ul.unlocked, true);
+
+    const wr = await writeMagicUid(drv, { mode: 'gen1a', uidHex: 'AABBCCDD', sakHex: '08', atqaHex: '0400' });
+    assert.equal(wr.mode, 'gen1a');
+    assert.equal(wr.bcc, '0x' + (0xAA ^ 0xBB ^ 0xCC ^ 0xDD).toString(16).toUpperCase().padStart(2, '0'));
+  });
+
+  it('supports FeliCa custom 8-byte IDm + 8-byte PMm emulation in CardEmulator', async () => {
+    let seenFelicaParams = null;
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    const drv = new PN532Driver();
+    const emu = new CardEmulator(drv);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_TG_INIT_AS_TARGET) {
+        seenFelicaParams = p.payload.slice(8, 26); // 18-byte FeliCa params
+        emu._stopRequested = true;
+        t._enqueue(cmd, new Uint8Array([0x01, 0x00]));
+        return;
+      }
+      if (cmd === CMD_TG_GET_DATA) {
+        t._enqueue(cmd, new Uint8Array([0x29]));
+        return;
+      }
+      return origWrite(bytes);
+    };
+    await drv.connect(t);
+    await emu.start(new Uint8Array(0), {
+      protocol: 'felica',
+      felicaIdmHex: '01FE112233445566',
+      felicaPmmHex: '0102030405060708',
+    });
+    await emu._loopPromise;
+    await emu.stop();
+    assert.ok(seenFelicaParams);
+    assert.equal(fmtHex(seenFelicaParams.slice(0, 8)), '01 FE 11 22 33 44 55 66');
+    assert.equal(fmtHex(seenFelicaParams.slice(8, 16)), '01 02 03 04 05 06 07 08');
   });
 });

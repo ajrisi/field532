@@ -89,7 +89,7 @@
         <div class="row">
           <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono">
-          <label class="btn btn-sm" style="margin:0">Import .nfc<input type="file" accept=".nfc,.txt" @change="importFlipperFile($event)" style="display:none"></label>
+          <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy">
             <span x-text="busy ? 'Scanning…' : 'Tap &amp; Read Tag'"></span>
           </button>
@@ -114,8 +114,9 @@
             <button class="btn-sm" @click="tab='clone'">Clone</button>
             <button class="btn-sm" @click="pinForCompare()">Pin for Diff</button>
             <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
-            <button class="btn-sm" @click="exportFlipper()">Flipper .nfc</button>
-            <button class="btn-sm" @click="exportTagJson()">JSON</button>
+            <button class="btn-sm" @click="exportFlipper()" title="Export Flipper Zero .nfc file (supports Type 2 pages, MIFARE Classic 1K/4K blocks, and DESFire/Type 4).">Flipper .nfc</button>
+            <button class="btn-sm" @click="exportTagBinary()" title="Export raw binary memory dump (.bin for Type 2, .mfd for MIFARE Classic 1K/4K, .ndef for NDEF-only tags).">Raw .bin/.mfd</button>
+            <button class="btn-sm" @click="exportTagJson()" title="Export lossless Field532 JSON containing all pages, sectors, DESFire apps, NTAG 424 SUN, EMV PPSE, and NDEF records.">JSON</button>
           </div>
 
           <div class="grid-kv">
@@ -653,6 +654,43 @@
         <button class="btn-primary" @click="setUltralightCKey()" :disabled="!connected || busy">Update Ultralight C Key &amp; AUTH</button>
       </div>
     </div>
+
+    <!-- Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer -->
+    <div class="card">
+      <h3>Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer</h3>
+      <p class="muted" style="margin-top:0">Rewrite Block 0 (4-byte UID + auto-calculated BCC checksum + SAK + ATQA) on UID-changeable MIFARE Classic magic cards. Gen1a uses the PN532 CIU 7-bit 0x40 + 0x43 backdoor; Gen2 (CUID) writes Block 0 via standard Key A auth.</p>
+      <div class="grid2" style="gap:10px">
+        <div class="field">
+          <label class="tip-label" title="Gen2 (CUID/FUID) accepts standard MIFARE Auth + Write to Block 0. Gen1a (Chinese Magic) uses raw 7-bit 0x40 + 8-bit 0x43 CIU backdoor commands with CRC disabled.">Magic Card Type</label>
+          <select x-model="magicForm.mode">
+            <option value="gen2">Gen2 (CUID) - Standard Key A Auth + Block 0 Write</option>
+            <option value="gen1a">Gen1a (Backdoor) - 7-bit 0x40 + 0x43 CIU Unlock</option>
+          </select>
+        </div>
+        <div class="field">
+          <label class="tip-label" title="New 4-byte UID (8 hex chars). The 5th byte (BCC = UID0 XOR UID1 XOR UID2 XOR UID3) is calculated automatically to prevent bricking the card.">New 4-Byte UID (8 hex)</label>
+          <input type="text" x-model="magicForm.uidHex" class="mono" placeholder="01020304">
+        </div>
+        <div class="row" style="gap:10px">
+          <div class="field" style="flex:1">
+            <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K.">SAK (2 hex)</label>
+            <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08">
+          </div>
+          <div class="field" style="flex:1">
+            <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = MIFARE Classic 1K, 0200 = MIFARE Classic 4K.">ATQA (4 hex)</label>
+            <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400">
+          </div>
+        </div>
+        <div class="field" x-show="magicForm.mode === 'gen2'">
+          <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 (CUID) cards. Default is FFFFFFFFFFFF.">Sector 0 Key A (12 hex)</label>
+          <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF">
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn-blue" @click="probeGen1a()" :disabled="!connected || busy" title="Send the 7-bit 0x40 + 0x43 CIU backdoor sequence to test whether the card on the reader is a Gen1a Magic Card.">Probe Gen1a Backdoor</button>
+        <button class="btn-primary" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== EMULATE TAB ==================== -->
@@ -666,6 +704,13 @@
       <div class="grid2">
         <div>
           <div class="field">
+            <label class="tip-label" title="ISO 14443-4 Type 4 emulates a phone-scannable NDEF tag (UID 08 XX XX XX). FeliCa Target Mode emulates any arbitrary 8-byte FeliCa IDm and 8-byte PMm via TgInitAsTarget.">Emulation Protocol</label>
+            <select x-model="emuProtocol">
+              <option value="type4">ISO 14443-4 Type 4 NDEF Tag (Phone-Scannable)</option>
+              <option value="felica">FeliCa Target (Custom 8-byte IDm + 8-byte PMm)</option>
+            </select>
+          </div>
+          <div class="field" x-show="emuProtocol === 'type4'">
             <label>Emulation Source</label>
             <select x-model="emuSource">
               <option value="last_tag">Last Read Tag</option>
@@ -673,13 +718,17 @@
               <option value="custom_hex">Custom Raw NDEF Hex</option>
             </select>
           </div>
-          <div class="field" x-show="emuSource === 'custom_hex'">
+          <div class="field" x-show="emuProtocol === 'type4' && emuSource === 'custom_hex'">
             <label>Raw NDEF Message Hex</label>
             <textarea rows="3" x-model="emuCustomHex" class="mono" placeholder="D1 01 0B 55 04 65 78 61 6D 70 6C 65 2E 63 6F 6D"></textarea>
           </div>
-          <div class="row">
-            <div class="field" style="flex:1"><label>UID Suffix (3B / 6 hex; PN532 prepends 0x08)</label><input type="text" x-model="emuUid" class="mono" placeholder="123456"></div>
+          <div class="row" x-show="emuProtocol === 'type4'">
+            <div class="field" style="flex:1"><label class="tip-label" title="3-byte (6 hex char) UID suffix. PN532 hardware automatically prepends 0x08 for random ISO 14443-A target UIDs.">UID Suffix (3B / 6 hex; PN532 prepends 0x08)</label><input type="text" x-model="emuUid" class="mono" placeholder="123456"></div>
             <label class="row" style="margin-top:12px"><input type="checkbox" x-model="emuWritable"> Allow reader writes</label>
+          </div>
+          <div class="row" x-show="emuProtocol === 'felica'">
+            <div class="field" style="flex:1"><label class="tip-label" title="Full 8-byte (16 hex char) FeliCa Manufacture ID (IDm). Unlike ISO 14443-A, PN532 lets you set all 8 bytes freely.">FeliCa IDm (8B / 16 hex)</label><input type="text" x-model="emuFelicaIdm" class="mono" placeholder="01FE010203040506"></div>
+            <div class="field" style="flex:1"><label class="tip-label" title="8-byte (16 hex char) FeliCa Manufacture Parameter (PMm) advertised in Polling responses.">FeliCa PMm (8B / 16 hex)</label><input type="text" x-model="emuFelicaPmm" class="mono" placeholder="0101010101010101"></div>
           </div>
           <div class="row" style="margin-top:8px">
             <button class="btn-green" @click="startEmulation()" :disabled="!connected || emulation.running">▶ Start Emulation</button>
@@ -702,12 +751,13 @@
     <div class="card">
       <h3>Manual PN532 &amp; ISO 7816-4 APDU Terminal</h3>
       <div class="row" style="margin-bottom:10px">
-        <select x-model="termMode" style="width:205px" title="PN532 Mode wraps D4 command frames; APDU Mode sends ISO 7816-4 APDUs to the active card with SW1/SW2 + BER-TLV decoding; Raw Mode sends unframed serial bytes.">
+        <select x-model="termMode" style="width:225px" title="PN532 Mode wraps D4 command frames; APDU Mode sends ISO 7816-4 APDUs with SW1/SW2 + BER-TLV decoding; Raw ISO 14443-A sends custom RF frames with manual CIU TxCRC/RxCRC/TxLastBits; Raw Serial sends unframed HSU bytes.">
           <option value="pn532">PN532 Command (Auto-Frame)</option>
           <option value="apdu">ISO 7816-4 APDU (SW1/SW2)</option>
+          <option value="raw_14443a">Raw ISO 14443-A (CIU)</option>
           <option value="raw">Raw Serial Bytes</option>
         </select>
-        <select x-show="termMode !== 'apdu'" @change="if($event.target.value){ termHex = $event.target.value; termMode = 'pn532'; }" style="flex:1;min-width:240px">
+        <select x-show="termMode !== 'apdu' && termMode !== 'raw_14443a'" @change="if($event.target.value){ termHex = $event.target.value; termMode = 'pn532'; }" style="flex:1;min-width:240px">
           <option value="">- Insert a PN532 Command Preset -</option>
           <template x-for="p in presets" :key="p.name">
             <option :value="p.payload" x-text="p.name + '  [' + p.payload + ']  - ' + p.desc"></option>
@@ -720,6 +770,12 @@
           </template>
         </select>
         <label class="row" style="font-size:12.5px" x-show="termMode === 'apdu'" title="Run InListPassiveTarget before sending APDU. Uncheck to send chained APDUs to an already selected card."><input type="checkbox" x-model="termSelectCard"> Auto-select card</label>
+        <div class="row" x-show="termMode === 'raw_14443a'" style="font-size:12.5px">
+          <label class="row" title="Enable ISO 14443-A CRC_A generation on transmit (CIU_TxMode 0x6302 bit 7)."><input type="checkbox" x-model="termRawTxCrc"> TxCRC</label>
+          <label class="row" title="Enable ISO 14443-A CRC_A verification on receive (CIU_RxMode 0x6303 bit 7)."><input type="checkbox" x-model="termRawRxCrc"> RxCRC</label>
+          <label class="tip-label" title="Number of valid bits in the last transmitted byte (CIU_BitFraming 0x633D bits 2..0). Use 7 for short frames like REQA (0x26), WUPA (0x52), or Gen1a 0x40; 8 for full bytes.">TxLastBits:</label>
+          <input type="number" x-model.number="termRawTxLastBits" min="1" max="8" style="width:60px">
+        </div>
       </div>
       <div class="row" style="margin-bottom:12px">
         <input type="text" x-model="termHex" @keydown.enter="sendTerminal()" :placeholder="termMode === 'apdu' ? 'APDU hex, e.g. 00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00' : 'Payload hex, e.g. 02 or 4A 01 00'" class="mono" style="flex:1;font-size:14px">
@@ -828,6 +884,35 @@
           <template x-for="bit in [0,1,2,3,4,5]" :key="bit">
             <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" x-text="'P3' + bit"></button>
           </template>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>PN532 CIU Power Tricks: RF Gain &amp; High-Speed Baud</h3>
+        <div class="field">
+          <label class="tip-label" title="Controls PN532 CIU_RFCfg register (0x6316) bits 6..4 (RxGain). Default is 33 dB (0x40). Boosting to 43 dB or 48 dB improves read range on tiny NFC implants, rings, and low-coupling micro-tags.">RF Receiver Gain (CIU_RFCfg 0x6316)</label>
+          <div class="row">
+            <select x-model.number="rfGainCode" style="flex:1">
+              <template x-for="g in rfGainLevels" :key="g.code">
+                <option :value="g.code" x-text="g.label + ' (0x' + g.code.toString(16).toUpperCase().padStart(2,'0') + ')'"></option>
+              </template>
+            </select>
+            <button class="btn-sm" @click="readRfGain()" :disabled="!connected || busy">Read</button>
+            <button class="btn-sm btn-primary" @click="applyRfGain()" :disabled="!connected || busy">Apply Gain</button>
+          </div>
+          <div class="muted mono" style="font-size:11.5px;margin-top:4px" x-show="rfGainLabel" x-text="'Current: ' + rfGainLabel"></div>
+        </div>
+        <div class="field" style="margin-top:12px">
+          <label class="tip-label" title="Sends PN532 SetSerialBaudRate (0x10) to speed up HSU serial dumps (4K MIFARE, NTAG216, DESFire). After switching, reconnect the serial transport at the matching baud rate.">High-Speed HSU Baud Rate (SetSerialBaudRate 0x10)</label>
+          <div class="row">
+            <select x-model.number="hsBaud" style="flex:1">
+              <option value="115200">115,200 bps (Default)</option>
+              <option value="230400">230,400 bps (2x)</option>
+              <option value="460800">460,800 bps (4x)</option>
+              <option value="921600">921,600 bps (8x Max)</option>
+            </select>
+            <button class="btn-sm btn-blue" @click="applyHighSpeedBaud()" :disabled="!connected || busy">Switch Baud</button>
+          </div>
         </div>
       </div>
     </div>

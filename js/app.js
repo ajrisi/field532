@@ -10,13 +10,14 @@ import { InteractionLog } from './logger.js';
 import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
 import { PN532Driver, buildPn532Frame } from './pn532.js';
 import { encodeRecords, wrapNdefTlv } from './ndef.js';
-import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from './tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags } from './tags.js';
 import { CardEmulator } from './emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS } from './ndefdocs.js';
 import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
+import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid } from './ciuhacks.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -95,21 +96,28 @@ window.pn532App = function () {
     newCustomKey: '',
     vbForm: { block: 4, value: 100, backupAddr: 4, delta: 10, keyHex: 'FFFFFFFFFFFF', keyType: 'A' },
     ulcForm: { keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, auth0: 48, auth1: 0, activeForReadWrite: false },
+    magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF' },
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
 
     // Emulate
     emulation: emulator.status(),
+    emuProtocol: 'type4', // 'type4' | 'felica'
     emuSource: 'last_tag',
     emuCustomHex: '',
     emuUid: '123456',
     emuWritable: false,
+    emuFelicaIdm: '01FE010203040506',
+    emuFelicaPmm: '0101010101010101',
 
     // Terminal
     termHex: '02',
-    termMode: 'pn532', // 'pn532' | 'apdu' | 'raw'
+    termMode: 'pn532', // 'pn532' | 'apdu' | 'raw_14443a' | 'raw'
     termSelectCard: true,
+    termRawTxCrc: true,
+    termRawRxCrc: true,
+    termRawTxLastBits: 8,
     termHistory: [],
 
     // Activity Log
@@ -125,6 +133,10 @@ window.pn532App = function () {
     gpio: null,
     paramFlags: 0x14,
     rfRetries: 0x20,
+    rfGainLevels: RF_GAIN_LEVELS,
+    rfGainCode: 0x40,
+    rfGainLabel: '',
+    hsBaud: 115200,
 
     // PWA Install
     installPrompt: null,
@@ -775,6 +787,26 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
 
+    // Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer
+    async probeGen1a() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await unlockGen1aMagic(driver);
+        this.notify(r.unlocked ? `Gen1a Magic Card detected! (${r.reason})` : `Not a Gen1a card: ${r.reason}`, r.unlocked ? 'ok' : 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async writeMagicBlock0() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await writeMagicUid(driver, this.magicForm);
+        this.notify(`Wrote ${r.mode.toUpperCase()} Block 0! UID=${r.uid}, BCC=${r.bcc}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
     fetchLockPreview() {
       this.lockPreview = tags.previewLock(this.lastTag ? this.lastTag.chip : 'NTAG215');
     },
@@ -812,8 +844,16 @@ window.pn532App = function () {
         if (this.emuSource === 'write_tab') ndefBytes = encodeRecords(this.writeRecords);
         else if (this.emuSource === 'custom_hex') ndefBytes = parseHex(this.emuCustomHex);
         else if (this.lastTag && this.lastTag.ndef_hex) ndefBytes = parseHex(this.lastTag.ndef_hex);
-        await emulator.start(ndefBytes, { uidHex: this.emuUid, writable: this.emuWritable });
-        this.notify('Type 4 Tag emulation active - tap your phone to the PN532!');
+        await emulator.start(ndefBytes, {
+          protocol: this.emuProtocol,
+          uidHex: this.emuUid,
+          writable: this.emuWritable,
+          felicaIdmHex: this.emuFelicaIdm,
+          felicaPmmHex: this.emuFelicaPmm,
+        });
+        this.notify(this.emuProtocol === 'felica'
+          ? 'FeliCa target emulation active (custom 8-byte IDm + PMm)!'
+          : 'Type 4 Tag emulation active - tap your phone to the PN532!');
       } catch (e) { this.notify(e.message, 'err'); }
     },
 
@@ -833,6 +873,16 @@ window.pn532App = function () {
         if (this.termMode === 'raw') {
           const rx = await driver.sendRawBytes(data);
           this.termHistory.unshift({ ts, ok: true, tx_hex: fmtHex(data), rx_hex: fmtHex(rx), decoded: `Raw ${rx.length} byte(s) received` });
+        } else if (this.termMode === 'raw_14443a') {
+          const r = await sendRawIso14443A(driver, this.termHex, {
+            txCrc: this.termRawTxCrc,
+            rxCrc: this.termRawRxCrc,
+            txLastBits: this.termRawTxLastBits,
+          });
+          this.termHistory.unshift({
+            ts, ok: r.status === 0, tx_hex: fmtHex(data), rx_hex: r.dataHex,
+            decoded: `Raw 14443-A (TxCRC=${this.termRawTxCrc ? 1 : 0}, RxCRC=${this.termRawRxCrc ? 1 : 0}, Bits=${this.termRawTxLastBits}) -> ${r.statusText}`,
+          });
         } else if (this.termMode === 'apdu') {
           const res = await tags.sendApdu(this.termHex, { selectFirst: this.termSelectCard });
           const tlvPart = res.tlvSummary ? ` | TLV: ${res.tlvSummary}` : '';
@@ -875,25 +925,59 @@ window.pn532App = function () {
     },
     clearLogs() { log.clear(); },
 
-    // Import / Export
+    // Import / Export (Universal: Field532 JSON, Flipper .nfc, Raw .bin/.mfd/.ndef)
     exportLogs() { this.downloadBlob(JSON.stringify(this.logs, null, 2), 'pn532-log.json', 'application/json'); },
-    exportTagJson() { if (this.lastTag) this.downloadBlob(JSON.stringify(this.lastTag, null, 2), `tag-${this.lastTag.uid_compact || 'dump'}.json`, 'application/json'); },
-    exportFlipper() { if (this.lastTag) this.downloadBlob(exportFlipperNfc(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.nfc`, 'text/plain'); },
+    exportTagJson() {
+      if (this.lastTag) this.downloadBlob(exportTagJson(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.json`, 'application/json');
+    },
+    exportFlipper() {
+      if (this.lastTag) this.downloadBlob(exportFlipperNfc(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.nfc`, 'text/plain');
+    },
+    exportTagBinary() {
+      if (!this.lastTag) return;
+      const bytes = exportRawBinary(this.lastTag);
+      if (!bytes.length) { this.notify('No binary memory or NDEF payload available to export', 'err'); return; }
+      const ext = (this.lastTag.sectors && this.lastTag.sectors.length) ? 'mfd' : (this.lastTag.pages && this.lastTag.pages.length) ? 'bin' : 'ndef';
+      this.downloadBlob(bytes, `tag-${this.lastTag.uid_compact || 'dump'}.${ext}`, 'application/octet-stream');
+    },
     exportRawNdef() {
       const bytes = encodeRecords(this.writeRecords);
       this.downloadBlob(bytes, 'layout.ndef', 'application/octet-stream');
     },
-    importFlipperFile(ev) {
+    importTagFile(ev) {
       const f = ev.target.files[0];
       if (!f) return;
+      const name = f.name.toLowerCase();
       const rd = new FileReader();
-      rd.onload = () => {
-        try {
-          this.lastTag = importFlipperNfc(rd.result);
-          this.notify(`Imported Flipper .nfc (${this.lastTag.chip}, ${this.lastTag.records.length} record(s))`);
-        } catch (e) { this.notify(e.message, 'err'); }
+      const finish = (tag) => {
+        this.lastTag = tag;
+        this.expandedRecords = {};
+        this.inspectPinned = false;
+        if (tag.pages && tag.pages.length) this.inspected = describeType2Byte(tag, 3, 0);
+        else if (tag.sectors && tag.sectors.length) this.inspected = describeMifareClassicByte(tag, 0, 0, 0);
+        if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
+        this.notify(`Imported ${f.name} (${tag.chip}, ${tag.records.length} record(s))`);
       };
-      rd.readAsText(f);
+      if (name.endsWith('.bin') || name.endsWith('.mfd') || name.endsWith('.ndef')) {
+        rd.onload = () => {
+          try { finish(importRawBinary(new Uint8Array(rd.result), f.name)); }
+          catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsArrayBuffer(f);
+      } else if (name.endsWith('.json')) {
+        rd.onload = () => {
+          try { finish(importTagJson(rd.result)); }
+          catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsText(f);
+      } else {
+        rd.onload = () => {
+          try { finish(importFlipperNfc(rd.result)); }
+          catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsText(f);
+      }
+      ev.target.value = '';
     },
     saveTemplate() { this.downloadBlob(JSON.stringify(this.writeRecords, null, 2), 'ndef-layout.json', 'application/json'); },
     loadTemplate(ev) {
@@ -986,6 +1070,30 @@ window.pn532App = function () {
       try {
         await driver.writeGPIO(this.gpio.p3 ^ (1 << bit), null);
         this.gpio = await driver.readGPIO();
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async readRfGain() {
+      try {
+        const g = await getRfGain(driver);
+        this.rfGainCode = g.code;
+        this.rfGainLabel = `${g.label} (0x${g.raw.toString(16).toUpperCase().padStart(2, '0')})`;
+        this.hwResult = `CIU_RFCfg (0x6316) = 0x${g.raw.toString(16).toUpperCase()} (${g.label})`;
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async applyRfGain() {
+      try {
+        const g = await setRfGain(driver, this.rfGainCode);
+        this.rfGainLabel = `${g.label} (0x${g.raw.toString(16).toUpperCase().padStart(2, '0')})`;
+        this.hwResult = `Set CIU_RFCfg (0x6316) to ${g.label}`;
+        this.notify(`RF Receiver Gain set to ${g.label}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async applyHighSpeedBaud() {
+      try {
+        await driver.setSerialBaudRate(this.hsBaud);
+        this.baudrate = this.hsBaud;
+        this.hwResult = `PN532 SetSerialBaudRate -> ${this.hsBaud} bps`;
+        this.notify(`PN532 switched to ${this.hsBaud} bps (reconnect serial if needed)`, 'info');
       } catch (e) { this.notify(e.message, 'err'); }
     },
   };

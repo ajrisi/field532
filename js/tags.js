@@ -928,8 +928,158 @@ export class TagManager {
 }
 
 // =============================================================================
-// FLIPPER ZERO .NFC IMPORT / EXPORT & TAG DIFF HELPERS
+// UNIVERSAL TAG SAVE / LOAD (JSON, FLIPPER .NFC, RAW .BIN/.MFD/.NDEF) & TAG DIFF
 // =============================================================================
+
+export function exportTagJson(tag) {
+  return JSON.stringify({
+    schema: 'field532-tag-dump-v1',
+    exported_by: 'Field532 (Adam Risi <ajrisi@gmail.com>)',
+    ...tag,
+  }, null, 2);
+}
+
+export function importTagJson(text) {
+  const obj = JSON.parse(text);
+  if (!obj || typeof obj !== 'object') throw new Error('Invalid JSON tag file');
+  // Support importing a plain NDEF record array as a virtual tag too
+  if (Array.isArray(obj)) {
+    const ndef = encodeRecords(obj);
+    return {
+      protocol: 'NDEF', chip: 'NDEF Record Layout', family: 'ndef',
+      uid: '', uid_compact: '', atqa: '', sak: '',
+      user_bytes: ndef.length, used_bytes: ndef.length, writable: true, locked: false,
+      password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef),
+      records: decodeRecords(ndef), pages: [], sectors: [], desfire: null, emv: null,
+      timestamp: new Date().toISOString(),
+    };
+  }
+  const records = Array.isArray(obj.records)
+    ? obj.records
+    : (obj.ndef_hex ? decodeRecords(parseHex(obj.ndef_hex)) : []);
+  return {
+    protocol: obj.protocol || 'ISO14443-A',
+    chip: obj.chip || 'Unknown Tag',
+    family: obj.family || 'unknown',
+    uid: obj.uid || '',
+    uid_compact: obj.uid_compact || (obj.uid || '').replace(/\s+/g, ''),
+    atqa: obj.atqa || '',
+    sak: obj.sak || '',
+    user_bytes: obj.user_bytes || 0,
+    used_bytes: obj.used_bytes || 0,
+    writable: obj.writable ?? true,
+    locked: obj.locked ?? false,
+    password_protected: obj.password_protected ?? false,
+    auth0: obj.auth0 ?? null,
+    counter: obj.counter ?? null,
+    signature: obj.signature || '',
+    cc_hex: obj.cc_hex || '',
+    ndef_hex: obj.ndef_hex || '',
+    records,
+    pages: obj.pages || [],
+    sectors: obj.sectors || [],
+    desfire: obj.desfire || null,
+    emv: obj.emv || null,
+    timestamp: obj.timestamp || new Date().toISOString(),
+  };
+}
+
+export function exportRawBinary(tag) {
+  if (tag.pages && tag.pages.length) {
+    const sorted = [...tag.pages].sort((a, b) => a.page - b.page);
+    return concatBytes(...sorted.map((p) => (p.hex && !p.hex.includes('--') ? parseHex(p.hex) : new Uint8Array(4))));
+  }
+  if (tag.sectors && tag.sectors.length) {
+    const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
+    const totalBlocks = is4k ? 256 : 64;
+    const out = new Uint8Array(totalBlocks * 16);
+    for (const s of tag.sectors) {
+      for (const b of (s.blocks || [])) {
+        if (b.block < totalBlocks && b.hex) {
+          out.set(parseHex(b.hex).slice(0, 16), b.block * 16);
+        }
+      }
+    }
+    return out;
+  }
+  if (tag.ndef_hex) return parseHex(tag.ndef_hex);
+  return new Uint8Array(0);
+}
+
+export function importRawBinary(bytes, filename = '') {
+  const len = bytes.length;
+  // Raw .ndef file
+  if (filename.toLowerCase().endsWith('.ndef')) {
+    return {
+      protocol: 'NDEF', chip: 'Raw NDEF File', family: 'ndef',
+      uid: '', uid_compact: '', atqa: '', sak: '',
+      user_bytes: len, used_bytes: len, writable: true, locked: false,
+      password_protected: false, cc_hex: '', ndef_hex: fmtHex(bytes),
+      records: decodeRecords(bytes), pages: [], sectors: [], desfire: null, emv: null,
+      timestamp: new Date().toISOString(),
+    };
+  }
+  // MIFARE Classic 1K (1024B) or 4K (4096B)
+  if (len === 1024 || len === 4096) {
+    const is4k = len === 4096;
+    const totalSectors = is4k ? 40 : 16;
+    const sectors = [];
+    const ndefChunks = [];
+    for (let sec = 0; sec < totalSectors; sec++) {
+      const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+      const blkCount = sec < 32 ? 4 : 16;
+      const blocks = [];
+      for (let b = 0; b < blkCount; b++) {
+        const blk = firstBlk + b;
+        const b16 = bytes.slice(blk * 16, (blk + 1) * 16);
+        const isTrailer = b === blkCount - 1;
+        blocks.push({
+          block: blk, hex: fmtHex(b16),
+          ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+          is_trailer: isTrailer,
+          value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
+        });
+        if (sec >= 1 && !isTrailer) ndefChunks.push(b16);
+      }
+      sectors.push({ sector: sec, authed: true, key_a: fmtHexCompact(bytes.slice((firstBlk + blkCount - 1) * 16, (firstBlk + blkCount - 1) * 16 + 6)), key_type: 'A', blocks });
+    }
+    const uid = bytes.slice(0, 4);
+    const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
+    return {
+      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K', family: 'mifare_classic',
+      uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: fmtHex(bytes.slice(6, 8)), sak: `0x${bytes[5].toString(16).toUpperCase().padStart(2, '0')}`,
+      user_bytes: is4k ? 3440 : 752, used_bytes: ndef.length, writable: true, locked: false,
+      password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
+      pages: [], sectors, desfire: null, emv: null, timestamp: new Date().toISOString(),
+    };
+  }
+  // Type 2 (NTAG / Ultralight) binary dump (multiple of 4 bytes)
+  const totalPages = Math.floor(len / 4);
+  const chipByPages = { 16: 'MIFARE Ultralight', 20: 'NTAG210', 41: 'NTAG212', 42: 'NTAG203', 45: 'NTAG213', 48: 'MIFARE Ultralight C', 135: 'NTAG215', 231: 'NTAG216' };
+  const chip = chipByPages[totalPages] || 'NTAG215';
+  const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
+  const pages = [];
+  const userChunks = [];
+  for (let p = 0; p < totalPages; p++) {
+    const d4 = bytes.slice(p * 4, (p + 1) * 4);
+    let region = 'config';
+    if (p <= 1) region = 'uid';
+    else if (p === 2 || p === profile.dynLockPage) region = 'lock';
+    else if (p === 3) region = 'cc';
+    else if (p >= profile.userStart && p <= profile.userEnd) { region = 'user'; userChunks.push(d4); }
+    pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''), region });
+  }
+  const uid = len >= 8 ? concatBytes(bytes.slice(0, 3), bytes.slice(4, 8)) : new Uint8Array(0);
+  const ndef = unwrapNdefTlv(concatBytes(...userChunks));
+  return {
+    protocol: 'ISO14443-A', chip, family: 'type2',
+    uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '00 44', sak: '0x00',
+    user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
+    password_protected: false, cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
+    records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
+    timestamp: new Date().toISOString(),
+  };
+}
 
 export function exportFlipperNfc(tag) {
   const lines = [
@@ -945,20 +1095,31 @@ export function exportFlipperNfc(tag) {
     lines.push('Data format version: 2');
     lines.push(`Pages total: ${tag.pages.length}`);
     lines.push(`Pages read: ${tag.pages.length}`);
-    for (const p of tag.pages) {
-      lines.push(`Page ${p.page}: ${p.hex}`);
+    for (const p of tag.pages) lines.push(`Page ${p.page}: ${p.hex}`);
+  } else if (tag.sectors && tag.sectors.length) {
+    const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
+    lines.push(`Mifare Classic type: ${is4k ? '4K' : '1K'}`);
+    lines.push('Data format version: 2');
+    for (const s of tag.sectors) {
+      for (const b of (s.blocks || [])) lines.push(`Block ${b.block}: ${b.hex}`);
     }
+  } else if (tag.ndef_hex) {
+    lines.push(`# NDEF: ${tag.ndef_hex}`);
   }
   return lines.join('\n') + '\n';
 }
 
 export function importFlipperNfc(text) {
   const pages = [];
-  let chip = 'NTAG215', uid = '', atqa = '00 44', sak = '0x00';
+  const blockMap = new Map();
+  let chip = 'NTAG215', uid = '', atqa = '00 44', sak = '0x00', mfcType = '', commentNdef = '';
   for (const rawLine of String(text).split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
+    if (!line) continue;
+    if (line.startsWith('# NDEF:')) { commentNdef = line.slice(7).trim(); continue; }
+    if (line.startsWith('#')) continue;
     if (line.startsWith('Device type:')) chip = line.slice(12).trim();
+    else if (line.startsWith('Mifare Classic type:')) mfcType = line.slice(20).trim();
     else if (line.startsWith('UID:')) uid = line.slice(4).trim();
     else if (line.startsWith('ATQA:')) atqa = line.slice(5).trim();
     else if (line.startsWith('SAK:')) sak = '0x' + line.slice(4).trim().replace(/^0x/i, '');
@@ -966,37 +1127,60 @@ export function importFlipperNfc(text) {
       const m = line.match(/^Page\s+(\d+):\s*(.+)$/);
       if (m) {
         const page = Number(m[1]);
-        const hex = m[2].trim();
-        const bytes = parseHex(hex);
+        const bytes = parseHex(m[2].trim());
         const ascii = Array.from(bytes, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
         pages.push({ page, hex: fmtHex(bytes), ascii, region: page < 4 ? (page === 3 ? 'cc' : page === 2 ? 'lock' : 'uid') : 'user' });
       }
+    } else if (line.startsWith('Block ')) {
+      const m = line.match(/^Block\s+(\d+):\s*(.+)$/);
+      if (m) blockMap.set(Number(m[1]), parseHex(m[2].trim()));
     }
+  }
+  if (blockMap.size > 0) {
+    const is4k = mfcType === '4K' || blockMap.size > 64;
+    const totalSectors = is4k ? 40 : 16;
+    const sectors = [];
+    const ndefChunks = [];
+    for (let sec = 0; sec < totalSectors; sec++) {
+      const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+      const blkCount = sec < 32 ? 4 : 16;
+      const blocks = [];
+      for (let b = 0; b < blkCount; b++) {
+        const blk = firstBlk + b;
+        if (!blockMap.has(blk)) continue;
+        const b16 = blockMap.get(blk);
+        const isTrailer = b === blkCount - 1;
+        blocks.push({
+          block: blk, hex: fmtHex(b16),
+          ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+          is_trailer: isTrailer,
+          value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
+        });
+        if (sec >= 1 && !isTrailer) ndefChunks.push(b16);
+      }
+      sectors.push({ sector: sec, authed: blocks.length > 0, key_a: '', key_type: 'A', blocks });
+    }
+    const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
+    return {
+      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K', family: 'mifare_classic',
+      uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
+      user_bytes: is4k ? 3440 : 752, used_bytes: ndef.length, writable: true, locked: false,
+      password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
+      pages: [], sectors, desfire: null, emv: null, timestamp: new Date().toISOString(),
+    };
   }
   const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
   const userChunks = pages
     .filter((p) => p.page >= profile.userStart && p.page <= profile.userEnd)
     .sort((a, b) => a.page - b.page)
     .map((p) => parseHex(p.hex));
-  const ndef = unwrapNdefTlv(concatBytes(...userChunks));
+  const ndef = userChunks.length ? unwrapNdefTlv(concatBytes(...userChunks)) : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
   return {
-    protocol: 'ISO14443-A',
-    chip,
-    family: 'type2',
-    uid,
-    uid_compact: uid.replace(/\s+/g, ''),
-    atqa,
-    sak,
-    user_bytes: profile.userBytes,
-    used_bytes: ndef.length,
-    writable: true,
-    locked: false,
-    password_protected: false,
-    cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',
-    ndef_hex: fmtHex(ndef),
-    records: decodeRecords(ndef),
-    pages,
-    sectors: [],
+    protocol: 'ISO14443-A', chip, family: pages.length ? 'type2' : 'type4',
+    uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
+    user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
+    password_protected: false, cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',
+    ndef_hex: fmtHex(ndef), records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
     timestamp: new Date().toISOString(),
   };
 }

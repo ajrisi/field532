@@ -10,7 +10,10 @@ export class CardEmulator {
     this.running = false;
     this._stopRequested = false;
     this.ndefBytes = new Uint8Array(0);
+    this.protocol = 'type4'; // 'type4' | 'felica'
     this.uid3 = new Uint8Array([0x12, 0x34, 0x56]);
+    this.felicaIdm = parseHex('01FEA2A3A4A5A6A7');
+    this.felicaPmm = parseHex('C0C1C2C3C4C5C6C7');
     this.writable = false;
     this.tapCount = 0;
     this.apduCount = 0;
@@ -105,7 +108,8 @@ export class CardEmulator {
   status() {
     return {
       running: this.running,
-      uid: '08 ' + fmtHex(this.uid3),
+      protocol: this.protocol,
+      uid: this.protocol === 'felica' ? fmtHex(this.felicaIdm) : ('08 ' + fmtHex(this.uid3)),
       ndefBytes: this.ndefBytes.length,
       writable: this.writable,
       tapCount: this.tapCount,
@@ -118,20 +122,30 @@ export class CardEmulator {
     if (this.onUpdate) this.onUpdate(this.status());
   }
 
-  async start(ndefBytes, { uidHex = '123456', writable = false } = {}) {
+  async start(ndefBytes, { protocol = 'type4', uidHex = '123456', felicaIdmHex = '01FEA2A3A4A5A6A7', felicaPmmHex = 'C0C1C2C3C4C5C6C7', writable = false } = {}) {
     if (this.running) await this.stop();
+    this.protocol = protocol;
     this.ndefBytes = ndefBytes || new Uint8Array(0);
     const raw = uidHex ? parseHex(uidHex) : new Uint8Array([0x12, 0x34, 0x56]);
     this.uid3 = raw.length >= 3 ? raw.slice(-3) : concatBytes(new Uint8Array(3 - raw.length), raw);
+    const idm = parseHex(felicaIdmHex || '01FEA2A3A4A5A6A7');
+    const pmm = parseHex(felicaPmmHex || 'C0C1C2C3C4C5C6C7');
+    this.felicaIdm = idm.length === 8 ? idm : parseHex('01FEA2A3A4A5A6A7');
+    this.felicaPmm = pmm.length === 8 ? pmm : parseHex('C0C1C2C3C4C5C6C7');
     this.writable = writable;
     this.tapCount = 0;
     this.apduCount = 0;
-    this.lastEvent = 'Waiting for an NFC reader (tap your phone to the PN532)…';
+    this.lastEvent = protocol === 'felica'
+      ? `Emulating FeliCa IDm ${fmtHex(this.felicaIdm)}...`
+      : 'Waiting for an NFC reader (tap your phone to the PN532)...';
     this._stopRequested = false;
     this.running = true;
-    this.drv.log.add(`Started Type 4 Tag emulation (${this.ndefBytes.length}B NDEF, UID=08 ${fmtHex(this.uid3)}, writable=${writable})`, {
-      level: 'emu', category: 'emulation',
-    });
+    this.drv.log.add(
+      protocol === 'felica'
+        ? `Started FeliCa Target emulation (IDm=${fmtHex(this.felicaIdm)}, PMm=${fmtHex(this.felicaPmm)})`
+        : `Started Type 4 Tag emulation (${this.ndefBytes.length}B NDEF, UID=08 ${fmtHex(this.uid3)}, writable=${writable})`,
+      { level: 'emu', category: 'emulation' },
+    );
     this._emit();
     this._loopPromise = this._loop();
     return this.status();
@@ -153,9 +167,11 @@ export class CardEmulator {
 
   async _loop() {
     const mifareParams = concatBytes(new Uint8Array([0x04, 0x00]), this.uid3, new Uint8Array([0x20]));
+    const felicaParams = concatBytes(this.felicaIdm, this.felicaPmm, new Uint8Array([0xFF, 0xFF]));
+    const mode = this.protocol === 'felica' ? 0x00 : 0x05;
     while (!this._stopRequested && this.drv.connected) {
       try {
-        await this.drv.tgInitAsTarget({ mode: 0x05, mifareParams, timeoutMs: 1500 });
+        await this.drv.tgInitAsTarget({ mode, mifareParams, felicaParams, timeoutMs: 1500 });
       } catch {
         continue;
       }
