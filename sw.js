@@ -1,6 +1,7 @@
 // Field532 Service Worker - enables offline-capable installable PWA
 
 const CACHE_NAME = 'field532-v1.1.0';
+const ALPINE_CDN = 'https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js';
 const APP_SHELL = [
   './',
   './index.html',
@@ -32,7 +33,12 @@ const APP_SHELL = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()),
+    caches.open(CACHE_NAME)
+      .then((cache) => Promise.all([
+        cache.addAll(APP_SHELL),
+        cache.add(new Request(ALPINE_CDN, { mode: 'cors' })).catch(() => {}),
+      ]))
+      .then(() => self.skipWaiting()),
   );
 });
 

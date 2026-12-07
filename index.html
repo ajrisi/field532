@@ -754,12 +754,12 @@
       <div class="card">
         <h3>MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3)</h3>
         <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="6-byte Key A (12 hex chars).">Key A (12 hex)</label><input type="text" x-model="trailerCalc.keyA" class="mono"></div>
-          <div class="field"><label class="tip-label" title="6-byte Key B (12 hex chars).">Key B (12 hex)</label><input type="text" x-model="trailerCalc.keyB" class="mono"></div>
-          <div class="field"><label>Block 0 Access</label><select x-model="trailerCalc.b0"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
-          <div class="field"><label>Block 1 Access</label><select x-model="trailerCalc.b1"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
-          <div class="field"><label>Block 2 Access</label><select x-model="trailerCalc.b2"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
-          <div class="field"><label>Trailer Access</label><select x-model="trailerCalc.tr"><template x-for="p in trailerAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label class="tip-label" title="6-byte Key A (12 hex chars) stored in bytes 0..5 of the sector trailer.">Key A (12 hex)</label><input type="text" x-model="trailerCalc.keyA" class="mono"></div>
+          <div class="field"><label class="tip-label" title="6-byte Key B (12 hex chars) stored in bytes 10..15 of the sector trailer.">Key B (12 hex)</label><input type="text" x-model="trailerCalc.keyB" class="mono"></div>
+          <div class="field"><label class="tip-label" title="C1/C2/C3 access conditions for Data Block 0 of this sector (or Blocks 0..4 on 4K large sectors).">Block 0 Access</label><select x-model="trailerCalc.b0"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label class="tip-label" title="C1/C2/C3 access conditions for Data Block 1 of this sector (or Blocks 5..9 on 4K large sectors).">Block 1 Access</label><select x-model="trailerCalc.b1"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label class="tip-label" title="C1/C2/C3 access conditions for Data Block 2 of this sector (or Blocks 10..14 on 4K large sectors).">Block 2 Access</label><select x-model="trailerCalc.b2"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label class="tip-label" title="C1/C2/C3 access conditions for the Sector Trailer itself (controls who can read/write Key A, Access Bits, and Key B).">Trailer Access</label><select x-model="trailerCalc.tr"><template x-for="p in trailerAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
         </div>
         <div class="kv" style="margin-top:8px">
           <div class="kv-label">Computed 16-Byte Sector Trailer (Valid Inverted C1/C2/C3)</div>
@@ -800,15 +800,15 @@
       <div class="card">
         <h3>MIFARE DESFire AES-128 Auth &amp; File Read / Write</h3>
         <div class="grid2" style="gap:8px">
-          <div class="field"><label>AID (3B / 6 hex)</label><input type="text" x-model="dfForm.aidHex" class="mono"></div>
-          <div class="field"><label>Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="Key Number"><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="File ID"></div></div>
+          <div class="field"><label class="tip-label" title="3-byte (6 hex char) DESFire Application ID to select via 0x5A (000000 = PICC Master Application).">AID (3B / 6 hex)</label><input type="text" x-model="dfForm.aidHex" class="mono"></div>
+          <div class="field"><label class="tip-label" title="Key Number (0-13) for AuthenticateAES (0xAA), and File ID (0-31) for ReadData (0xBD) / WriteData (0x3D).">Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="DESFire Key Number (0-13)."><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="DESFire File ID (0-31)."></div></div>
         </div>
-        <div class="field"><label>AES-128 Key (16B / 32 hex)</label><input type="text" x-model="dfForm.keyHex" class="mono"></div>
-        <div class="field"><label>Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload"></div>
+        <div class="field"><label class="tip-label" title="16-byte (32 hex char) AES-128 key for AuthenticateAES (0xAA + 0xAF). Factory default is 32 zeros.">AES-128 Key (16B / 32 hex)</label><input type="text" x-model="dfForm.keyHex" class="mono"></div>
+        <div class="field"><label class="tip-label" title="Raw hex payload to write into the selected DESFire Standard/Backup file at offset 0 via WriteData (0x3D).">Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload"></div>
         <div class="row">
-          <button class="btn-sm btn-blue" @click="runDesfireOp('auth')" :disabled="!connected || busy">Auth AES (0xAA)</button>
-          <button class="btn-sm btn-primary" @click="runDesfireOp('read')" :disabled="!connected || busy">Read File (0xBD)</button>
-          <button class="btn-sm btn-danger" @click="runDesfireOp('write')" :disabled="!connected || busy">Write File (0x3D)</button>
+          <button class="btn-sm btn-blue" @click="runDesfireOp('auth')" :disabled="!connected || busy" title="Perform DESFire AES-128 mutual authentication (0xAA + 0xAF) and derive the 16-byte session key.">Auth AES (0xAA)</button>
+          <button class="btn-sm btn-primary" @click="runDesfireOp('read')" :disabled="!connected || busy" title="Read up to 32 bytes from the selected DESFire file via ReadData (0xBD).">Read File (0xBD)</button>
+          <button class="btn-sm btn-danger" @click="runDesfireOp('write')" :disabled="!connected || busy" title="Write the hex payload into the selected DESFire file via WriteData (0x3D).">Write File (0x3D)</button>
         </div>
         <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="dfResult" x-text="dfResult"></div>
       </div>
@@ -816,12 +816,12 @@
       <div class="card">
         <h3>NTAG 424 DNA SUN (PICCData Decrypt &amp; AES-CMAC Verify)</h3>
         <div class="grid2" style="gap:8px">
-          <div class="field"><label>PICCData Hex (32 hex)</label><input type="text" x-model="sunForm.piccDataHex" class="mono" placeholder="From SUN URL param"></div>
-          <div class="field"><label>CMAC Hex (16 hex, opt.)</label><input type="text" x-model="sunForm.cmacHex" class="mono" placeholder="8-byte truncated CMAC"></div>
-          <div class="field"><label>SDM Enc Key (32 hex)</label><input type="text" x-model="sunForm.sdmEncKeyHex" class="mono"></div>
-          <div class="field"><label>SDM MAC Key (32 hex)</label><input type="text" x-model="sunForm.sdmMacKeyHex" class="mono"></div>
+          <div class="field"><label class="tip-label" title="16-byte (32 hex char) encrypted PICCData mirrored in the NTAG 424 DNA SUN URL query parameter (e.g. picc_data=...).">PICCData Hex (32 hex)</label><input type="text" x-model="sunForm.piccDataHex" class="mono" placeholder="From SUN URL param"></div>
+          <div class="field"><label class="tip-label" title="Optional 8-byte (16 hex char) truncated AES-CMAC from the SUN URL (e.g. cmac=...).">CMAC Hex (16 hex, opt.)</label><input type="text" x-model="sunForm.cmacHex" class="mono" placeholder="8-byte truncated CMAC"></div>
+          <div class="field"><label class="tip-label" title="16-byte (32 hex char) SDM MetaRead Encryption Key used to decrypt PICCData via AES-128-CBC (IV=0).">SDM Enc Key (32 hex)</label><input type="text" x-model="sunForm.sdmEncKeyHex" class="mono"></div>
+          <div class="field"><label class="tip-label" title="16-byte (32 hex char) SDM FileRead MAC Key used to derive SesSDMFileReadMACKey and verify the 8-byte truncated CMAC.">SDM MAC Key (32 hex)</label><input type="text" x-model="sunForm.sdmMacKeyHex" class="mono"></div>
         </div>
-        <button class="btn-sm btn-primary" @click="verifySunLocally()">Decrypt PICCData &amp; Verify CMAC</button>
+        <button class="btn-sm btn-primary" @click="verifySunLocally()" title="Locally decrypt PICCData to extract UID + 24-bit tap counter and verify the truncated AES-CMAC.">Decrypt PICCData &amp; Verify CMAC</button>
         <div class="kv mono" style="margin-top:8px;font-size:11.5px" x-show="sunResult" x-text="sunResult ? ('UID: ' + sunResult.uid + ' · Counter: ' + sunResult.counter + ' · Tag: ' + sunResult.piccDataTag + (sunResult.cmacVerified !== null ? (' · CMAC: ' + (sunResult.cmacVerified ? 'VALID' : 'INVALID (exp ' + sunResult.expectedCmacHex + ')')) : '')) : ''"></div>
       </div>
     </div>

@@ -89,28 +89,29 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 
 ## 4. Supported Tags & Protocols
 
-| Tag Family | Detection | Read Memory | Write NDEF | Clone | Password / Keys | Write Lock | Byte/Bit Docs |
+| Tag Family | Detection | Read Memory | Write NDEF / Data | Clone | Security / Auth / Extras | Write Lock | Byte/Bit Docs |
 |---|---|---|---|---|---|---|---|
-| **NTAG203 / 210 / 212 / 213 / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified) | NDEF & Full | `PWD` / `PACK` / `AUTH0` / `AUTHLIM` + Mirror/Counter | Guarded OTP | Every byte & bit |
-| **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD` / Ultralight C **3DES `0x1A`** | Guarded OTP | Every byte & bit |
-| **MIFARE Classic 1K / 4K** | ATQA + SAK | Full 16/40-sector scan + Value Blocks | Yes (sectors 1+) | NDEF | Custom Key A/B manager + Value Block Inc/Dec | - | Block 0 + Value Blocks + C1/C2/C3 |
-| **MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA** | `GetVersion` (`0x60`) | Apps, Files, FreeMemory, SUN params | Type 4 `UPDATE BINARY` | NDEF | - | - | Directory & CC |
-| **ISO 14443-4 / EMV Smart Cards** | SAK `0x20` + PPSE | PPSE BER-TLV apps + APDU Console | `UPDATE BINARY` | NDEF | - | - | SW1/SW2 + BER-TLV |
-| **FeliCa (Type 3)** | `InListPassiveTarget` | NDEF (`Check 0x06`) + IDm/PMm | Yes (`Update 0x08`) | NDEF | - | - | AIB & NDEF |
-| **Jewel / Topaz (Type 1)** | `InListPassiveTarget` | NDEF (`RALL 0x00`) | Yes (`WRITE-E 0x53`) | NDEF | - | - | CC & NDEF |
+| **NTAG203 / 210 / 212 / 213 / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified) | NDEF & Full | `PWD`/`PACK`/`AUTH0`/`AUTHLIM`, Mirror/Counter, **NXP ECDSA `0x3C` Verify** | Guarded OTP | Every byte & bit |
+| **NTAG I2C Plus (`NT3H2111/2211`)** | `GET_VERSION` + CC | Full + Sector Select (`0xC2`) | Yes | NDEF & Full | Sector 0/1/3 (SRAM) switching | Guarded OTP | Every byte & bit |
+| **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD` + **3x Counters/Tearing (`0x39`/`0xA5`/`0x3E`)**; UL-C **3DES `0x1A`** | Guarded OTP | Every byte & bit |
+| **MIFARE Classic 1K / 4K (incl. Gen1a / Gen2)** | ATQA + SAK | 16/40-sector scan + **Gen1a Backdoor Dump** | NDEF (**MAD1 Formatter**), Raw Block, Value Blocks | NDEF & **Full 1K Magic Clone** | Key A/B + **`.dic` Dictionary**, **Sector Trailer `C1/C2/C3` Builder**, Block 0 Writer | Guarded Trailer | Block 0 + Value Blocks + C1/C2/C3 |
+| **MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA** | `GetVersion` (`0x60`) | Apps, Files, FreeMemory, SUN params | Type 4 `UPDATE BINARY` + **DESFire `ReadData`/`WriteData`** | NDEF | **AES-128 Mutual Auth (`0xAA`/`0xAF`)**, **NTAG 424 SUN `PICCData` Decrypt + CMAC Verify** | - | Directory & CC |
+| **ISO 14443-4A / 4B & EMV Smart Cards** | SAK `0x20` / `BrTy 0x03` + PPSE | PPSE apps + **EMV Public Records** + APDU Console | Type 4A/4B `UPDATE BINARY` | NDEF | `SW1/SW2` + BER-TLV decoder | - | SW1/SW2 + BER-TLV |
+| **FeliCa (Type 3, 212 / 424 kbps)** | `InListPassiveTarget` (`0x01`/`0x02`) | NDEF (`0x06`) + **System Codes (`0x0C`) & Custom Services** | Yes (`Update 0x08`) | NDEF | **Full 8-byte IDm + PMm Emulation** | - | AIB & NDEF |
+| **Jewel / Topaz (Type 1)** | `InListPassiveTarget` (`0x04`) | NDEF (`RALL 0x00`) | Yes (`WRITE-E 0x53`) | NDEF | - | - | CC & NDEF |
 
 ---
 
 ## 5. Supported NDEF Record Types
 
-Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Record IDs**:
+Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Handover `Hr`/`Hs`/`Hc`, Signature `Sig`, and optional Record IDs), each with inline modal descriptions and per-field hover documentation:
 
 1. **Text** (`RTD 'T'`) - UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
 2. **URL / URI** (`RTD 'U'`) - All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
 3. **Wi-Fi Network** (`application/vnd.wfa.wsc`) - Full WSC TLV credentials (SSID, Password, Open/WPA/WPA2/Enterprise auth, None/WEP/TKIP/AES encryption, MAC).
 4. **Contact / vCard** (`text/vcard`) - vCard 3.0 with Name, Org, Title, multiple Phones & Emails, Website, Address, Note, plus full raw vCard text view.
 5. **Calendar Event** (`text/calendar`) - `VEVENT` with Title, Start/End UTC timestamps, Location, Description.
-6. **Smart Poster** (`RTD 'Sp'`) - Nested URL, Title + Language, Action (`Do`, `Save`, `Open`), and optional MIME type.
+6. **Smart Poster** (`RTD 'Sp'`) - Nested URL, multi-language Titles, Action (`Do`, `Save`, `Open`), Size (`s`), MIME type (`t`), and optional **Icon** image with live preview.
 7. **Email** (`mailto:`) - Recipient, Subject, and Body.
 8. **Phone Number** (`tel:`) - Tap to dial.
 9. **SMS** (`sms:`) - Recipient phone number + pre-filled message body.
@@ -119,7 +120,8 @@ Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Recor
 12. **Launch App (Android AAR)** (`android.com:pkg`) - With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
 13. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
 14. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
-15. **Raw / Empty** (`TNF 0x00–0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
+15. **Absolute URI** (`TNF 0x03`) - Full RFC 3986 URI in the Type field with optional hex payload.
+16. **Raw / Empty** (`TNF 0x00–0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
 
 ---
 
@@ -217,33 +219,48 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite:
+Run the automated JavaScript test suite (34 tests across 14 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
 
+Run the standalone 12-point safe PN532 hardware check over USB serial:
+```bash
+python3 pn532_device_check.py
+```
+
 ```text
 field532/
-├── index.html                   # Alpine.js PWA shell
+├── index.html                   # Alpine.js PWA shell (offline-ready)
 ├── manifest.webmanifest         # PWA Web App Manifest
-├── sw.js                        # Offline Service Worker
+├── sw.js                        # Offline Service Worker (precaches app shell + Alpine.js)
 ├── css/studio.css               # Light/dark theme & inspector styles
-├── icons/                       # SVG + 192px/512px PNG PWA icons
+├── icons/                       # SVG + 192px/512px PNG + ICNS/ICO icons
 ├── js/
 │   ├── constants.js             # PN532 opcodes, error codes, chip profiles, URI prefixes
 │   ├── logger.js                # Human-readable & raw TX/RX byte logger
-│   ├── pn532.js                 # Complete NXP UM0701-02 HSU driver
+│   ├── pn532.js                 # Complete NXP UM0701-02 HSU driver (all 32 opcodes)
 │   ├── transports.js            # WebSerial, PythonBridge, and MockPN532 transports
-│   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (15 record types)
-│   ├── tags.js                  # Type 2/4/MIFARE Classic ops, Flipper .nfc, Tag Diff
-│   ├── emulator.js              # Read-then-emulate NFC Forum Type 4 Tag engine
+│   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (all 16 record types)
+│   ├── des3.js                  # Pure-JS 2-key 3DES-CBC (Ultralight C 0x1A auth)
+│   ├── crypto_extra.js          # Pure-JS AES-128, RFC 4493 AES-CMAC, ECDSA secp128r1
+│   ├── mifare_tools.js          # Sector Trailer C1/C2/C3 builder, MAD1 formatter, .dic parser
+│   ├── desfire.js               # DESFire EV1/2/3 inspector, AES auth, file R/W, NTAG 424 SUN
+│   ├── iso7816.js               # ISO 7816-4 SW1/SW2, BER-TLV, EMV PPSE & public records
+│   ├── ciuhacks.js              # RF Gain Boost, Gen1a/Gen2 Magic UID, Raw ISO 14443-A
+│   ├── selftest.js              # 12-point safe PN532 hardware diagnostic & report engine
+│   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
+│   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine
+│   ├── ndefdocs.js              # Complete NDEF modal & per-field hover documentation
+│   ├── markdown.js              # Lightweight in-app Markdown renderer
 │   └── app.js                   # Alpine.js reactive store & UI actions
 ├── pn532_bridge.py              # Optional local web server & pyserial bridge
+├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite
-└── .github/workflows/release.yml# Cross-platform macOS/Windows/Linux CI release pipeline
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (34 tests)
+└── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 
 ---
