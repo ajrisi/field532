@@ -1148,6 +1148,9 @@
           <div class="field" style="width:90px;margin:0"><label class="tip-label" title="Duration of one Morse dot or one OOK data bit in milliseconds (30-300 ms).">Bit / Dot ms</label><input type="number" x-model.number="ookSpeedMs" min="25" max="300"></div>
         </div>
         <div class="kv mono" style="font-size:11.5px;margin-bottom:8px" x-show="ookMode === 'morse'" x-text="'Morse: ' + ookMorsePreview()"></div>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF. Remove tags from the pad during transmission to avoid unintended resets.
+        </div>
         <div class="row">
           <button :class="ookRunning ? 'btn-danger' : 'btn-primary'" @click="runOokTransmit()" :disabled="!connected" x-text="ookRunning ? '■ Abort TX' : '▶ Transmit on 13.56 MHz'" title="Key the 13.56 MHz carrier ON/OFF to transmit the message."></button>
           <span class="muted mono" style="font-size:11.5px" x-text="ookLastInfo"></span>
@@ -1183,6 +1186,9 @@
           <label class="tip-label" title="CIU_CWGsP (0x6318) conductance level 0..63. Higher values deliver stronger 13.56 MHz magnetic field coupling to passive NFC LEDs and energy-harvesting tags.">RF Carrier Conductance Level: <b x-text="cwLevel + ' / 63 (' + Math.round((cwLevel/63)*100) + '%)'"></b></label>
           <input type="range" min="0" max="63" x-model.number="cwLevel" @change="applyCwPower()" :disabled="!connected">
         </div>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <b>Thermal Notice:</b> Continuous high carrier power can warm tiny passive NFC LEDs over extended runs. Original <code>CIU_CWGsP</code> is restored on stop.
+        </div>
         <div class="row">
           <button class="btn-sm" @click="readCwPower()" :disabled="!connected || busy" title="Read current CIU_CWGsP (0x6318) register value.">Read Level</button>
           <button class="btn-sm btn-primary" @click="applyCwPower()" :disabled="!connected || busy" title="Write CIU_CWGsP (0x6318) and keep RF carrier ON.">Apply Power</button>
@@ -1199,8 +1205,8 @@
           <label class="row" style="font-size:12px" title="Interpret input as raw hex bytes instead of UTF-8 text."><input type="checkbox" x-model="sramAsHex"> Hex</label>
         </div>
         <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-blue" @click="readSramBridge()" :disabled="!connected || busy">Read 64B SRAM</button>
-          <button class="btn-sm btn-primary" @click="writeSramBridge()" :disabled="!connected || busy">Write 64B SRAM</button>
+          <button class="btn-sm btn-blue" @click="readSramBridge()" :disabled="!connected || busy" title="Read all 64 bytes from NTAG I2C Plus volatile SRAM pass-through pages 0xF0..0xFF.">Read 64B SRAM</button>
+          <button class="btn-sm btn-primary" @click="writeSramBridge()" :disabled="!connected || busy" title="Stream up to 64 bytes into NTAG I2C Plus volatile SRAM pass-through pages 0xF0..0xFF (does not wear EEPROM).">Write 64B SRAM</button>
         </div>
         <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="sramOutput" x-text="sramOutput ? ('Text: ' + sramOutput.text + '  |  Hex: ' + sramOutput.hex) : ''"></div>
       </div>
@@ -1208,7 +1214,9 @@
       <!-- 6. Zero-Arduino USB-to-GPIO Automation -->
       <div class="card">
         <h3>6. Zero-Arduino USB-to-GPIO Automation Rules</h3>
-        <p class="muted" style="margin-top:0;font-size:12px">Drive PN532 3.3V GPIO pins (<code>P30–P35</code>) automatically when the Presence Watchdog sees a matching tag UID — no microcontroller required.</p>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
+          <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
+        </div>
         <div class="grid2" style="gap:8px">
           <div class="field"><label class="tip-label" title="Optional tag UID (hex) that triggers this GPIO rule (leave blank to fire on any tag).">Trigger UID (opt.)</label><input type="text" x-model="gpioRule.uid" class="mono" placeholder="Any UID"></div>
           <div class="field"><label class="tip-label" title="Target PN532 Port 3 GPIO pin (P30 through P35).">GPIO Pin</label><select x-model.number="gpioRule.pinBit"><option value="0">P30</option><option value="1">P31</option><option value="2">P32</option><option value="3">P33</option><option value="4">P34</option><option value="5">P35</option></select></div>
@@ -1228,9 +1236,9 @@
         <div class="row" style="margin-bottom:8px">
           <label class="tip-label" style="font-size:12px" title="Number of hardware random bytes to harvest from the smartcard TRNG (8 to 256 bytes).">Bytes:</label>
           <input type="number" x-model.number="trngBytes" min="8" max="256" step="8" style="width:80px">
-          <button class="btn-sm btn-primary" @click="harvestTrng()" :disabled="!connected || busy">Harvest Hardware Entropy</button>
-          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.hex)">Copy Hex</button>
-          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.base64)">Copy Base64</button>
+          <button class="btn-sm btn-primary" @click="harvestTrng()" :disabled="!connected || busy" title="Repeatedly request RndB hardware random challenges from a DESFire (0xAA) or Ultralight C (0x1A) card on the pad.">Harvest Hardware Entropy</button>
+          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.hex)" title="Copy harvested hardware random bytes as hexadecimal.">Copy Hex</button>
+          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.base64)" title="Copy harvested hardware random bytes as Base64.">Copy Base64</button>
         </div>
         <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="trngResult">
           <div class="kv-label" x-text="trngResult ? (trngResult.source + ' · UID ' + trngResult.uid + ' · Shannon Entropy: ' + trngResult.shannonEntropy + ' bits/byte') : ''"></div>
