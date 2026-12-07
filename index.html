@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" x-data="pn532App()" x-init="init()" :class="dark ? 'dark' : ''">
+<html lang="en" x-data="pn532App()" :class="dark ? 'dark' : ''">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -65,6 +65,19 @@
 </div>
 
 <div class="container">
+
+  <!-- RECONNECT / USB PERMISSION BANNER (when not connected) -->
+  <div class="card row" x-show="!connected && !welcomeOpen" style="justify-content:space-between;border-color:var(--accent);background:rgba(249,115,22,.07);padding:11px 16px">
+    <div style="font-size:13px">
+      <b>PN532 not connected.</b>
+      <span class="muted">Plug in your USB PN532 (auto-reconnects if previously granted) or click to grant browser USB serial permission.</span>
+    </div>
+    <div class="row">
+      <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy">Grant USB Permission &amp; Connect</button>
+      <button class="btn-blue btn-sm" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy">Connect Python Bridge</button>
+      <button class="btn-sm" @click="connectFromModal('mock')" :disabled="busy">Simulator</button>
+    </div>
+  </div>
 
   <!-- ==================== READ TAB ==================== -->
   <div x-show="tab==='read'">

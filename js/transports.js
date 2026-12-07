@@ -87,14 +87,18 @@ export class WebSerialTransport extends BufferedTransport {
     if (!WebSerialTransport.isSupported()) {
       throw new Error('Web Serial API is not supported in this browser. Use Chrome/Edge or the local Python Bridge.');
     }
-    this._port = port || await navigator.serial.requestPort();
-    await this._port.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none' });
-    const info = this._port.getInfo ? this._port.getInfo() : {};
+    const serialPort = port || await navigator.serial.requestPort();
+    if (!serialPort) throw new Error('No serial port selected');
+    this._port = serialPort;
+    if (!serialPort.readable && !serialPort.writable) {
+      await serialPort.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none' });
+    }
+    const info = typeof serialPort.getInfo === 'function' ? serialPort.getInfo() : {};
     const vid = info.usbVendorId ? info.usbVendorId.toString(16).padStart(4, '0') : '';
     const pid = info.usbProductId ? info.usbProductId.toString(16).padStart(4, '0') : '';
     this.label = vid ? `Web Serial (${vid}:${pid})` : 'Web Serial';
-    this._writer = this._port.writable.getWriter();
-    this._reader = this._port.readable.getReader();
+    this._writer = serialPort.writable.getWriter();
+    this._reader = serialPort.readable.getReader();
     this.connected = true;
     this._readLoopPromise = this._pump();
   }

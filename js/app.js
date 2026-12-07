@@ -27,6 +27,7 @@ window.pn532App = function () {
   return {
     dark: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches,
     tab: 'read',
+    _initialized: false,
     connected: false,
     busy: false,
     transportMode: WebSerialTransport.isSupported() ? 'webserial' : 'bridge',
@@ -138,6 +139,8 @@ window.pn532App = function () {
     ],
 
     async init() {
+      if (this._initialized) return;
+      this._initialized = true;
       log.subscribe(() => { this.logs = [...log.entries]; });
       emulator.onUpdate = (st) => { this.emulation = st; };
       this.loadProfiles();
@@ -155,6 +158,22 @@ window.pn532App = function () {
         this.notify('Field532 installed as an app!');
       });
 
+      // Listen for USB serial hot-plug / unplug events
+      if (this.webSerialSupported && navigator.serial.addEventListener) {
+        navigator.serial.addEventListener('connect', async (ev) => {
+          if (!this.connected && ev.target) {
+            this.transportMode = 'webserial';
+            await this.connect(ev.target, true);
+          }
+        });
+        navigator.serial.addEventListener('disconnect', async () => {
+          if (this.connected && this.transportMode === 'webserial') {
+            await this.disconnect();
+            this.notify('PN532 USB device disconnected', 'info');
+          }
+        });
+      }
+
       // 1. Check optional local Python bridge first
       const info = await PythonBridgeTransport.probe();
       if (info && info.bridge) {
@@ -163,17 +182,24 @@ window.pn532App = function () {
         this.selectedBridgePort = info.auto_port || '';
         if (!this.webSerialSupported || info.auto_connect) {
           this.transportMode = 'bridge';
-          await this.connect();
+          await this.connect(null, true);
         }
       }
 
-      // 2. Try previously granted Web Serial port automatically (no prompt needed!)
+      // 2. Try all previously granted Web Serial ports automatically (prefer known PN532 USB-UART bridges)
       if (!this.connected && this.webSerialSupported && navigator.serial.getPorts) {
         try {
           const granted = await navigator.serial.getPorts();
-          if (granted && granted.length) {
+          const prefVids = new Set([0x1a86, 0x10c4, 0x0403, 0x067b]);
+          const sorted = [...granted].sort((a, b) => {
+            const av = prefVids.has(a.getInfo?.().usbVendorId) ? 0 : 1;
+            const bv = prefVids.has(b.getInfo?.().usbVendorId) ? 0 : 1;
+            return av - bv;
+          });
+          for (const port of sorted) {
             this.transportMode = 'webserial';
-            await this.connect(granted[0]);
+            await this.connect(port, true);
+            if (this.connected) break;
           }
         } catch {}
       }
@@ -217,7 +243,8 @@ window.pn532App = function () {
       this.toast = { show: true, msg, kind, _t: setTimeout(() => { this.toast.show = false; }, 3800) };
     },
 
-    async connect(preGrantedPort = null) {
+    async connect(preGrantedPort = null, silentFail = false) {
+      if (this.busy) return;
       this.busy = true;
       try {
         let transport;
@@ -240,7 +267,7 @@ window.pn532App = function () {
         this.notify(`Connected: ${fw.icName} FW ${fw.firmware} (${transport.label})`);
         if (this.autoRead) this.toggleAutoRead();
       } catch (e) {
-        this.notify(e.message, 'err');
+        if (!silentFail) this.notify(e.message, 'err');
       } finally {
         this.busy = false;
       }
