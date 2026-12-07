@@ -1,9 +1,10 @@
-// PN532 NFC Studio Service Worker — enables offline-capable installable PWA
+// Field532 Service Worker — enables offline-capable installable PWA
 
-const CACHE_NAME = 'pn532-studio-v2';
+const CACHE_NAME = 'field532-v1';
 const APP_SHELL = [
   './',
   './index.html',
+  './README.md',
   './manifest.webmanifest',
   './css/studio.css',
   './js/constants.js',
@@ -14,6 +15,7 @@ const APP_SHELL = [
   './js/tags.js',
   './js/emulator.js',
   './js/memdocs.js',
+  './js/markdown.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',

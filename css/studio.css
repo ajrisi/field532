@@ -46,7 +46,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
 .pill-amber { background: rgba(217,119,6,.15); color: var(--amber); }
 .pill-blue { background: rgba(37,99,235,.14); color: var(--blue); }
 .pill-purple { background: rgba(124,58,237,.15); color: var(--purple); }
-.toast { position: fixed; bottom: 18px; right: 18px; z-index: 90; max-width: 460px; padding: 11px 16px; border-radius: 10px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.24); color: #fff; }
+.toast { position: fixed; bottom: 76px; right: 20px; z-index: 90; max-width: 460px; padding: 11px 16px; border-radius: 10px; font-weight: 600; box-shadow: 0 8px 24px rgba(0,0,0,.24); color: #fff; }
 .toast-ok { background: #15803d; } .toast-err { background: #b91c1c; } .toast-info { background: #1d4ed8; }
 .rec-card { display: flex; align-items: center; gap: 10px; padding: 11px 12px; background: var(--card2); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; cursor: grab; transition: .12s; }
 .rec-card.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(249,115,22,.3); }
@@ -91,3 +91,27 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
 .bit-table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 8px; }
 .bit-table th, .bit-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); text-align: left; }
 .bit-on { background: rgba(249,115,22,.14); font-weight: 700; }
+
+/* Floating circular (?) Help / About button */
+.fab-help { position: fixed; bottom: 20px; right: 20px; z-index: 55; width: 46px; height: 46px; border-radius: 50%; background: linear-gradient(135deg, #f97316, #ea580c); color: #fff; border: none; font-size: 20px; font-weight: 800; display: grid; place-items: center; cursor: pointer; box-shadow: 0 6px 20px rgba(234,88,12,.42); transition: transform .15s, box-shadow .15s; padding: 0; }
+.fab-help:hover { transform: scale(1.07); box-shadow: 0 8px 24px rgba(234,88,12,.55); border: none; }
+
+/* In-app Markdown README renderer */
+.md-body { line-height: 1.65; font-size: 14px; }
+.md-h1 { font-size: 24px; margin: 0 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+.md-h2 { font-size: 18px; margin: 24px 0 10px; padding-bottom: 5px; border-bottom: 1px solid var(--border); }
+.md-h3 { font-size: 15px; margin: 18px 0 8px; }
+.md-h4 { font-size: 14px; margin: 14px 0 6px; }
+.md-p { margin: 0 0 12px; }
+.md-list { margin: 0 0 12px; padding-left: 22px; }
+.md-list li { margin-bottom: 4px; }
+.md-hr { border: none; border-top: 1px solid var(--border); margin: 20px 0; }
+.md-body code { font-family: var(--mono); font-size: 12.5px; background: var(--card2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+.md-pre { background: var(--card2); border: 1px solid var(--border); border-radius: 9px; padding: 12px 14px; overflow-x: auto; margin: 0 0 14px; }
+.md-pre code { border: none; background: none; padding: 0; font-size: 12.5px; }
+.md-table-wrap { overflow-x: auto; margin: 0 0 14px; }
+.md-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.md-table th, .md-table td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
+.md-table th { background: var(--card2); font-weight: 700; }
+.md-body a { color: var(--blue); text-decoration: none; }
+.md-body a:hover { text-decoration: underline; }

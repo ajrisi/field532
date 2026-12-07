@@ -14,6 +14,7 @@ MODULES = [
     "js/tags.js",
     "js/emulator.js",
     "js/memdocs.js",
+    "js/markdown.js",
     "js/app.js",
 ]
 
@@ -31,8 +32,11 @@ def main() -> None:
         html = f.read()
     with open(os.path.join(ROOT, "css/studio.css"), encoding="utf-8") as f:
         css = f.read()
+    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+        readme_md = f.read()
 
-    bundle_parts = []
+    import json
+    bundle_parts = [f"window.__FIELD532_README__ = {json.dumps(readme_md)};"]
     for mod in MODULES:
         with open(os.path.join(ROOT, mod), encoding="utf-8") as f:
             bundle_parts.append(f"// === {mod} ===\n" + strip_module_syntax(f.read()))

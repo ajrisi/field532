@@ -36,7 +36,7 @@ def target_name() -> str:
         arch_tag = "arm64"
     else:
         arch_tag = arch
-    return f"pn532-studio-{os_tag}-{arch_tag}"
+    return f"field532-{os_tag}-{arch_tag}"
 
 
 def main() -> int:
@@ -45,6 +45,7 @@ def main() -> int:
 
     assets = [
         ("index.html", "web"),
+        ("README.md", "web"),
         ("manifest.webmanifest", "web"),
         ("sw.js", "web"),
         ("css", "web/css"),

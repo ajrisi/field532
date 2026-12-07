@@ -11,6 +11,7 @@ import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from '../js/
 import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from '../js/tags.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
+import { renderMarkdown } from '../js/markdown.js';
 
 describe('PN532 HSU Framing', () => {
   it('builds and parses normal frames', () => {
@@ -274,5 +275,14 @@ describe('Self-Documenting Memory Byte & Bit Inspector', () => {
     assert.equal(trailer.bits.length, 4);
     assert.equal(trailer.bits[0].val, '000');
     assert.equal(trailer.bits[3].val, '001');
+  });
+
+  it('renders Markdown README cleanly for the in-app README tab', () => {
+    const html = renderMarkdown('# Field532\n\nCreated by **Adam Risi** with `PN532`.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```bash\necho hi\n```');
+    assert.ok(html.includes('<h1 id="field532"'));
+    assert.ok(html.includes('<strong>Adam Risi</strong>'));
+    assert.ok(html.includes('<code>PN532</code>'));
+    assert.ok(html.includes('<table class="md-table">'));
+    assert.ok(html.includes('<pre class="md-pre">'));
   });
 });

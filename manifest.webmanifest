@@ -1,7 +1,7 @@
 {
-  "name": "PN532 NFC Studio",
-  "short_name": "PN532 Studio",
-  "description": "Complete browser & desktop NFC studio for NXP PN532 USB readers — Read, Write, Clone, Emulate, NDEF Editor, Self-Documenting Memory Explorer & Terminal.",
+  "name": "Field532",
+  "short_name": "Field532",
+  "description": "Field-ready browser & desktop NFC workbench for NXP PN532 USB readers — Read, Write, Clone, Emulate, Self-Documenting Memory Explorer & Terminal. Created by Adam Risi.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

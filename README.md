@@ -1,11 +1,12 @@
-# PN532 NFC Studio
+# Field532
 
-**PN532 NFC Studio** is a complete, zero-build, open-source NFC workbench for the **NXP PN532** contactless controller. Inspired by the ease of use of *NFC Tools Pro* by wakdev, it combines a friendly, reactive **Alpine.js** interface with full low-level access to the PN532 command set, a **self-documenting byte-and-bit memory explorer**, **read-then-emulate** phone-scannable tag emulation, and a **live human-readable & raw-byte interaction log**.
+**Field532** (created by **Adam Risi**) is a complete, zero-build, field-ready NFC workbench for the **NXP PN532** contactless controller. Inspired by the ease of use of *NFC Tools Pro* by wakdev, it combines a friendly, reactive **Alpine.js** interface with full low-level access to the PN532 command set, a **self-documenting byte-and-bit memory explorer**, **read-then-emulate** phone-scannable tag emulation, and a **live human-readable & raw-byte interaction log**.
 
 It runs **directly in Chrome/Edge over the Web Serial API** (so you can host it on any HTTPS domain as an installable Progressive Web App with zero downloads), **or** via a tiny **Python Serial Bridge / standalone single-file executable** for Safari, Firefox, and automatic serial connection.
 
 | | |
 |---|---|
+| **Author** | Adam Risi |
 | **Controller** | NXP PN532 (HSU / UART serial mode, default 115200 8N1) |
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
 | **Tag Families** | NTAG213/215/216 · MIFARE Ultralight / EV1 / C · MIFARE Classic 1K/4K · ISO 14443-4 Type 4 · FeliCa · ISO 14443-B · Jewel/Topaz |
@@ -33,7 +34,7 @@ It runs **directly in Chrome/Edge over the Web Serial API** (so you can host it 
 
 ## 1. Overview & How It Works
 
-Unlike many NFC utilities that depend on `libnfc` or platform-specific C drivers, **PN532 NFC Studio implements the entire NXP PN532 HSU (High-Speed UART) protocol, NDEF codec, tag handlers, and Type 4 card emulator in clean, modular JavaScript**.
+Unlike many NFC utilities that depend on `libnfc` or platform-specific C drivers, **Field532 implements the entire NXP PN532 HSU (High-Speed UART) protocol, NDEF codec, tag handlers, and Type 4 card emulator in clean, modular JavaScript**.
 
 Only the lowest-level byte pipe is abstracted behind a pluggable transport:
 
@@ -63,13 +64,13 @@ Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART s
 1. Open the hosted HTTPS URL in **Chrome, Edge, or Brave**.
 2. Click **🔌 Connect USB PN532 (Chrome Web Serial)** in the startup prompt and pick your USB serial device.
 3. **Auto-Scan** is enabled by default — just tap an NFC tag to your reader!
-4. Click **⬇ Install App** in the top bar (or your browser's address-bar install icon) to install PN532 NFC Studio as a standalone offline desktop app.
+4. Click **⬇ Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
 
 ### Option B: Standalone Single-File Binary (No Python Required)
 Download (or build) the single-file executable for your OS from `dist/`:
-* **macOS:** `./dist/pn532-studio-macos-x86_64` (or `arm64`)
-* **Windows:** `pn532-studio-windows-x86_64.exe`
-* **Linux:** `./pn532-studio-linux-x86_64`
+* **macOS:** `./dist/field532-macos-x86_64` (or `arm64`)
+* **Windows:** `field532-windows-x86_64.exe`
+* **Linux:** `./field532-linux-x86_64`
 
 Double-click or run it from a terminal. It bundles Python, `pyserial`, and the entire web interface into one file, starts a local web server on `http://127.0.0.1:8765`, opens your browser automatically, and auto-connects to your PN532.
 
@@ -103,7 +104,7 @@ Select **🧪 Simulator Mode (No Hardware)** in the top bar (or startup modal) a
 
 ## 5. Supported NDEF Record Types
 
-PN532 NFC Studio encodes and decodes all 15 NFC Forum / NFC Tools Pro record types with optional **NDEF Record IDs**:
+Field532 encodes and decodes all 15 NFC Forum / NFC Tools Pro record types with optional **NDEF Record IDs**:
 
 1. **Text** (`RTD 'T'`) — UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
 2. **URL / URI** (`RTD 'U'`) — All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
@@ -194,16 +195,16 @@ Because the app uses pure ES6 modules with no build step, you can host the repos
 ```bash
 pip install pyserial pyinstaller
 python3 build_binaries.py
-# Produces dist/pn532-studio-<os>-<arch>[.exe]
+# Produces dist/field532-<os>-<arch>[.exe]
 ```
 
 Because PyInstaller freezes the host operating system's Python runtime, **each OS binary must be built on its target OS**. The repository includes a ready-to-use GitHub Actions workflow at [`.github/workflows/release.yml`](.github/workflows/release.yml) that automatically builds and publishes all four native binaries whenever you push a `v*` tag (or trigger it manually):
 
-* `pn532-studio-macos-arm64` (Apple Silicon)
-* `pn532-studio-macos-x86_64` (Intel Mac)
-* `pn532-studio-windows-x86_64.exe` (Windows)
-* `pn532-studio-linux-x86_64` (Linux)
-* `pn532-studio-standalone.html` (Single-file web bundle)
+* `field532-macos-arm64` (Apple Silicon)
+* `field532-macos-x86_64` (Intel Mac)
+* `field532-windows-x86_64.exe` (Windows)
+* `field532-linux-x86_64` (Linux)
+* `field532-standalone.html` (Single-file web bundle)
 
 ---
 

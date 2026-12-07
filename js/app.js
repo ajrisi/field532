@@ -13,8 +13,10 @@ import { encodeRecords, wrapNdefTlv } from './ndef.js';
 import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from './tags.js';
 import { CardEmulator } from './emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
+import { renderMarkdown } from './markdown.js';
 
-const PROFILES_KEY = 'pn532_studio_profiles_v1';
+const PROFILES_KEY = 'field532_profiles_v1';
+const WELCOME_KEY = 'field532_welcomed_v1';
 
 const log = new InteractionLog();
 const driver = new PN532Driver(log);
@@ -46,7 +48,11 @@ window.pn532App = function () {
     readPassword: '',
     autoRead: true,
     _autoReadActive: false,
-    connectPromptOpen: false,
+    welcomeOpen: false,
+    helpModalOpen: false,
+    helpModalTab: 'about',
+    readmeHtml: '',
+    readmeLoaded: false,
     expandedRecords: {},
     inspected: null,
     inspectPinned: false,
@@ -146,7 +152,7 @@ window.pn532App = function () {
       });
       window.addEventListener('appinstalled', () => {
         this.installPrompt = null;
-        this.notify('PN532 NFC Studio installed as an app!');
+        this.notify('Field532 installed as an app!');
       });
 
       // 1. Check optional local Python bridge first
@@ -158,25 +164,51 @@ window.pn532App = function () {
         if (!this.webSerialSupported || info.auto_connect) {
           this.transportMode = 'bridge';
           await this.connect();
-          return;
         }
       }
 
       // 2. Try previously granted Web Serial port automatically (no prompt needed!)
-      if (this.webSerialSupported && navigator.serial.getPorts) {
+      if (!this.connected && this.webSerialSupported && navigator.serial.getPorts) {
         try {
           const granted = await navigator.serial.getPorts();
           if (granted && granted.length) {
             this.transportMode = 'webserial';
             await this.connect(granted[0]);
-            return;
           }
         } catch {}
       }
 
-      // 3. Otherwise open friendly 1-click USB permission modal
-      if (!this.connected) {
-        this.connectPromptOpen = true;
+      // 3. First-time welcome modal (shows once; once dismissed, never re-appears automatically)
+      const welcomed = localStorage.getItem(WELCOME_KEY) === '1';
+      if (!welcomed) {
+        this.welcomeOpen = true;
+      }
+    },
+
+    dismissWelcome() {
+      this.welcomeOpen = false;
+      try { localStorage.setItem(WELCOME_KEY, '1'); } catch {}
+    },
+
+    async openReadmeTab() {
+      this.tab = 'readme';
+      if (!this.readmeLoaded) await this.loadReadme();
+    },
+
+    async loadReadme() {
+      try {
+        const r = await fetch('./README.md', { cache: 'no-store' });
+        if (r.ok) {
+          this.readmeHtml = renderMarkdown(await r.text());
+          this.readmeLoaded = true;
+          return;
+        }
+      } catch {}
+      if (typeof window !== 'undefined' && window.__FIELD532_README__) {
+        this.readmeHtml = renderMarkdown(window.__FIELD532_README__);
+        this.readmeLoaded = true;
+      } else {
+        this.readmeHtml = '<p class="muted">Could not load README.md.</p>';
       }
     },
 
@@ -201,7 +233,7 @@ window.pn532App = function () {
         }
         const fw = await driver.connect(transport, opts);
         this.connected = true;
-        this.connectPromptOpen = false;
+        this.dismissWelcome();
         this.firmware = fw;
         this.connectionLabel = transport.label;
         this.rfFieldOn = driver.rfFieldOn;

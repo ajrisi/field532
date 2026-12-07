@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PN532 NFC Studio</title>
+<title>Field532 — PN532 NFC Workbench</title>
 <meta name="theme-color" content="#f97316">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -19,11 +19,11 @@
 <!-- TOP BAR -->
 <div class="topbar">
   <div class="brand">
-    <div class="brand-badge">NFC</div>
+    <div class="brand-badge">F532</div>
     <div>
-      <div>PN532 NFC Studio</div>
+      <div>Field532</div>
       <div style="font-size:11px;font-weight:500;color:var(--muted)"
-           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'Connect via Chrome Web Serial, Python Bridge, or Simulator'"></div>
+           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'PN532 Field Workbench · Web Serial, Python Bridge, or Simulator'"></div>
     </div>
   </div>
   <div class="row">
@@ -61,6 +61,7 @@
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">⌨️ Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">📜 Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">⚙️ Hardware</button>
+  <button class="tab" :class="tab==='readme' && 'active'" @click="openReadmeTab()">📚 README</button>
 </div>
 
 <div class="container">
@@ -669,6 +670,17 @@
       </div>
     </div>
   </div>
+
+  <!-- ==================== README TAB (LIVE MARKDOWN) ==================== -->
+  <div x-show="tab==='readme'">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:12px">
+        <span class="muted" style="font-size:12px">Rendered directly from <code>README.md</code></span>
+        <button class="btn-sm" @click="readmeLoaded=false; loadReadme()">↻ Reload README.md</button>
+      </div>
+      <div class="md-body" x-html="readmeHtml || '<p class=muted>Loading README.md…</p>'"></div>
+    </div>
+  </div>
 </div>
 
 <!-- ==================== RECORD EDITOR MODAL ==================== -->
@@ -849,13 +861,13 @@
   </div>
 </div>
 
-<!-- ==================== CONNECT USB PERMISSION MODAL ==================== -->
-<div class="modal-bg" x-show="connectPromptOpen" @click.self="connectPromptOpen=false" style="display:none">
-  <div class="modal" style="max-width:460px;text-align:center">
-    <div class="brand-badge" style="margin:0 auto 10px;width:44px;height:44px;font-size:16px">NFC</div>
-    <h3 style="justify-content:center;margin-bottom:6px">Connect Your USB PN532</h3>
-    <p class="muted" style="margin:0 0 16px;font-size:13px">
-      Grant browser USB serial permission to connect directly to your PN532 NFC reader. Once granted, future visits reconnect automatically and <b>Auto-Scan</b> is ready right away.
+<!-- ==================== FIRST-TIME WELCOME MODAL (SHOWS ONCE) ==================== -->
+<div class="modal-bg" x-show="welcomeOpen" @click.self="dismissWelcome()" style="display:none">
+  <div class="modal" style="max-width:500px;text-align:center">
+    <div class="brand-badge" style="margin:0 auto 10px;width:48px;height:48px;font-size:16px">F532</div>
+    <h3 style="justify-content:center;margin-bottom:6px;font-size:18px">Welcome to Field532</h3>
+    <p class="muted" style="margin:0 0 14px;font-size:13px;line-height:1.5">
+      Your field-ready workbench for NXP <b>PN532</b> NFC readers — read, explore every byte &amp; bit, craft NDEF records, clone, and emulate phone-scannable tags straight from your browser.
     </p>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="btn-primary" style="justify-content:center;padding:10px" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy">
@@ -865,11 +877,61 @@
         🐍 Connect via Local Python Bridge
       </button>
       <button style="justify-content:center;padding:9px" @click="connectFromModal('mock')" :disabled="busy">
-        🧪 Launch Simulator Mode (No Hardware)
+        🧪 Try Simulator Mode (No Hardware Needed)
       </button>
-      <button class="btn-sm" style="justify-content:center;border:none;background:none;color:var(--muted)" @click="connectPromptOpen=false">
-        Dismiss
+      <button class="btn-sm" style="justify-content:center;border:none;background:none;color:var(--muted)" @click="dismissWelcome()">
+        Dismiss (don't show again)
       </button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== FLOATING (?) HELP & ABOUT MODAL ==================== -->
+<button class="fab-help" title="Help & About Field532" @click="helpModalOpen = true">?</button>
+
+<div class="modal-bg" x-show="helpModalOpen" @click.self="helpModalOpen=false" style="display:none">
+  <div class="modal" style="max-width:600px">
+    <div class="row" style="justify-content:space-between;margin-bottom:12px">
+      <div class="row">
+        <div class="brand-badge" style="width:30px;height:30px;font-size:11px">F532</div>
+        <strong style="font-size:16px">Field532</strong>
+      </div>
+      <div class="row">
+        <button class="btn-sm" :class="helpModalTab==='about' && 'btn-primary'" @click="helpModalTab='about'">About</button>
+        <button class="btn-sm" :class="helpModalTab==='guide' && 'btn-primary'" @click="helpModalTab='guide'">Quick Guide</button>
+        <button class="btn-sm" @click="helpModalOpen=false">✕</button>
+      </div>
+    </div>
+
+    <div x-show="helpModalTab==='about'">
+      <p style="margin-top:0;line-height:1.6">
+        <b>Field532</b> is created by <b>Adam Risi</b> for super-charged, in-the-field work with <b>NXP PN532</b> USB NFC controllers. It runs zero-install in Chrome/Edge via Web Serial (as an installable offline PWA) or locally via the Python Serial Bridge.
+      </p>
+      <div class="grid-kv" style="margin-bottom:12px">
+        <div class="kv"><div class="kv-label">Creator</div><div class="kv-val">Adam Risi</div></div>
+        <div class="kv"><div class="kv-label">Hardware</div><div class="kv-val">NXP PN532 (HSU UART)</div></div>
+        <div class="kv"><div class="kv-label">NDEF Types</div><div class="kv-val">15 Record Types</div></div>
+        <div class="kv"><div class="kv-label">License</div><div class="kv-val">MIT Open Source</div></div>
+      </div>
+      <div class="row" style="justify-content:space-between;margin-top:12px">
+        <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">📚 Open Full README Docs</button>
+        <button class="btn-primary" @click="helpModalOpen=false">Close</button>
+      </div>
+    </div>
+
+    <div x-show="helpModalTab==='guide'" style="font-size:13px;line-height:1.55">
+      <ul class="md-list" style="margin-top:0">
+        <li><b>📖 Read:</b> Auto-Scan is on by default — tap any tag. Click any NDEF record card to expand full URLs, vCards, and raw bytes. Hover over any hex byte in the Memory Explorer to see its live bit-by-bit spec meaning (click to pin).</li>
+        <li><b>✏️ Write:</b> Pick from 15 NDEF record types, drag-reorder them, check capacity, and write with automatic verification (or use Batch Write for stacks of tags).</li>
+        <li><b>🧬 Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, or use the double-guarded Permanent Write Lock.</li>
+        <li><b>📡 Emulate:</b> Read any tag and click Emulate to broadcast it as a phone-scannable NFC Forum Type 4 Tag.</li>
+        <li><b>⌨️ Terminal &amp; 📜 Activity Log:</b> Send any manual PN532 command (auto-framed or raw) and inspect every human-readable event alongside exact TX/RX hex bytes.</li>
+        <li><b>⚙️ Hardware:</b> Run PN532 Diagnose self-tests, toggle RF field, read/write registers, and control GPIO pins.</li>
+      </ul>
+      <div class="row" style="justify-content:space-between;margin-top:12px">
+        <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">📚 Full README</button>
+        <button class="btn-primary" @click="helpModalOpen=false">Got it</button>
+      </div>
     </div>
   </div>
 </div>

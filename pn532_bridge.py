@@ -228,7 +228,7 @@ def resolve_web_dir() -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="PN532 NFC Studio — Local Web Server & Python Serial Bridge")
+    parser = argparse.ArgumentParser(description="Field532 — Local Web Server & Python Serial Bridge")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--auto-connect", action="store_true", default=True, help="Auto-connect via Python bridge on page load (default: on)")
@@ -244,7 +244,7 @@ def main() -> int:
         server = ReusableThreadingHTTPServer((args.host, 0), make_handler(bridge, web_dir))
     actual_port = server.server_address[1]
     url = f"http://{args.host}:{actual_port}"
-    print(f"PN532 NFC Studio (Web + Python Bridge) running at {url}  (Ctrl+C to stop)")
+    print(f"Field532 (Web + Python Bridge) running at {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         threading.Timer(0.35, lambda: webbrowser.open(url)).start()
     try:
