@@ -9,9 +9,10 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 | **Author** | Adam Risi (ajrisi@gmail.com) |
 | **Controller** | NXP PN532 (HSU / UART serial mode, default 115200 8N1) |
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
-| **Tag Families** | NTAG203/210/212/213/215/216 · NTAG I2C Plus · NTAG 424 DNA (SUN Verify) · MIFARE Ultralight / EV1 (3 Counters) / C (3DES) · MIFARE Classic 1K/4K (MAD1/Gen1a/Gen2) · MIFARE DESFire EV1/EV2/EV3 (AES Auth + R/W) · ISO 14443-4A/4B / EMV · FeliCa (212/424k + Services) · Jewel/Topaz |
+| **Tag Families** | NTAG203/210/212/213/213 TT/215/216 · NTAG I2C Plus · NTAG 424 DNA (SUN Verify) · MIFARE Ultralight / EV1 (3 Counters) / C (3DES) · MIFARE Classic 1K/4K (MAD1/Gen1a/Gen2) · MIFARE DESFire EV1/EV2/EV3 (AES Auth + R/W) · ISO 14443-4A/4B / EMV / FIDO2 / OpenPGP / PIV / ePassport · FeliCa (212/424k + Services) · Jewel/Topaz |
 | **NDEF Types** | 16 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster + Icon/Size, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Absolute URI, Raw) |
-| **Import / Export** | Lossless JSON (all families) · Flipper Zero `.nfc` (Type 2, Classic 1K/4K, DESFire/Type 4) · Raw `.bin` / `.mfd` / `.ndef` |
+| **Import / Export** | Lossless v2 JSON (all families + hidden post-`0xFE` & crypto metadata) · Flipper Zero `.nfc` · Raw `.bin` / `.mfd` / `.ndef` |
+| **Offline Ready** | 100% air-gapped offline across PWA, Single-File HTML, and Standalone Binaries (zero external CDNs) |
 
 ---
 
@@ -91,7 +92,7 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 
 | Tag Family | Detection | Read Memory | Write NDEF / Data | Clone | Security / Auth / Extras | Write Lock | Byte/Bit Docs |
 |---|---|---|---|---|---|---|---|
-| **NTAG203 / 210 / 212 / 213 / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified) | NDEF & Full | `PWD`/`PACK`/`AUTH0`/`AUTHLIM`, Mirror/Counter, **NXP ECDSA `0x3C` Verify** | Guarded OTP | Every byte & bit |
+| **NTAG203 / 210 / 212 / 213 / 213 TT / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified + post-`0xFE` hidden) | NDEF & Full | `PWD`/`PACK`/`AUTH0`/`AUTHLIM`, Mirror/Counter, **NXP ECDSA `0x3C` Verify**, **213 TT Tamper (`0xA4`)** | Guarded OTP | Every byte & bit |
 | **NTAG I2C Plus (`NT3H2111/2211`)** | `GET_VERSION` + CC | Full + Sector Select (`0xC2`) | Yes | NDEF & Full | Sector 0/1/3 (SRAM) switching | Guarded OTP | Every byte & bit |
 | **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD` + **3x Counters/Tearing (`0x39`/`0xA5`/`0x3E`)**; UL-C **3DES `0x1A`** | Guarded OTP | Every byte & bit |
 | **MIFARE Classic 1K / 4K (incl. Gen1a / Gen2)** | ATQA + SAK | 16/40-sector scan + **Gen1a Backdoor Dump** | NDEF (**MAD1 Formatter**), Raw Block, Value Blocks | NDEF & **Full 1K Magic Clone** | Key A/B + **`.dic` Dictionary**, **Sector Trailer `C1/C2/C3` Builder**, Block 0 Writer | Guarded Trailer | Block 0 + Value Blocks + C1/C2/C3 |
@@ -128,17 +129,19 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 ## 6. Using the Interface
 
 ### Read Tab
-* **Auto-Scan (on by default):** Tap any tag to read it automatically, or click **Tap & Read Tag** manually.
+* **Auto-Scan & Multi-Tag Poll (`MaxTg=2`):** Tap any tag to read it automatically, click **Tap & Read Tag** manually, or click **Multi-Tag (2)** to inspect two simultaneous ISO 14443-A targets.
+* **NXP Originality & Security Card Inspectors:** Verifies NTAG21x `READ_SIG (0x3C)` via ECDSA (`secp128r1`) live, inspects DESFire/NTAG 424 DNA & EMV PPSE/public records, and performs read-only inspection of **FIDO2/CTAP2 (AAGUID)**, **OpenPGP (cardholder & fingerprints)**, **NIST PIV (CHUID)**, and **ICAO 9303 ePassports (PACE)**.
 * **Expandable NDEF Record Cards:** Click any decoded record card to expand its full structured fields, clickable un-truncated URLs, raw vCard/Calendar text, TNF/Type metadata, and raw payload hex - all with one-click **Copy** buttons.
 * **Self-Documenting Memory Explorer:** Hover over any page/block or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it).
   * Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0` (`MIRROR_CONF`, `AUTH0`), `CFG1` (`PROT`, `CFGLCK`, `NFC_CNT_EN`, `AUTHLIM`), and MIFARE Classic `C1/C2/C3` sector trailer access bits.
 * **Safe Single-Page Edit:** Edit user-memory pages directly; UID, lock, CC, and config pages are protected from accidental overwrites.
 * **Universal Save & Load (v2):** Export and import **lossless Field532 v2 `.json`** (preserving ALL tag families, pages, sectors, DESFire, NTAG 424 DNA, EMV, FIDO2/OpenPGP/PIV/ePassport metadata, **hidden post-`0xFE` trailing data & stego vaults**, FeliCa, EV1 counters, and tamper status), **Flipper Zero `.nfc`**, and **raw binary `.bin` / `.mfd` / `.ndef`** dumps.
-* **Hidden Post-`0xFE` Detection & Writing:** Automatically detects non-zero trailing bytes and Field532 AES-128 stego vaults (`0xF532`) hidden after the NDEF `0xFE` terminator on Read, `.bin`, and `.nfc` import — with inline Read-tab decryption and optional post-`0xFE` hidden writing right on the Write tab.
+* **Hidden Post-`0xFE` Detection & Writing:** Automatically detects non-zero trailing bytes and Field532 AES-128 stego vaults (`0xF532`) hidden after the NDEF `0xFE` terminator on Read, `.bin`, and `.nfc` import, with inline Read-tab decryption and optional post-`0xFE` hidden writing right on the Write tab.
 
 ### Write Tab
-* Click any of the 15 record types to add it via a tailored form.
+* Click any of the **16 record types** to add it via a documented form with per-field hover tooltips.
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar against NTAG213/215/216/Ultralight sizes.
+* **Optional Hidden Trailing Data (Post-`0xFE`):** Embed an AES-128 encrypted stego vault or raw hidden bytes strictly after the `0xFE` NDEF terminator on Type 2 tags while keeping visible NDEF records intact.
 * **Write to Tag** writes and automatically reads back to verify every byte.
 * **Batch Write:** Toggle Batch Write to program stacks of tags back-to-back automatically.
 * **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.
@@ -174,7 +177,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 
 ### Labs Tab (RF, Forensics & 2-Unit Experiments)
 All 18 Lab tools are organized as clean, full-width collapsible cards (collapsed by default with `+`/`-` expand toggles and **Expand All / Collapse All** controls):
-* **2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Encrypted Chat, Link Test & Docking Sensor:** Transfer files (any type, chunked 196B frames, CRC-32 verified, live KB/s progress bar, optional AES-128 E2E encryption), send encrypted chat messages, benchmark 106/212/424 kbps RF link latency & loss, or run the continuous **Contactless Docking / Alignment Ping Sensor** (live 0–100% alignment bar graph + optional pitch tone) directly between two PN532 units over ISO 18092 NFC-DEP — works across two air-gapped computers or two browser tabs on one machine.
+* **2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Encrypted Chat, Link Test & Docking Sensor:** Transfer files (any type, chunked 196B frames, CRC-32 verified, live KB/s progress bar, optional AES-128 E2E encryption), send encrypted chat messages, benchmark 106/212/424 kbps RF link latency & loss, or run the continuous **Contactless Docking / Alignment Ping Sensor** (live 0-100% alignment bar graph + optional pitch tone) directly between two PN532 units over ISO 18092 NFC-DEP (works across two air-gapped computers or two browser tabs on one machine).
 * **Passive 13.56 MHz RF Field Sniffer & Geiger Counter:** Turns PN532 TX OFF and samples the internal RF Level Detector with optional Web Audio Geiger clicks to spot nearby NFC readers, phones, or skimmers.
 * **13.56 MHz OOK Radio Terminal & ITU Morse Beacon:** Keys the 13.56 MHz ISM carrier ON/OFF to transmit Morse code or 8N1 OOK data, plus a live **Listen & Decode OOK** receiver for 2-PN532 radio chat.
 * **Inductive Proximity Radar, Presence Watchdog & Desktop Macros:** Sweeps `Diagnose 0x07` across 16 antenna impedance thresholds to detect nearby metal/phones/hands, plus a UID enter/leave watchdog with chimes, auto-copy UID, and HTTP Webhook POST triggers.
@@ -202,7 +205,7 @@ All 32 commands from the NXP PN532 User Manual (UM0701-02) are supported:
 
 Host the repository files (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/`, `README.md`) on **GitHub Pages**, **Cloudflare Pages**, **Netlify**, or any HTTPS static server.
 
-* Chrome and Edge will offer to install Field532 as an offline standalone app.
+* Chrome and Edge will offer to install Field532 as an offline standalone app. All assets (including Alpine.js) are locally bundled with zero external CDN requests, so the installed PWA and single-file bundle run 100% air-gapped offline.
 * To bundle everything into a single HTML file, run:
   ```bash
   python3 build_singlefile.py
@@ -290,6 +293,9 @@ field532/
 
 * **Permanent Write Lock (`Lock0`/`Lock1`/`DLock`/`CC3`):** OTP lock bits can only flip from `0` to `1` and cannot be undone. Field532 requires arming the lock control, reviewing a byte preview, and typing `LOCK` before writing.
 * **`CFGLCK` & `AUTHLIM`:** Password setup leaves `CFGLCK = 0` so you can change or remove the password later, and defaults `AUTHLIM = 0` (unlimited attempts) to avoid locking out a tag.
+* **Magic Card Block 0 & MIFARE Sector Trailers:** Writing Block 0 to an OTP FUID card or writing invalid access bits to a MIFARE Classic sector trailer can permanently brick the card or sector; Field532 auto-calculates Block 0 BCC and guards sector trailers with explicit warnings.
+* **GPIO Pins (`P30–P35`):** PN532 GPIO outputs are 3.3V CMOS logic only (low current, ~10 mA max). Outputs must be explicitly armed before toggling; never drive relays, motors, or 5V loads directly without a transistor/MOSFET driver.
+* **RF / Harmonic Experiments:** 13.56 MHz OOK, Harmonic FM/AM, and `RFRegulationTest` features are strictly for ultra-short-range bench and near-field testing.
 
 ---
 
