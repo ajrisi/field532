@@ -9,7 +9,7 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 | **Author** | Adam Risi (ajrisi@gmail.com) |
 | **Controller** | NXP PN532 (HSU / UART serial mode, default 115200 8N1) |
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
-| **Tag Families** | NTAG203/210/212/213/215/216 · NTAG 424 DNA · MIFARE Ultralight / EV1 / C (3DES) · MIFARE Classic 1K/4K · MIFARE DESFire EV1/EV2/EV3 · ISO 14443-4 / EMV · FeliCa · Jewel/Topaz |
+| **Tag Families** | NTAG203/210/212/213/215/216 · NTAG I2C Plus · NTAG 424 DNA (SUN Verify) · MIFARE Ultralight / EV1 (3 Counters) / C (3DES) · MIFARE Classic 1K/4K (MAD1/Gen1a/Gen2) · MIFARE DESFire EV1/EV2/EV3 (AES Auth + R/W) · ISO 14443-4A/4B / EMV · FeliCa (212/424k + Services) · Jewel/Topaz |
 | **NDEF Types** | 16 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster + Icon/Size, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Absolute URI, Raw) |
 | **Import / Export** | Lossless JSON (all families) · Flipper Zero `.nfc` (Type 2, Classic 1K/4K, DESFire/Type 4) · Raw `.bin` / `.mfd` / `.ndef` |
 
@@ -144,9 +144,10 @@ Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Recor
 * **Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
 * **Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
 * **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
-* **MIFARE Classic Custom Keys & Value Blocks:** Save custom 6-byte Key A/B keys for automatic sector scanning, and format, increment, decrement, or restore MIFARE Value Blocks.
-* **MIFARE Ultralight C (3DES Auth `0x1A`):** Authenticate with 2-key 3DES and update keys + `AUTH0`/`AUTH1` pages.
-* **Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor:** Probe the Gen1a 7-bit `0x40` + `0x43` CIU backdoor, dump all 64 blocks of a Gen1a card without keys, write any raw MIFARE Classic block (Key A/B or Gen1a backdoor, with sector-trailer safety confirmation), and rewrite Block 0 (4-byte UID + auto-calculated BCC + SAK + ATQA) on Gen1a and Gen2 (CUID) cards.
+* **MIFARE Classic Custom Keys, Dictionaries, MAD1 & Sector Trailer Builder:** Import `.dic`/`.keys`/Flipper key dictionaries, format blank 1K cards as phone-readable NFC Forum MAD1 NDEF tags, build valid `C1/C2/C3` sector trailers visually, and format/increment/decrement/restore Value Blocks.
+* **MIFARE Ultralight EV1, Ultralight C & NTAG I2C Plus:** Read/increment EV1 3x 24-bit counters & tearing flags (`0x39`/`0xA5`/`0x3E`), authenticate Ultralight C with 3DES `0x1A`, and switch NTAG I2C Plus sectors (`0xC2`).
+* **DESFire AES-128 Auth / File R/W & NTAG 424 DNA SUN Verifier:** Perform AES-128 mutual auth (`0xAA`/`0xAF`), read/write DESFire files (`0xBD`/`0x3D`), and decrypt NTAG 424 DNA `PICCData` + verify truncated AES-CMAC locally.
+* **Magic Card (Gen1a / Gen2 CUID) Block 0 Writer, 1-Click Full 1K Clone & Raw Block Editor:** Probe the Gen1a 7-bit `0x40` + `0x43` CIU backdoor, dump all 64 blocks without keys, clone an entire 1K dump (Block 0 UID + all 64 blocks) in one click, or write any individual block (Key A/B or Gen1a backdoor).
 * **Permanent Write Lock & Destructive Action Guards:** Every potentially destructive operation (OTP Write Lock, NTAG21x Password/AUTHLIM, Ultralight C 3DES Key, Magic Block 0, MIFARE Sector Trailers, Erase Tag, Register Write, High-Speed Baud Switch, and GPIO Toggle) displays inline safety warnings and explicit confirmation prompts before writing.
 
 ### Emulate Tab (Read → Emulate)

@@ -1,7 +1,7 @@
 // ISO 7816-4 APDU Engine, SW1/SW2 Decoder, BER-TLV Parser & Contactless EMV Inspector
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
-import { fmtHex, fmtHexCompact, parseHex } from './constants.js';
+import { fmtHex, fmtHexCompact, parseHex, concatBytes } from './constants.js';
 
 export const SW_CODES = {
   '9000': 'OK (Command completed successfully)',
@@ -148,4 +148,74 @@ export async function inspectEmvPpse(drv, tg) {
 
   drv.log.add(`EMV/PPSE Inspector: found ${apps.length} contactless application(s)`, { level: 'tag', category: 'tag' });
   return { apps, raw_tlv: tlv.map((t) => `${t.tag} (${t.value.length}B)`).join(', ') };
+}
+
+/**
+ * Read public contactless EMV card metadata for a selected AID (SELECT AID -> GPO -> READ RECORD).
+ * Strictly read-only; extracts masked PAN, expiry, label, and cardholder name from public BER-TLV records.
+ */
+export async function readEmvPublicData(drv, tg, aidHex) {
+  const aid = parseHex(aidHex);
+  if (!aid.length) throw new Error('EMV AID hex cannot be empty');
+  const selApdu = concatBytes(new Uint8Array([0x00, 0xA4, 0x04, 0x00, aid.length]), aid, new Uint8Array([0x00]));
+  const sel = await drv.inDataExchange(tg, selApdu, 2000);
+  if (sel.status !== 0 || sel.data.length < 2 || sel.data[sel.data.length - 2] !== 0x90) {
+    throw new Error('EMV SELECT AID rejected by card');
+  }
+
+  const out = { aid: fmtHexCompact(aid), label: '', panMasked: '', expiry: '', cardholder: '', recordsRead: 0 };
+  const extractTags = (nodes) => {
+    for (const n of nodes) {
+      if (n.tag === '50' && !out.label) {
+        out.label = new TextDecoder('utf-8', { fatal: false }).decode(n.value).trim();
+      } else if (n.tag === '5F20' && !out.cardholder) {
+        out.cardholder = new TextDecoder('utf-8', { fatal: false }).decode(n.value).trim();
+      } else if (n.tag === '5A' && !out.panMasked) {
+        const digits = fmtHexCompact(n.value).replace(/F+$/i, '');
+        out.panMasked = digits.length >= 10 ? `${digits.slice(0, 6)}••••••${digits.slice(-4)}` : digits;
+      } else if (n.tag === '57' && !out.panMasked) {
+        const track2 = fmtHexCompact(n.value);
+        const dIdx = track2.indexOf('D');
+        if (dIdx > 6) {
+          const pan = track2.slice(0, dIdx);
+          out.panMasked = `${pan.slice(0, 6)}••••••${pan.slice(-4)}`;
+          if (!out.expiry && track2.length >= dIdx + 5) {
+            out.expiry = `20${track2.slice(dIdx + 1, dIdx + 3)}-${track2.slice(dIdx + 3, dIdx + 5)}`;
+          }
+        }
+      } else if (n.tag === '5F24' && !out.expiry && n.value.length >= 2) {
+        const yy = n.value[0].toString(16).padStart(2, '0');
+        const mm = n.value[1].toString(16).padStart(2, '0');
+        out.expiry = `20${yy}-${mm}`;
+      }
+      if (n.children && n.children.length) extractTags(n.children);
+    }
+  };
+
+  try { extractTags(parseBerTlv(sel.data.slice(0, -2))); } catch {}
+
+  // Try empty PDOL GPO (80 A8 00 00 02 83 00 00)
+  try {
+    const gpo = await drv.inDataExchange(tg, parseHex('80A8000002830000'), 2000);
+    if (gpo.status === 0 && gpo.data.length >= 2 && gpo.data[gpo.data.length - 2] === 0x90) {
+      extractTags(parseBerTlv(gpo.data.slice(0, -2)));
+    }
+  } catch {}
+
+  // Probe common SFI 1..2, records 1..3 (read-only)
+  for (const sfi of [1, 2]) {
+    for (let rec = 1; rec <= 3; rec++) {
+      try {
+        const p2 = (sfi << 3) | 0x04;
+        const rd = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB2, rec, p2, 0x00]), 1500);
+        if (rd.status === 0 && rd.data.length >= 2 && rd.data[rd.data.length - 2] === 0x90) {
+          out.recordsRead++;
+          extractTags(parseBerTlv(rd.data.slice(0, -2)));
+        }
+      } catch {}
+    }
+  }
+
+  drv.log.add(`EMV Public Data: AID=${out.aid}, PAN=${out.panMasked || 'N/A'}, Exp=${out.expiry || 'N/A'}`, { level: 'tag', category: 'tag' });
+  return out;
 }

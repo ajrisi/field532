@@ -90,6 +90,7 @@
           <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono">
           <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
+          <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy">
             <span x-text="busy ? 'Scanning…' : 'Tap &amp; Read Tag'"></span>
           </button>
@@ -108,6 +109,8 @@
             <span class="pill pill-blue" x-text="lastTag.chip"></span>
             <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? 'Read-Only (Locked)' : 'Writable'"></span>
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
+            <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
+            <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
             <span style="flex:1"></span>
             <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
             <button class="btn-sm btn-green" @click="emulateLastTag()">Emulate</button>
@@ -126,6 +129,14 @@
             <div class="kv"><div class="kv-label">Memory Used</div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
             <div class="kv"><div class="kv-label">Capability Container</div><div class="kv-val" x-text="lastTag.cc_hex || '-'"></div></div>
             <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label">NFC Tap Counter</div><div class="kv-val" x-text="lastTag.counter"></div></div>
+          </div>
+
+          <!-- Multi-Tag Anti-Collision Results -->
+          <div class="kv" style="margin-top:12px" x-show="multiTargets.length">
+            <div class="kv-label">Multi-Tag Anti-Collision Scan (<span x-text="multiTargets.length"></span> ISO 14443-A target(s))</div>
+            <template x-for="mt in multiTargets" :key="mt.tg">
+              <div class="mono" style="font-size:12px" x-text="'Tg #' + mt.tg + ' · UID: ' + mt.uid + ' · ATQA: ' + mt.atqa + ' · SAK: ' + mt.sak"></div>
+            </template>
           </div>
 
           <!-- Tag Diff Result -->
@@ -186,11 +197,34 @@
         <span class="pill pill-blue" x-text="lastTag && lastTag.emv ? (lastTag.emv.apps.length + ' application(s)') : ''"></span>
       </h3>
       <template x-for="(a, ai) in (lastTag && lastTag.emv ? lastTag.emv.apps : [])" :key="ai">
-        <div class="kv" style="margin-bottom:8px">
-          <div class="kv-label" x-text="(a.knownName || 'EMV Application') + (a.priority !== null ? (' · Priority ' + a.priority) : '')"></div>
-          <div class="kv-val" x-text="'AID: ' + a.aid + (a.label ? ('  (' + a.label + ')') : '')"></div>
+        <div class="kv" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px">
+          <div>
+            <div class="kv-label" x-text="(a.knownName || 'EMV Application') + (a.priority !== null ? (' · Priority ' + a.priority) : '')"></div>
+            <div class="kv-val" x-text="'AID: ' + a.aid + (a.label ? ('  (' + a.label + ')') : '')"></div>
+          </div>
+          <button class="btn-sm btn-blue" @click="readEmvDetails(a.aid)" :disabled="!connected || busy" title="Send SELECT AID -> GPO -> READ RECORD (read-only) to inspect public masked PAN, expiry, and label.">Read Public Data</button>
         </div>
       </template>
+      <div class="kv" x-show="emvPublicResult" style="margin-top:8px">
+        <div class="kv-label">EMV Public Record Inspection (<span x-text="emvPublicResult ? emvPublicResult.aid : ''"></span>)</div>
+        <div class="mono" style="font-size:12px" x-text="emvPublicResult ? ('PAN: ' + (emvPublicResult.panMasked || 'Protected') + '  ·  Expiry: ' + (emvPublicResult.expiry || '-') + '  ·  Label: ' + (emvPublicResult.label || '-') + '  ·  Records Read: ' + emvPublicResult.recordsRead) : ''"></div>
+      </div>
+    </div>
+
+    <!-- FeliCa System Codes & Custom Service Inspector Card -->
+    <div class="card" x-show="lastTag && lastTag.protocol && lastTag.protocol.startsWith('FeliCa')">
+      <h3>FeliCa System Codes &amp; Custom Service Inspector</h3>
+      <div class="row" style="margin-bottom:10px">
+        <button class="btn-sm btn-blue" @click="scanFeliCaSystems()" :disabled="!connected || busy" title="Send FeliCa RequestSystemCode (0x0C) to list all system codes on the card.">Scan System Codes (0x0C)</button>
+        <input type="text" x-model="felicaServiceHex" class="mono" style="width:110px" placeholder="090F" title="2-byte FeliCa Service Code (4 hex chars, e.g. 090F for Suica/PASMO history, 000B for NDEF).">
+        <button class="btn-sm btn-primary" @click="readFeliCaSvc()" :disabled="!connected || busy" title="Read 4 blocks from the specified FeliCa service code using Check (0x06).">Read Service Blocks</button>
+      </div>
+      <div class="kv" x-show="felicaServiceResult">
+        <div class="kv-label" x-text="felicaServiceResult ? ('FeliCa IDm: ' + felicaServiceResult.idm + (felicaServiceResult.systemCodes ? (' · System Codes: ' + felicaServiceResult.systemCodes.join(', ')) : (' · Service ' + felicaServiceResult.service))) : ''"></div>
+        <template x-for="b in (felicaServiceResult && felicaServiceResult.blocks ? felicaServiceResult.blocks : [])" :key="b.block">
+          <div class="mono" style="font-size:11.5px" x-text="'Blk ' + b.block + ': ' + b.hex + '  |' + b.ascii + '|'"></div>
+        </template>
+      </div>
     </div>
 
     <!-- Decoded NDEF Records (Click to Expand) -->
@@ -615,6 +649,8 @@
         <div class="row" style="margin-bottom:10px">
           <input type="text" x-model="newCustomKey" placeholder="Add 6-byte key (12 hex)" class="mono" style="flex:1" title="Custom 6-byte MIFARE Classic Key A/B (12 hex chars) tried automatically during Read and Write.">
           <button class="btn-sm btn-primary" @click="addCustomKey()">Add Key</button>
+          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, or Flipper mf_classic_dict.nfc key dictionary file.">Import .dic<input type="file" accept=".dic,.keys,.nfc,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
+          <button class="btn-sm btn-blue" @click="formatMifareMadNdef()" :disabled="!connected || busy" title="Format a blank MIFARE Classic 1K card as a phone-readable NFC Forum MAD1 NDEF tag (Sector 0 MAD1 + Key A D3F7D3F7D3F7).">Format MAD1 NDEF</button>
         </div>
         <div class="row" style="margin-bottom:12px" x-show="customKeys.length">
           <template x-for="(k, ki) in customKeys" :key="k">
@@ -698,6 +734,7 @@
         <button class="btn-blue" @click="probeGen1a()" :disabled="!connected || busy" title="Send the 7-bit 0x40 + 0x43 CIU backdoor sequence to test whether the card on the reader is a Gen1a Magic Card.">Probe Gen1a Backdoor</button>
         <button class="btn-sm" @click="dumpGen1aBackdoor()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) of a Gen1a Magic Card without needing sector keys and open it in the Read tab.">Dump 1K via Gen1a Backdoor</button>
         <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
+        <button class="btn-danger" @click="cloneFullMagic1k()" :disabled="!connected || busy || !lastTag" title="Clone the entire loaded MIFARE Classic 1K dump (Block 0 UID + all 64 blocks) onto a Gen1a or Gen2 Magic Card in one click.">Clone Full 1K to Magic Card</button>
       </div>
       <div style="border-top:1px solid var(--border);padding-top:12px">
         <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B or Gen1a Backdoor)</div>
@@ -709,6 +746,83 @@
           <label class="row" style="font-size:12px" title="Bypass sector authentication using the Gen1a 7-bit 0x40/0x43 CIU backdoor."><input type="checkbox" x-model="mfcBlockForm.useGen1a"> Gen1a Backdoor</label>
           <button class="btn-sm btn-primary" @click="writeMifareBlockAction()" :disabled="!connected || busy">Write Block</button>
         </div>
+      </div>
+    </div>
+
+    <!-- Visual MIFARE Classic Sector Trailer Calculator + EV1/I2C + DESFire/424 SUN -->
+    <div class="grid2">
+      <div class="card">
+        <h3>MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3)</h3>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" title="6-byte Key A (12 hex chars).">Key A (12 hex)</label><input type="text" x-model="trailerCalc.keyA" class="mono"></div>
+          <div class="field"><label class="tip-label" title="6-byte Key B (12 hex chars).">Key B (12 hex)</label><input type="text" x-model="trailerCalc.keyB" class="mono"></div>
+          <div class="field"><label>Block 0 Access</label><select x-model="trailerCalc.b0"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label>Block 1 Access</label><select x-model="trailerCalc.b1"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label>Block 2 Access</label><select x-model="trailerCalc.b2"><template x-for="p in dataAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+          <div class="field"><label>Trailer Access</label><select x-model="trailerCalc.tr"><template x-for="p in trailerAccessPresets" :key="p.id"><option :value="p.id" x-text="p.id + ' - ' + p.label"></option></template></select></div>
+        </div>
+        <div class="kv" style="margin-top:8px">
+          <div class="kv-label">Computed 16-Byte Sector Trailer (Valid Inverted C1/C2/C3)</div>
+          <div class="kv-val mono" style="font-size:12px" x-text="computedTrailerHex()"></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <input type="text" x-model="trailerCalc.gpb" class="mono" style="width:72px" title="General Purpose Byte (Byte 9, e.g. 69 factory, C1 MAD1, 40 NDEF).">
+          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()">Copy to Block Writer</button>
+          <button class="btn-sm" @click="copyText(computedTrailerHex())">Copy Hex</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</h3>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn-sm btn-blue" @click="readEv1Counters()" :disabled="!connected || busy" title="Read all three 24-bit one-way counters (READ_CNT 0x39) and tearing flags (CHECK_TEARING_EVENT 0x3E).">Read EV1 Counters &amp; Tearing</button>
+          <select x-model.number="ev1IncrIdx" style="width:95px"><option value="0">Cnt #0</option><option value="1">Cnt #1</option><option value="2">Cnt #2</option></select>
+          <input type="number" x-model.number="ev1IncrDelta" min="1" max="1000" style="width:75px">
+          <button class="btn-sm btn-danger" @click="incrEv1Counter()" :disabled="!connected || busy" title="One-way INCR_CNT (0xA5): counters cannot be decremented.">+ Incr</button>
+        </div>
+        <div class="kv" x-show="ev1Counters" style="margin-bottom:10px">
+          <template x-for="c in (ev1Counters || [])" :key="c.index">
+            <div class="mono" style="font-size:12px" x-text="'Counter #' + c.index + ': ' + (c.value ?? 'N/A') + '  ·  Tearing: ' + (c.tearing || '-') + (c.validFlag ? ' (Valid 0xBD)' : '')"></div>
+          </template>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">NTAG I2C Plus (NT3H2111 / NT3H2211) Sector Select (0xC2)</div>
+          <div class="row">
+            <select x-model.number="i2cSector" style="flex:1"><option value="0">Sector 0 (User Memory + Config)</option><option value="1">Sector 1 (2K Extended Memory)</option><option value="3">Sector 3 (Register / SRAM Access)</option></select>
+            <button class="btn-sm btn-primary" @click="selectI2cSector()" :disabled="!connected || busy">Select Sector</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- DESFire AES-128 Auth / File R/W & NTAG 424 DNA SUN Verifier -->
+    <div class="grid2">
+      <div class="card">
+        <h3>MIFARE DESFire AES-128 Auth &amp; File Read / Write</h3>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label>AID (3B / 6 hex)</label><input type="text" x-model="dfForm.aidHex" class="mono"></div>
+          <div class="field"><label>Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="Key Number"><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="File ID"></div></div>
+        </div>
+        <div class="field"><label>AES-128 Key (16B / 32 hex)</label><input type="text" x-model="dfForm.keyHex" class="mono"></div>
+        <div class="field"><label>Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload"></div>
+        <div class="row">
+          <button class="btn-sm btn-blue" @click="runDesfireOp('auth')" :disabled="!connected || busy">Auth AES (0xAA)</button>
+          <button class="btn-sm btn-primary" @click="runDesfireOp('read')" :disabled="!connected || busy">Read File (0xBD)</button>
+          <button class="btn-sm btn-danger" @click="runDesfireOp('write')" :disabled="!connected || busy">Write File (0x3D)</button>
+        </div>
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="dfResult" x-text="dfResult"></div>
+      </div>
+
+      <div class="card">
+        <h3>NTAG 424 DNA SUN (PICCData Decrypt &amp; AES-CMAC Verify)</h3>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label>PICCData Hex (32 hex)</label><input type="text" x-model="sunForm.piccDataHex" class="mono" placeholder="From SUN URL param"></div>
+          <div class="field"><label>CMAC Hex (16 hex, opt.)</label><input type="text" x-model="sunForm.cmacHex" class="mono" placeholder="8-byte truncated CMAC"></div>
+          <div class="field"><label>SDM Enc Key (32 hex)</label><input type="text" x-model="sunForm.sdmEncKeyHex" class="mono"></div>
+          <div class="field"><label>SDM MAC Key (32 hex)</label><input type="text" x-model="sunForm.sdmMacKeyHex" class="mono"></div>
+        </div>
+        <button class="btn-sm btn-primary" @click="verifySunLocally()">Decrypt PICCData &amp; Verify CMAC</button>
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px" x-show="sunResult" x-text="sunResult ? ('UID: ' + sunResult.uid + ' · Counter: ' + sunResult.counter + ' · Tag: ' + sunResult.piccDataTag + (sunResult.cmacVerified !== null ? (' · CMAC: ' + (sunResult.cmacVerified ? 'VALID' : 'INVALID (exp ' + sunResult.expectedCmacHex + ')')) : '')) : ''"></div>
       </div>
     </div>
   </div>
@@ -967,6 +1081,32 @@
             </select>
             <button class="btn-sm btn-danger" @click="applyHighSpeedBaud()" :disabled="!connected || busy">Switch Baud</button>
           </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Advanced PN532 Chip Spec Controls (RFConfig, SAM, P2P, Power)</h3>
+        <div class="row" style="margin-bottom:10px">
+          <select x-model.number="samMode" style="flex:1" title="SAMConfiguration (0x14) operating mode per UM0701-02 §7.2.10.">
+            <option value="1">SAM 0x01 - Normal Mode</option>
+            <option value="2">SAM 0x02 - Virtual Card</option>
+            <option value="3">SAM 0x03 - Wired Card</option>
+            <option value="4">SAM 0x04 - Dual Card</option>
+          </select>
+          <button class="btn-sm" @click="applySamMode()" :disabled="!connected || busy">Set SAM</button>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <select x-model="analogPreset" style="flex:1" title="RFConfiguration (0x32) analog and timing registers.">
+            <option value="default">RFConfig 0x0A - Default 106k Type A Analog</option>
+            <option value="high_sens">RFConfig 0x0A - High-Sensitivity Analog</option>
+            <option value="timings">RFConfig 0x02 - Various Timings (ATR/Retry)</option>
+          </select>
+          <button class="btn-sm" @click="applyAnalogPreset()" :disabled="!connected || busy">Apply RFConfig</button>
+        </div>
+        <div class="row">
+          <button class="btn-sm btn-blue" @click="probeP2pDep()" :disabled="!connected || busy" title="Test Peer-to-Peer NFC-DEP initiator activation (InJumpForDEP 0x56).">P2P DEP Probe</button>
+          <button class="btn-sm" @click="testPowerDown()" :disabled="!connected || busy" title="Send PowerDown (0x16) with HSU wakeup enabled, then wake back up.">PowerDown Test</button>
+          <button class="btn-sm btn-danger" @click="runRfRegTest()" :disabled="!connected || busy" title="RFRegulationTest (0x58): emits continuous 13.56 MHz wave for RF compliance lab testing.">RF Reg Test (CW)</button>
         </div>
       </div>
     </div>

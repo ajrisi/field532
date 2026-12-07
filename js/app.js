@@ -19,6 +19,8 @@ import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
 import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
+import { DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary } from './mifare_tools.js';
+import { verifyNtag424Sun } from './desfire.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -51,6 +53,10 @@ window.pn532App = function () {
 
     // Read tab
     lastTag: null,
+    multiTargets: [],
+    emvPublicResult: null,
+    felicaServiceHex: '090F',
+    felicaServiceResult: null,
     compareTag: null,
     tagDiff: null,
     readPassword: '',
@@ -99,6 +105,17 @@ window.pn532App = function () {
     ulcForm: { keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, auth0: 48, auth1: 0, activeForReadWrite: false },
     magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF' },
     mfcBlockForm: { block: 4, hex: '00000000000000000000000000000000', keyHex: 'FFFFFFFFFFFF', keyType: 'A', useGen1a: false },
+    dataAccessPresets: DATA_BLOCK_ACCESS_PRESETS,
+    trailerAccessPresets: TRAILER_ACCESS_PRESETS,
+    trailerCalc: { keyA: 'FFFFFFFFFFFF', keyB: 'FFFFFFFFFFFF', b0: '000', b1: '000', b2: '000', tr: '001', gpb: '69' },
+    ev1Counters: null,
+    ev1IncrIdx: 0,
+    ev1IncrDelta: 1,
+    i2cSector: 0,
+    dfForm: { aidHex: '000000', keyNo: 0, keyHex: '00000000000000000000000000000000', fileId: 0, offset: 0, length: 32, dataHex: '' },
+    dfResult: '',
+    sunForm: { piccDataHex: '', cmacHex: '', sdmEncKeyHex: '00000000000000000000000000000000', sdmMacKeyHex: '00000000000000000000000000000000', macInputAscii: '' },
+    sunResult: null,
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
@@ -139,6 +156,8 @@ window.pn532App = function () {
     rfGainCode: 0x40,
     rfGainLabel: '',
     hsBaud: 115200,
+    samMode: 1,
+    analogPreset: 'default',
     selfTestRunning: false,
     selfTestReport: null,
 
@@ -760,6 +779,149 @@ window.pn532App = function () {
       this.customKeys.splice(idx, 1);
       localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
     },
+    importKeyDictFile(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        const parsed = parseKeyDictionary(rd.result);
+        let added = 0;
+        for (const k of parsed) {
+          if (!this.customKeys.includes(k)) { this.customKeys.push(k); added++; }
+        }
+        localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
+        this.notify(`Imported ${added} new key(s) from ${f.name} (${this.customKeys.length} total)`);
+      };
+      rd.readAsText(f);
+      ev.target.value = '';
+    },
+    computedTrailerHex() {
+      try {
+        const toBits = (s) => [Number(s[0]), Number(s[1]), Number(s[2])];
+        const b = buildSectorTrailer({
+          keyAHex: this.trailerCalc.keyA,
+          keyBHex: this.trailerCalc.keyB,
+          b0: toBits(this.trailerCalc.b0),
+          b1: toBits(this.trailerCalc.b1),
+          b2: toBits(this.trailerCalc.b2),
+          trailer: toBits(this.trailerCalc.tr),
+          gpb: parseInt(this.trailerCalc.gpb || '69', 16),
+        });
+        return fmtHex(b);
+      } catch (e) { return `Invalid: ${e.message}`; }
+    },
+    copyTrailerToBlockWriter() {
+      const h = this.computedTrailerHex();
+      if (h.startsWith('Invalid')) { this.notify(h, 'err'); return; }
+      this.mfcBlockForm.hex = h.replace(/\s+/g, '');
+      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer', 'info');
+    },
+    async formatMifareMadNdef() {
+      if (!window.confirm('WARNING: Format MIFARE Classic 1K as NFC Forum MAD1 NDEF?\n\nThis overwrites Sector 0 Blocks 1-3 (MAD1, Key A = A0A1A2A3A4A5) and Sector 1..15 trailers (Key A = D3F7D3F7D3F7) so phones natively read NDEF. Continue?')) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.formatMifareClassicNdef({ currentKeyHex: this.vbForm.keyHex, keyBHex: this.vbForm.keyHex });
+        this.notify(`Formatted MIFARE Classic MAD1 NDEF (${r.sectorsFormatted} sectors, CRC=0x${r.crc.toString(16).toUpperCase()})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async cloneFullMagic1k() {
+      if (!this.lastTag || !this.lastTag.sectors || !this.lastTag.sectors.length) {
+        this.notify('Load or read a MIFARE Classic 1K tag first', 'err'); return;
+      }
+      if (!window.confirm(`DANGER: Full 1K Magic Card Clone (${this.magicForm.mode.toUpperCase()})!\n\nThis writes Block 0 (UID ${this.lastTag.uid}) AND all 64 blocks including sector trailers onto the target magic card. Continue?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.cloneMifareClassicFull(this.lastTag, { mode: this.magicForm.mode, keyHex: this.magicForm.keyHex });
+        this.notify(`Cloned ${r.blocksWritten} blocks onto ${r.mode.toUpperCase()} Magic Card!`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async scanMulti() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.multiTargets = await tags.scanMultiTargets();
+        this.notify(`Multi-Tag Poll found ${this.multiTargets.length} ISO 14443-A target(s)`, 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async readEmvDetails(aidHex) {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.emvPublicResult = await tags.readEmvAppDetails(aidHex);
+        this.notify(`Read EMV public data for AID ${aidHex}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async scanFeliCaSystems() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.requestFeliCaSystemCodes();
+        this.felicaServiceResult = { ...r, blocks: [] };
+        this.notify(`FeliCa System Codes: ${r.systemCodes.join(', ') || 'none'}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async readFeliCaSvc() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.felicaServiceResult = await tags.readFeliCaService(this.felicaServiceHex, 0, 4);
+        this.notify(`Read ${this.felicaServiceResult.blocks.length} block(s) from FeliCa service ${this.felicaServiceHex}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async readEv1Counters() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.ev1Counters = await tags.readUltralightEv1Counters();
+        this.notify('Read Ultralight EV1 counters & tearing flags');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async incrEv1Counter() {
+      if (!window.confirm(`WARNING: Ultralight EV1 Counter #${this.ev1IncrIdx} is ONE-WAY (cannot be decremented). Increment by +${this.ev1IncrDelta}?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.incrementUltralightEv1Counter(this.ev1IncrIdx, this.ev1IncrDelta);
+        this.notify(`Counter #${r.index} incremented -> ${r.value}`);
+        await this.readEv1Counters();
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async selectI2cSector() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        await tags.ntagI2cSelectSector(this.i2cSector);
+        this.notify(`Selected NTAG I2C Plus Sector ${this.i2cSector}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async runDesfireOp(op) {
+      if (op === 'write' && !window.confirm(`WARNING: Write ${this.dfForm.dataHex} to DESFire AID ${this.dfForm.aidHex} File #${this.dfForm.fileId} at offset ${this.dfForm.offset}?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.desfireRunAuthAndFile({ ...this.dfForm, op });
+        this.dfResult = JSON.stringify(r);
+        this.notify(`DESFire ${op} succeeded`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    verifySunLocally() {
+      try {
+        this.sunResult = verifyNtag424Sun(this.sunForm);
+        this.notify(this.sunResult.cmacVerified === false ? 'SUN CMAC mismatch!' : 'Decrypted NTAG 424 DNA SUN PICCData', this.sunResult.cmacVerified === false ? 'err' : 'ok');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
     async formatValueBlock() {
       if (!window.confirm(`WARNING: Format MIFARE Classic Block ${this.vbForm.block} as a Value Block with initial value ${this.vbForm.value}? Existing data in this block will be overwritten.`)) return;
       await this._stopEmuIfRunning();
@@ -1170,6 +1332,58 @@ window.pn532App = function () {
       } else {
         this.downloadBlob(formatSelfTestReport(this.selfTestReport), 'pn532-device-report.txt', 'text/plain');
       }
+    },
+    async applySamMode() {
+      try {
+        await driver.samConfiguration(this.samMode, 0x14, 0x01);
+        this.hwResult = `SAMConfiguration mode = 0x0${this.samMode}`;
+        this.notify(`SAM mode set to 0x0${this.samMode}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async applyAnalogPreset() {
+      try {
+        if (this.analogPreset === 'timings') {
+          await driver.rfConfiguration(0x02, new Uint8Array([0x00, 0x0B, 0x0A]));
+          this.hwResult = 'RFConfiguration(0x02) Various Timings applied (ATR=102.4ms, Retry=51.2ms)';
+        } else if (this.analogPreset === 'high_sens') {
+          // 106k Type A analog tuning (item 0x0A, 11 bytes per UM0701-02 §7.3.1)
+          await driver.rfConfiguration(0x0A, new Uint8Array([0x59, 0xF4, 0x3F, 0x11, 0x4D, 0x85, 0x61, 0x6F, 0x26, 0x62, 0x87]));
+          this.hwResult = 'RFConfiguration(0x0A) 106k Type A High-Sensitivity Analog Profile applied';
+        } else {
+          await driver.rfConfiguration(0x0A, new Uint8Array([0x59, 0xF4, 0x3F, 0x11, 0x4D, 0x85, 0x61, 0x6F, 0x26, 0x62, 0x87]));
+          this.hwResult = 'RFConfiguration(0x0A) Default 106k Type A Analog Profile applied';
+        }
+        this.notify('Applied RFConfiguration preset');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async testPowerDown() {
+      if (!window.confirm('Put PN532 into PowerDown (0x16) sleep mode with HSU wakeup enabled and immediately wake it back up?')) return;
+      try {
+        const st = await driver.powerDown(0x10); // Bit 4 = HSU wakeup
+        await sleep(80);
+        await driver.wakeup();
+        await driver.samConfiguration(0x01, 0x14, 0x01);
+        this.hwResult = `PowerDown(0x16) status=0x${st.toString(16)} -> Woke up cleanly via HSU`;
+        this.notify('PN532 PowerDown & HSU Wakeup succeeded');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async runRfRegTest() {
+      if (!window.confirm('RF COMPLIANCE WARNING: RFRegulationTest (0x58) emits a continuous 13.56 MHz unmodulated carrier wave for RF lab testing. Stop by toggling RF OFF or sending any command. Continue?')) return;
+      try {
+        await driver.rfRegulationTest(0x00);
+        this.hwResult = 'RFRegulationTest (0x58) started (continuous 106k Type A wave). Click RF OFF to stop.';
+        this.notify('RFRegulationTest active - click RF OFF when done', 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async probeP2pDep() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await driver.inJumpForDEP(1, 2, 0);
+        this.hwResult = `InJumpForDEP (0x56) -> ${fmtHex(r)}`;
+        this.notify('P2P NFC-DEP probe completed', 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
   };
 };

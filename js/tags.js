@@ -9,8 +9,11 @@ import {
 import { PN532Error } from './pn532.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from './ndef.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
-import { inspectDesfire } from './desfire.js';
-import { inspectEmvPpse, decodeStatusWord, parseBerTlv } from './iso7816.js';
+import { inspectDesfire, desfireAuthAes, desfireReadData, desfireWriteData } from './desfire.js';
+import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
+import { verifyNxpOriginalitySignature } from './crypto_extra.js';
+import { buildMad1NdefLayout } from './mifare_tools.js';
+import { unlockGen1aMagic } from './ciuhacks.js';
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
 export const MIFARE_CMD_INCREMENT = 0xC1;
@@ -156,7 +159,7 @@ export class TagManager {
   async readTag({ passwordHex = '', ulcKeyHex = '', customKeys = [], timeoutMs = 1500 } = {}) {
     let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
     if (!targets.length) {
-      for (const brTy of [0x01, 0x03, 0x04]) {
+      for (const brTy of [0x01, 0x02, 0x03, 0x04]) {
         try {
           targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 300);
           if (targets.length) break;
@@ -184,6 +187,8 @@ export class TagManager {
       auth0: null,
       counter: null,
       signature: '',
+      signature_verified: null,
+      signature_key_name: '',
       cc_hex: '',
       ndef_hex: '',
       records: [],
@@ -196,8 +201,11 @@ export class TagManager {
 
     if (result.protocol === 'ISO14443-A' && sak === 0x00) {
       await this._readType2(t.tg, result, passwordHex, ulcKeyHex);
-    } else if (result.protocol === 'ISO14443-A' && (sak & 0x20)) {
+    } else if ((result.protocol === 'ISO14443-A' && (sak & 0x20)) || result.protocol === 'ISO14443-B') {
       await this._readType4(t.tg, result);
+      if (result.protocol === 'ISO14443-B' && result.chip === 'ISO 14443-4 (Type 4 Tag)') {
+        result.chip = 'ISO 14443-4B (Type 4B Tag)';
+      }
       await this._readType4Extras(t.tg, result);
     } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
       await this._readMifareClassic(t.tg, uid, sak, result, customKeys);
@@ -260,7 +268,14 @@ export class TagManager {
       } catch {}
       try {
         const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]));
-        if (status === 0 && data.length >= 32) result.signature = fmtHex(data.slice(0, 32));
+        if (status === 0 && data.length >= 32) {
+          const sigBytes = data.slice(0, 32);
+          result.signature = fmtHex(sigBytes);
+          const uidBytes = parseHex(result.uid_compact || result.uid);
+          const v = verifyNxpOriginalitySignature(uidBytes, sigBytes);
+          result.signature_verified = v.verified;
+          result.signature_key_name = v.keyName || '';
+        }
       } catch {}
     }
 
@@ -460,7 +475,7 @@ export class TagManager {
     const ndefBytes = encodeRecords(records);
     let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
     if (!targets.length) {
-      for (const brTy of [0x01, 0x04]) {
+      for (const brTy of [0x01, 0x02, 0x03, 0x04]) {
         try {
           targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 300);
           if (targets.length) break;
@@ -535,8 +550,8 @@ export class TagManager {
 
     const sak = t.sak ?? 0;
 
-    // Type 4 Tag write (ISO14443-4 UPDATE BINARY)
-    if (sak & 0x20) {
+    // Type 4A / 4B Tag write (ISO14443-4 UPDATE BINARY)
+    if ((sak & 0x20) || t.protocol === 'ISO14443-B') {
       const ok = (r) => r.status === 0 && r.data.length >= 2 && r.data[r.data.length - 2] === 0x90 && r.data[r.data.length - 1] === 0x00;
       if (!ok(await this.drv.inDataExchange(t.tg, parseHex('00A4040007D276000085010100')))) {
         throw new PN532Error('Type 4 tag rejected NDEF App SELECT');
@@ -910,6 +925,215 @@ export class TagManager {
       ok: sw.ok,
       tlvSummary: tlv.map((n) => `${n.tag}(${n.value.length}B)`).join(', '),
     };
+  }
+
+  // --- Layer 1 & Layer 2 Complete Spec Extensions ---
+
+  async scanMultiTargets(timeoutMs = 1500) {
+    const targets = await this.drv.inListPassiveTarget(2, 0x00, new Uint8Array(0), timeoutMs);
+    return targets.map((t) => ({
+      tg: t.tg,
+      protocol: t.protocol || 'ISO14443-A',
+      uid: fmtHex(t.uid),
+      uid_compact: fmtHexCompact(t.uid),
+      atqa: fmtHex(t.atqa),
+      sak: `0x${(t.sak ?? 0).toString(16).toUpperCase().padStart(2, '0')}`,
+    }));
+  }
+
+  async formatMifareClassicNdef({ currentKeyHex = 'FFFFFFFFFFFF', keyBHex = 'FFFFFFFFFFFF' } = {}) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No MIFARE Classic tag detected');
+    const t = targets[0];
+    const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+    const curKey = parseHex(currentKeyHex);
+    const mad = buildMad1NdefLayout({ keyBHex, ndefSectors: 15 });
+
+    // 1. Format Sector 0 (Blocks 1, 2, Trailer 3)
+    const a0 = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 1]), curKey, uid4));
+    if (a0.status !== 0) throw new PN532Error('Sector 0 Auth A failed with current key');
+    for (const [blk, bytes] of [[1, mad.block1], [2, mad.block2], [3, mad.sec0Trailer]]) {
+      const w = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), bytes));
+      if (w.status !== 0) throw new PN532Error(`MAD Sector 0 write failed at block ${blk}`);
+    }
+
+    // 2. Format Sectors 1..15 trailers with NFC Forum Key A (D3F7D3F7D3F7) & empty NDEF TLV in Block 4
+    let sectorsFormatted = 0;
+    for (let sec = 1; sec < 16; sec++) {
+      const firstBlk = sec * 4;
+      const trailerBlk = firstBlk + 3;
+      const a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), curKey, uid4));
+      if (a.status !== 0) continue;
+      if (sec === 1) {
+        const emptyNdef = new Uint8Array(16);
+        emptyNdef[0] = 0x03; emptyNdef[1] = 0x00; emptyNdef[2] = 0xFE;
+        await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, firstBlk]), emptyNdef));
+      }
+      const w = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, trailerBlk]), mad.ndefTrailer));
+      if (w.status === 0) sectorsFormatted++;
+    }
+    this.drv.log.add(`Formatted MIFARE Classic MAD1 NDEF (CRC=0x${mad.crc.toString(16).toUpperCase()}, ${sectorsFormatted} sectors)`, { level: 'warn', category: 'tag' });
+    return { crc: mad.crc, sectorsFormatted };
+  }
+
+  async cloneMifareClassicFull(sourceTag, { mode = 'gen1a', keyHex = 'FFFFFFFFFFFF' } = {}) {
+    if (!sourceTag || !sourceTag.sectors || !sourceTag.sectors.length) {
+      throw new PN532Error('Source tag does not contain MIFARE Classic sector data');
+    }
+    const blockMap = new Map();
+    for (const s of sourceTag.sectors) {
+      for (const b of (s.blocks || [])) {
+        if (b.hex) blockMap.set(b.block, parseHex(b.hex).slice(0, 16));
+      }
+    }
+    if (!blockMap.has(0)) throw new PN532Error('Source dump is missing Block 0');
+
+    let written = 0;
+    if (mode === 'gen1a') {
+      const ul = await unlockGen1aMagic(this.drv);
+      if (!ul.unlocked) throw new PN532Error(`Gen1a unlock failed: ${ul.reason}`);
+      for (let blk = 0; blk < 64; blk++) {
+        if (!blockMap.has(blk)) continue;
+        const w1 = await this.drv.inCommunicateThru(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), 500);
+        if (w1.status !== 0 && (!w1.data.length || (w1.data[0] & 0x0F) !== 0x0A)) {
+          throw new PN532Error(`Gen1a write cmd rejected at block ${blk}`);
+        }
+        const w2 = await this.drv.inCommunicateThru(blockMap.get(blk), 500);
+        if (w2.status !== 0 && (!w2.data.length || (w2.data[0] & 0x0F) !== 0x0A)) {
+          throw new PN532Error(`Gen1a write data rejected at block ${blk}`);
+        }
+        written++;
+      }
+    } else {
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+      if (!targets.length) throw new PN532Error('No Gen2 CUID card detected');
+      const t = targets[0];
+      const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+      const key = parseHex(keyHex);
+      for (let sec = 0; sec < 16; sec++) {
+        const firstBlk = sec * 4;
+        const a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
+        if (a.status !== 0) throw new PN532Error(`Gen2 Auth A failed on sector ${sec}`);
+        for (let b = 0; b < 4; b++) {
+          const blk = firstBlk + b;
+          if (!blockMap.has(blk)) continue;
+          const wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), blockMap.get(blk)));
+          if (wr.status !== 0) throw new PN532Error(`Gen2 write failed at block ${blk}: ${errorName(wr.status)}`, wr.status);
+          written++;
+        }
+      }
+    }
+    this.drv.log.add(`Full MIFARE Classic 1K clone complete (${mode.toUpperCase()}, ${written} blocks)`, { level: 'warn', category: 'tag' });
+    return { mode, blocksWritten: written };
+  }
+
+  async readUltralightEv1Counters() {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No Ultralight EV1 / NTAG tag detected');
+    const tg = targets[0].tg;
+    const counters = [];
+    for (let idx = 0; idx < 3; idx++) {
+      let value = null, tearing = null;
+      try {
+        const c = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_CNT, idx]));
+        if (c.status === 0 && c.data.length >= 3) value = c.data[0] | (c.data[1] << 8) | (c.data[2] << 16);
+      } catch {}
+      try {
+        const te = await this.drv.inDataExchange(tg, new Uint8Array([0x3E, idx])); // CHECK_TEARING_EVENT
+        if (te.status === 0 && te.data.length >= 1) tearing = `0x${te.data[0].toString(16).toUpperCase().padStart(2, '0')}`;
+      } catch {}
+      counters.push({ index: idx, value, tearing, validFlag: tearing === '0xBD' });
+    }
+    return counters;
+  }
+
+  async incrementUltralightEv1Counter(counterIdx, delta = 1) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No Ultralight EV1 tag detected');
+    const tg = targets[0].tg;
+    const d = delta & 0xFFFFFF;
+    // INCR_CNT (0xA5): [0xA5, cntIdx, d0, d1, d2, 0x00]
+    const r = await this.drv.inDataExchange(tg, new Uint8Array([0xA5, counterIdx & 0x03, d & 0xFF, (d >> 8) & 0xFF, (d >> 16) & 0xFF, 0x00]));
+    if (r.status !== 0) throw new PN532Error(`INCR_CNT failed: ${errorName(r.status)}`, r.status);
+    const rd = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_CNT, counterIdx & 0x03]));
+    const value = (rd.status === 0 && rd.data.length >= 3) ? (rd.data[0] | (rd.data[1] << 8) | (rd.data[2] << 16)) : null;
+    return { index: counterIdx, delta: d, value };
+  }
+
+  async ntagI2cSelectSector(sector = 0) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NTAG I2C tag detected');
+    const tg = targets[0].tg;
+    // SECTOR_SELECT packet 1: [0xC2, 0xFF] -> ACK, then packet 2: [sector, 0x00, 0x00, 0x00] (no response on success)
+    const p1 = await this.drv.inDataExchange(tg, new Uint8Array([0xC2, 0xFF]));
+    if (p1.status !== 0) throw new PN532Error(`SECTOR_SELECT packet 1 rejected: ${errorName(p1.status)}`, p1.status);
+    await this.drv.inDataExchange(tg, new Uint8Array([sector & 0xFF, 0x00, 0x00, 0x00]), 250).catch(() => {});
+    this.drv.log.add(`NTAG I2C Plus selected Sector ${sector}`, { level: 'tag', category: 'tag' });
+    return { sector };
+  }
+
+  async requestFeliCaSystemCodes() {
+    let targets = await this.drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
+    if (!targets.length) targets = await this.drv.inListPassiveTarget(1, 0x02, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
+    if (!targets.length) throw new PN532Error('No FeliCa tag detected');
+    const t = targets[0];
+    const idm = t.uid.slice(0, 8);
+    // Request System Code (0x0C): [len=10, 0x0C, idm(8)]
+    const r = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([10, 0x0C]), idm), 1500);
+    if (r.status !== 0 || r.data.length < 11) throw new PN532Error('FeliCa RequestSystemCode failed');
+    const count = r.data[10];
+    const codes = [];
+    for (let i = 0; i < count && 11 + i * 2 + 1 < r.data.length; i++) {
+      codes.push(((r.data[11 + i * 2] << 8) | r.data[11 + i * 2 + 1]).toString(16).toUpperCase().padStart(4, '0'));
+    }
+    return { idm: fmtHex(idm), systemCodes: codes };
+  }
+
+  async readFeliCaService(serviceHex = '090F', startBlock = 0, count = 4) {
+    let targets = await this.drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
+    if (!targets.length) targets = await this.drv.inListPassiveTarget(1, 0x02, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
+    if (!targets.length) throw new PN532Error('No FeliCa tag detected');
+    const t = targets[0];
+    const idm = t.uid.slice(0, 8);
+    const svc = parseHex(serviceHex);
+    if (svc.length !== 2) throw new Error('FeliCa Service Code must be 2 bytes (4 hex chars, e.g. 090F)');
+    // FeliCa service code is little-endian on the wire
+    const blocks = [];
+    for (let b = startBlock; b < startBlock + count; b++) {
+      const body = concatBytes(new Uint8Array([0x06]), idm, new Uint8Array([0x01, svc[1], svc[0], 0x01, 0x80, b & 0xFF]));
+      const r = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([body.length + 1]), body), 1200);
+      if (r.status === 0 && r.data.length >= 29 && r.data[10] === 0x00) {
+        const d16 = r.data.slice(13, 29);
+        blocks.push({
+          block: b,
+          hex: fmtHex(d16),
+          ascii: Array.from(d16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+        });
+      }
+    }
+    return { idm: fmtHex(idm), service: serviceHex.toUpperCase(), blocks };
+  }
+
+  async readEmvAppDetails(aidHex) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No EMV card detected');
+    return readEmvPublicData(this.drv, targets[0].tg, aidHex);
+  }
+
+  async desfireRunAuthAndFile({ aidHex = '000000', keyNo = 0, keyHex = '00000000000000000000000000000000', op = 'auth', fileId = 0, offset = 0, length = 32, dataHex = '' } = {}) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No DESFire card detected');
+    const tg = targets[0].tg;
+    if (op === 'auth') {
+      if (aidHex) {
+        const aid = parseHex(aidHex);
+        if (aid.length === 3) await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([0x90, 0x5A, 0x00, 0x00, 0x03]), aid, new Uint8Array([0x00])));
+      }
+      return desfireAuthAes(this.drv, tg, keyNo, keyHex);
+    }
+    if (op === 'read') return desfireReadData(this.drv, tg, aidHex, fileId, offset, length);
+    if (op === 'write') return desfireWriteData(this.drv, tg, aidHex, fileId, offset, dataHex);
+    throw new Error(`Unknown DESFire op: ${op}`);
   }
 
   previewLock(chipName = 'NTAG215') {

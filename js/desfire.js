@@ -1,7 +1,8 @@
 // MIFARE DESFire (EV1 / EV2 / EV3) & NTAG 424 DNA Inspector
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
-import { fmtHex, concatBytes } from './constants.js';
+import { fmtHex, parseHex, concatBytes, equalBytes } from './constants.js';
+import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac } from './crypto_extra.js';
 
 const DESFIRE_FILE_TYPES = {
   0x00: 'Standard Data',
@@ -39,7 +40,7 @@ function identifyDesfireChip(hwType, hwSub, hwMaj, hwMin, hwStor) {
   return `NXP ISO14443-4 Chip (Type 0x${hwType.toString(16)}, HW v${hwMaj}.${hwMin})`;
 }
 
-async function desfireExchange(drv, tg, cmd, params = new Uint8Array(0)) {
+async function desfireExchange(drv, tg, cmd, params = new Uint8Array(0), autoChain = true) {
   const apdu = params.length
     ? concatBytes(new Uint8Array([0x90, cmd, 0x00, 0x00, params.length]), params, new Uint8Array([0x00]))
     : new Uint8Array([0x90, cmd, 0x00, 0x00, 0x00]);
@@ -52,7 +53,7 @@ async function desfireExchange(drv, tg, cmd, params = new Uint8Array(0)) {
     const sw1 = r.data[r.data.length - 2];
     const sw2 = r.data[r.data.length - 1];
     chunks.push(r.data.slice(0, -2));
-    if (sw1 === 0x91 && sw2 === 0xAF) {
+    if (autoChain && sw1 === 0x91 && sw2 === 0xAF) {
       // Additional frame
       r = await drv.inDataExchange(tg, new Uint8Array([0x90, 0xAF, 0x00, 0x00, 0x00]));
       if (r.status !== 0 || r.data.length < 2) return { ok: false, sw: 0, data: concatBytes(...chunks) };
@@ -157,4 +158,147 @@ export async function inspectDesfire(drv, tg, records = []) {
 
   drv.log.add(`DESFire/424 Inspector: ${out.chip} (${out.applications.length} app(s))`, { level: 'tag', category: 'tag' });
   return out;
+}
+
+/**
+ * MIFARE DESFire EV1/EV2/EV3 AES-128 Mutual Authentication (0xAA + 0xAF).
+ * Returns derived 16-byte session key on success.
+ */
+export async function desfireAuthAes(drv, tg, keyNo = 0, keyHex = '00000000000000000000000000000000', rndAOverride = null) {
+  const key = parseHex(keyHex);
+  if (key.length !== 16) throw new Error('DESFire AES key must be 16 bytes (32 hex chars)');
+
+  // 1. Send AuthenticateAES (0xAA) with keyNo -> expects 91 AF + Ek(RndB)
+  const r1 = await desfireExchange(drv, tg, 0xAA, new Uint8Array([keyNo & 0xFF]), false);
+  if (r1.sw !== 0x91AF || r1.data.length !== 16) {
+    throw new Error(`DESFire AuthAES step 1 failed (SW=0x${r1.sw.toString(16).toUpperCase()})`);
+  }
+  const encRndB = r1.data;
+  const rndB = aes128CbcDecrypt(encRndB, key, new Uint8Array(16));
+  const rndBPrime = concatBytes(rndB.slice(1), rndB.slice(0, 1)); // Rotate left 1 byte
+
+  const rndA = rndAOverride ? new Uint8Array(rndAOverride) : new Uint8Array(16);
+  if (!rndAOverride) {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(rndA);
+    else for (let i = 0; i < 16; i++) rndA[i] = Math.floor(Math.random() * 256);
+  }
+
+  // 2. Encrypt (RndA || RndB') with IV = encRndB and send via 0xAF
+  const token = aes128CbcEncrypt(concatBytes(rndA, rndBPrime), key, encRndB);
+  const r2 = await desfireExchange(drv, tg, 0xAF, token, false);
+  if (!r2.ok || r2.data.length !== 16) {
+    throw new Error(`DESFire AuthAES step 2 rejected (wrong key? SW=0x${r2.sw.toString(16).toUpperCase()})`);
+  }
+
+  // 3. Verify RndA' returned by PICC
+  const rndAPrimeGot = aes128CbcDecrypt(r2.data, key, token.slice(16, 32));
+  const rndAPrimeExp = concatBytes(rndA.slice(1), rndA.slice(0, 1));
+  if (!equalBytes(rndAPrimeGot, rndAPrimeExp)) {
+    throw new Error('DESFire AuthAES mutual verification failed (RndA mismatch)');
+  }
+
+  const sessionKey = concatBytes(rndA.slice(0, 4), rndB.slice(0, 4), rndA.slice(12, 16), rndB.slice(12, 16));
+  drv.log.add(`DESFire AES-128 Auth succeeded (Key #${keyNo})`, { level: 'tag', category: 'tag' });
+  return { authenticated: true, keyNo, sessionKey, sessionKeyHex: fmtHex(sessionKey) };
+}
+
+/**
+ * Read plain data from a DESFire Standard/Backup file (ReadData 0xBD, chaining 0xAF frames).
+ */
+export async function desfireReadData(drv, tg, aidHex, fileId, offset = 0, length = 32) {
+  if (aidHex) {
+    const aid = parseHex(aidHex);
+    if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
+  }
+  const params = new Uint8Array([
+    fileId & 0xFF,
+    offset & 0xFF, (offset >> 8) & 0xFF, (offset >> 16) & 0xFF,
+    length & 0xFF, (length >> 8) & 0xFF, (length >> 16) & 0xFF,
+  ]);
+  const chunks = [];
+  let r = await desfireExchange(drv, tg, 0xBD, params);
+  chunks.push(r.data);
+  while (r.sw === 0x91AF) {
+    r = await desfireExchange(drv, tg, 0xAF);
+    chunks.push(r.data);
+  }
+  if (!r.ok) throw new Error(`DESFire ReadData failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  const data = concatBytes(...chunks);
+  return {
+    fileId, offset, length: data.length, data, hex: fmtHex(data),
+    ascii: Array.from(data, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''),
+  };
+}
+
+/**
+ * Write plain data to a DESFire Standard/Backup file (WriteData 0x3D).
+ */
+export async function desfireWriteData(drv, tg, aidHex, fileId, offset = 0, dataHex = '') {
+  const data = parseHex(dataHex);
+  if (!data.length) throw new Error('DESFire write data cannot be empty');
+  if (aidHex) {
+    const aid = parseHex(aidHex);
+    if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
+  }
+  const params = concatBytes(
+    new Uint8Array([
+      fileId & 0xFF,
+      offset & 0xFF, (offset >> 8) & 0xFF, (offset >> 16) & 0xFF,
+      data.length & 0xFF, (data.length >> 8) & 0xFF, (data.length >> 16) & 0xFF,
+    ]),
+    data,
+  );
+  const r = await desfireExchange(drv, tg, 0x3D, params);
+  if (!r.ok) throw new Error(`DESFire WriteData failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { fileId, offset, bytesWritten: data.length };
+}
+
+/**
+ * Decrypt & verify an NTAG 424 DNA SUN (Secure Unique NFC) message using user-supplied SDM keys.
+ * Decrypts 16-byte PICCData (AES-128-CBC, IV=0) -> extracts UID + 24-bit SDMReadCtr ->
+ * derives SesSDMFileReadMACKey via AES-CMAC(sdmMacKey, SV2) -> verifies 8-byte odd-indexed CMAC.
+ */
+export function verifyNtag424Sun({ piccDataHex, cmacHex = '', sdmEncKeyHex, sdmMacKeyHex = '', macInputAscii = '' }) {
+  const piccEnc = parseHex(piccDataHex);
+  const encKey = parseHex(sdmEncKeyHex);
+  if (piccEnc.length !== 16) throw new Error('NTAG 424 PICCData must be 16 bytes (32 hex chars)');
+  if (encKey.length !== 16) throw new Error('SDM MetaRead Encryption Key must be 16 bytes (32 hex chars)');
+
+  const dec = aes128CbcDecrypt(piccEnc, encKey, new Uint8Array(16));
+  const tag = dec[0];
+  const hasUid = (tag & 0x80) !== 0;
+  const hasCtr = (tag & 0x40) !== 0;
+  let pos = 1;
+  const uid = hasUid ? dec.slice(pos, pos + 7) : new Uint8Array(0);
+  if (hasUid) pos += 7;
+  const ctrBytes = hasCtr ? dec.slice(pos, pos + 3) : new Uint8Array(0);
+  const counter = hasCtr ? (ctrBytes[0] | (ctrBytes[1] << 8) | (ctrBytes[2] << 16)) : null;
+
+  let cmacVerified = null;
+  let expectedCmacHex = '';
+  if (cmacHex && sdmMacKeyHex) {
+    const macKey = parseHex(sdmMacKeyHex);
+    if (macKey.length !== 16) throw new Error('SDM FileRead MAC Key must be 16 bytes (32 hex chars)');
+    // SV2 = 3C C3 00 01 00 80 || UID(7) || SDMReadCtr(3) (zero-padded to 16B if shorter)
+    const sv2Raw = concatBytes(new Uint8Array([0x3C, 0xC3, 0x00, 0x01, 0x00, 0x80]), uid, ctrBytes);
+    const sv2 = new Uint8Array(16);
+    sv2.set(sv2Raw.slice(0, 16));
+    const sesMacKey = aes128Cmac(macKey, sv2);
+    const msg = new TextEncoder().encode(macInputAscii || '');
+    const fullMac = aes128Cmac(sesMacKey, msg);
+    // NTAG 424 DNA truncates CMAC to the 8 odd-indexed bytes: [1, 3, 5, 7, 9, 11, 13, 15]
+    const trunc = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) trunc[i] = fullMac[i * 2 + 1];
+    expectedCmacHex = fmtHex(trunc).replace(/\s+/g, '');
+    cmacVerified = expectedCmacHex === cmacHex.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  }
+
+  return {
+    piccDataTag: `0x${tag.toString(16).toUpperCase().padStart(2, '0')}`,
+    uid: fmtHex(uid),
+    counter,
+    decryptedHex: fmtHex(dec),
+    cmacVerified,
+    expectedCmacHex,
+  };
 }

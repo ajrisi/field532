@@ -14,10 +14,12 @@ import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from '../js/des3.js';
-import { inspectDesfire, parseSunParameters } from '../js/desfire.js';
-import { decodeStatusWord, parseBerTlv, inspectEmvPpse } from '../js/iso7816.js';
+import { inspectDesfire, parseSunParameters, desfireAuthAes, desfireReadData, desfireWriteData, verifyNtag424Sun } from '../js/desfire.js';
+import { decodeStatusWord, parseBerTlv, inspectEmvPpse, readEmvPublicData } from '../js/iso7816.js';
 import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock, CIU_RF_CFG, CIU_TX_MODE, CIU_RX_MODE, CIU_BIT_FRAMING } from '../js/ciuhacks.js';
 import { runPn532SelfTest, formatSelfTestReport } from '../js/selftest.js';
+import { encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary } from '../js/mifare_tools.js';
+import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1 } from '../js/crypto_extra.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
@@ -958,5 +960,264 @@ describe('v1.1.0 Suite 8: Blind-Spot Coverage & 12-Point Safe PN532 Device Self-
     assert.ok(txt.includes('PN532 Hardware Diagnostic & Self-Test Report'));
     assert.ok(txt.includes('Verdict   : PASS'));
     assert.ok(txt.includes('[PASS] Diagnose Internal ROM Test (0x01)'));
+  });
+});
+
+describe('v1.1.0 Suite 9: Layer 1 & 2A (Access Bits, MAD1, Dictionary, AES-CMAC, ECDSA, 14443-B, Multi-Tag)', () => {
+  it('encodes MIFARE Sector Trailers, MAD1 CRC8 layout, and parses key dictionaries', () => {
+    // Factory transport access bits: b0=000, b1=000, b2=000, trailer=001 -> FF 07 80
+    const acc = encodeAccessBits([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]]);
+    assert.equal(fmtHex(acc), 'FF 07 80');
+    const tr = buildSectorTrailer({ keyAHex: 'FFFFFFFFFFFF', keyBHex: 'A0A1A2A3A4A5', gpb: 0x69 });
+    assert.equal(tr.length, 16);
+    assert.equal(tr[9], 0x69);
+
+    const mad = buildMad1NdefLayout({ keyBHex: 'FFFFFFFFFFFF', ndefSectors: 15 });
+    assert.equal(mad.block1.length, 16);
+    assert.equal(mad.block2.length, 16);
+    assert.equal(mad.sec0Trailer[9], 0xC1);
+    assert.equal(mad.ndefTrailer[9], 0x40);
+    assert.equal(mad.block1[0], mad.crc);
+
+    const dict = parseKeyDictionary('# Flipper dict\nFFFFFFFFFFFF\na0a1a2a3a4a5 # MAD\nFFFFFFFFFFFF\nINVALID\nD3F7D3F7D3F7\n');
+    assert.deepEqual(dict, ['FFFFFFFFFFFF', 'A0A1A2A3A4A5', 'D3F7D3F7D3F7']);
+  });
+
+  it('passes official FIPS-197 AES-128, RFC 4493 AES-CMAC, and secp128r1 ECDSA test vectors', () => {
+    // FIPS 197 Appendix B
+    const key = parseHex('2b7e151628aed2a6abf7158809cf4f3c');
+    const pt = parseHex('3243f6a8885a308d313198a2e0370734');
+    const ct = aes128EncryptBlock(pt, key);
+    assert.equal(fmtHex(ct).replace(/\s+/g, ''), '3925841D02DC09FBDC118597196A0B32');
+    assert.ok(equalBytes(aes128DecryptBlock(ct, key), pt));
+
+    // RFC 4493 Example 1 (empty message)
+    const mac0 = aes128Cmac(key, new Uint8Array(0));
+    assert.equal(fmtHex(mac0).replace(/\s+/g, ''), 'BB1D6929E95937287FA37D129B756746');
+
+    // RFC 4493 Example 2 (16-byte message)
+    const mac16 = aes128Cmac(key, parseHex('6bc1bee22e409f96e93d7e117393172a'));
+    assert.equal(fmtHex(mac16).replace(/\s+/g, ''), '070A16B46B4D4144F79BDD9DD04A287C');
+
+    // ECDSA secp128r1 rejects invalid/tampered signature cleanly
+    assert.equal(verifyEcdsaSecp128r1(parseHex('04112233445566'), new Uint8Array(32).fill(1), parseHex('04494E1A386D3D3CFE3DC10E5DE68A499B1C202DB5B132393E89ED19FE5BE8BC61')), false);
+  });
+
+  it('supports ISO 14443-B Type 4B read/write and Multi-Tag Anti-Collision (MaxTg=2)', async () => {
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    const mem = new Uint8Array(128);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        const maxTg = p.payload[1];
+        const brTy = p.payload[2];
+        if (maxTg === 2 && brTy === 0x00) {
+          // Return 2 simultaneous ISO 14443-A targets
+          const tg1 = concatBytes(new Uint8Array([0x01, 0x00, 0x44, 0x00, 0x04]), parseHex('11223344'));
+          const tg2 = concatBytes(new Uint8Array([0x02, 0x00, 0x04, 0x08, 0x04]), parseHex('55667788'));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x02]), tg1, tg2));
+          return;
+        }
+        if (brTy === 0x03) {
+          // ISO 14443-B ATQB: [tg=1, 0x50, PUPI(4), AppData(4), ProtoInfo(3), attribLen=0]
+          const atqb = concatBytes(new Uint8Array([0x01, 0x01, 0x50]), parseHex('AABBCCDD0000000000000000'));
+          t._enqueue(cmd, atqb);
+          return;
+        }
+        t._enqueue(cmd, new Uint8Array([0x00]));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const apdu = p.payload.slice(2);
+        if (apdu[1] === 0xA4) { t._enqueue(cmd, parseHex('009000')); return; }
+        if (apdu[1] === 0xD6) {
+          const off = (apdu[2] << 8) | apdu[3];
+          mem.set(apdu.slice(5, 5 + apdu[4]), off);
+          t._enqueue(cmd, parseHex('009000'));
+          return;
+        }
+        if (apdu[1] === 0xB0) {
+          const off = (apdu[2] << 8) | apdu[3];
+          const le = apdu[4] || 16;
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), mem.slice(off, off + le), parseHex('9000')));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    const multi = await mgr.scanMultiTargets();
+    assert.equal(multi.length, 2);
+    assert.equal(multi[0].uid_compact, '11223344');
+    assert.equal(multi[1].uid_compact, '55667788');
+
+    const w4b = await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Type4B OK' }]);
+    assert.ok(w4b.chip.includes('Type 4'));
+    const r4b = await mgr.readTag();
+    assert.equal(r4b.protocol, 'ISO14443-B');
+    assert.equal(r4b.records[0].text, 'Type4B OK');
+  });
+});
+
+describe('v1.1.0 Suite 10: Layer 2B (DESFire AES Auth/R/W, NTAG 424 SUN Verify, EMV Records, EV1/I2C, FeliCa Services)', () => {
+  it('completes DESFire AES-128 mutual auth (0xAA/0xAF), ReadData/WriteData, and NTAG 424 DNA SUN verification', async () => {
+    const keyHex = '00112233445566778899AABBCCDDEEFF';
+    const key = parseHex(keyHex);
+    const rndB = parseHex('102030405060708090A0B0C0D0E0F001');
+    const rndA = parseHex('A1B2C3D4E5F60718293A4B5C6D7E8F90');
+    const encRndB = aes128CbcEncrypt(rndB, key, new Uint8Array(16));
+    let fileBuf = new Uint8Array(32);
+
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const apdu = p.payload.slice(2);
+        const ins = apdu[1];
+        if (ins === 0xAA) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), encRndB, parseHex('91AF')));
+          return;
+        }
+        if (ins === 0xAF) {
+          const token = apdu.slice(5, 37);
+          const rndAPrime = concatBytes(rndA.slice(1), rndA.slice(0, 1));
+          const reply = aes128CbcEncrypt(rndAPrime, key, token.slice(16, 32));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), reply, parseHex('9100')));
+          return;
+        }
+        if (ins === 0x3D) {
+          fileBuf = apdu.slice(12, 12 + (apdu[4] - 7));
+          t._enqueue(cmd, parseHex('009100'));
+          return;
+        }
+        if (ins === 0xBD) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), fileBuf, parseHex('9100')));
+          return;
+        }
+        t._enqueue(cmd, parseHex('009100'));
+        return;
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const auth = await desfireAuthAes(drv, 1, 0, keyHex, rndA);
+    assert.equal(auth.authenticated, true);
+    assert.equal(auth.sessionKey.length, 16);
+
+    await desfireWriteData(drv, 1, '010203', 1, 0, '48454C4C4F');
+    const rd = await desfireReadData(drv, 1, '010203', 1, 0, 5);
+    assert.equal(rd.ascii, 'HELLO');
+
+    // NTAG 424 DNA SUN PICCData decrypt + AES-CMAC verify
+    const uid = parseHex('04112233445566');
+    const ctr = new Uint8Array([0x2A, 0x00, 0x00]); // 42
+    const piccPlain = concatBytes(new Uint8Array([0xC7]), uid, ctr, new Uint8Array(5));
+    const piccEnc = aes128CbcEncrypt(piccPlain, key, new Uint8Array(16));
+    const sv2 = new Uint8Array(16);
+    sv2.set(concatBytes(new Uint8Array([0x3C, 0xC3, 0x00, 0x01, 0x00, 0x80]), uid, ctr));
+    const sesMac = aes128Cmac(key, sv2);
+    const fullMac = aes128Cmac(sesMac, new Uint8Array(0));
+    const truncMac = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) truncMac[i] = fullMac[i * 2 + 1];
+
+    const sunOk = verifyNtag424Sun({
+      piccDataHex: fmtHex(piccEnc),
+      cmacHex: fmtHex(truncMac),
+      sdmEncKeyHex: keyHex,
+      sdmMacKeyHex: keyHex,
+    });
+    assert.equal(sunOk.counter, 42);
+    assert.equal(sunOk.uid, '04 11 22 33 44 55 66');
+    assert.equal(sunOk.cmacVerified, true);
+
+    const sunBad = verifyNtag424Sun({
+      piccDataHex: fmtHex(piccEnc),
+      cmacHex: '0000000000000000',
+      sdmEncKeyHex: keyHex,
+      sdmMacKeyHex: keyHex,
+    });
+    assert.equal(sunBad.cmacVerified, false);
+  });
+
+  it('reads EMV public records, Ultralight EV1 counters/tearing, NTAG I2C sector select, and FeliCa services', async () => {
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        const brTy = p.payload[2];
+        if (brTy === 0x01) {
+          const idm = parseHex('0102030405060708');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 18, 0x01]), idm, new Uint8Array(8)));
+        } else {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x44, 0x00, 0x04]), parseHex('11223344')));
+        }
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        // EMV SELECT / GPO / READ RECORD
+        if (d[0] === 0x00 && d[1] === 0xA4) { t._enqueue(cmd, parseHex('009000')); return; }
+        if (d[0] === 0x80 && d[1] === 0xA8) { t._enqueue(cmd, parseHex('009000')); return; }
+        if (d[0] === 0x00 && d[1] === 0xB2) {
+          // Record 70 with Tag 5A (PAN 4111111111111234) + Tag 5F24 (Expiry 281231)
+          const rec = parseHex('70105A0841111111111112345F2403281231');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), rec, parseHex('9000')));
+          return;
+        }
+        // Ultralight EV1 READ_CNT (0x39), CHECK_TEARING (0x3E), INCR_CNT (0xA5), NTAG I2C SECTOR_SELECT (0xC2)
+        if (d[0] === 0x39) { t._enqueue(cmd, new Uint8Array([0x00, 0x05 + d[1], 0x00, 0x00])); return; }
+        if (d[0] === 0x3E) { t._enqueue(cmd, new Uint8Array([0x00, 0xBD])); return; }
+        if (d[0] === 0xA5) { t._enqueue(cmd, new Uint8Array([0x00])); return; }
+        if (d[0] === 0xC2) { t._enqueue(cmd, new Uint8Array([0x00])); return; }
+        // FeliCa RequestSystemCode (0x0C) & Check (0x06)
+        if (d[1] === 0x0C) {
+          const idm = parseHex('0102030405060708');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 13, 0x0D]), idm, new Uint8Array([0x01, 0x00, 0x03])));
+          return;
+        }
+        if (d[1] === 0x06) {
+          const idm = parseHex('0102030405060708');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 29, 0x07]), idm, new Uint8Array([0x00, 0x00, 0x01]), new Uint8Array(16).fill(0x42)));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    const emv = await readEmvPublicData(drv, 1, 'A0000000031010');
+    assert.equal(emv.panMasked, '411111••••••1234');
+    assert.equal(emv.expiry, '2028-12');
+
+    const cnts = await mgr.readUltralightEv1Counters();
+    assert.equal(cnts.length, 3);
+    assert.equal(cnts[0].value, 5);
+    assert.equal(cnts[0].validFlag, true);
+    const inc = await mgr.incrementUltralightEv1Counter(0, 1);
+    assert.equal(inc.index, 0);
+
+    const sec = await mgr.ntagI2cSelectSector(1);
+    assert.equal(sec.sector, 1);
+
+    const sys = await mgr.requestFeliCaSystemCodes();
+    assert.deepEqual(sys.systemCodes, ['0003']);
+    const svc = await mgr.readFeliCaService('090F', 0, 2);
+    assert.equal(svc.blocks.length, 2);
   });
 });

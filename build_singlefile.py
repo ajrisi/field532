@@ -12,6 +12,8 @@ MODULES = [
     "js/transports.js",
     "js/ndef.js",
     "js/des3.js",
+    "js/crypto_extra.js",
+    "js/mifare_tools.js",
     "js/desfire.js",
     "js/iso7816.js",
     "js/ciuhacks.js",
