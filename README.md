@@ -1,8 +1,8 @@
 # Field532
 
-**Field532** (created by **Adam Risi**) is a complete, zero-build, field-ready NFC workbench for the **NXP PN532** contactless controller. Inspired by the ease of use of *NFC Tools Pro* by wakdev, it combines a friendly, reactive **Alpine.js** interface with full low-level access to the PN532 command set, a **self-documenting byte-and-bit memory explorer**, **read-then-emulate** phone-scannable tag emulation, and a **live human-readable & raw-byte interaction log**.
+**Field532** is a no-install NFC workbench for the **NXP PN532** contactless controller. It combines an easy-to-use interface with full low-level access to the PN532 command set, a **self-documenting byte-and-bit memory explorer**, **read-then-emulate** phone-scannable tag emulation, and a **live human-readable and raw-byte interaction log**.
 
-It runs **directly in Chrome/Edge over the Web Serial API** (so you can host it on any HTTPS domain as an installable Progressive Web App with zero downloads), **or** via a tiny **Python Serial Bridge / standalone single-file executable** for Safari, Firefox, and automatic serial connection.
+It runs directly in Chrome and Edge over USB (and can be installed as an offline desktop app from any HTTPS host), or locally via the standalone executable and Python Serial Bridge for Safari and Firefox.
 
 | | |
 |---|---|
@@ -12,7 +12,6 @@ It runs **directly in Chrome/Edge over the Web Serial API** (so you can host it 
 | **Tag Families** | NTAG213/215/216 · MIFARE Ultralight / EV1 / C · MIFARE Classic 1K/4K · ISO 14443-4 Type 4 · FeliCa · ISO 14443-B · Jewel/Topaz |
 | **NDEF Types** | 15 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Raw) |
 | **Import / Export** | JSON · Raw `.ndef` · Flipper Zero `.nfc` |
-| **Architecture** | Pure ES6 modules + Alpine.js (no npm/webpack required) + optional Python 3 bridge |
 
 ---
 
@@ -34,13 +33,11 @@ It runs **directly in Chrome/Edge over the Web Serial API** (so you can host it 
 
 ## 1. Overview & How It Works
 
-Unlike many NFC utilities that depend on `libnfc` or platform-specific C drivers, **Field532 implements the entire NXP PN532 HSU (High-Speed UART) protocol, NDEF codec, tag handlers, and Type 4 card emulator in clean, modular JavaScript**.
+Field532 talks directly to the PN532 over HSU serial with no installation or driver required. It supports three connection modes:
 
-Only the lowest-level byte pipe is abstracted behind a pluggable transport:
-
-1. **Chrome Web Serial (`WebSerialTransport`)** - Talks straight from Chrome, Edge, Brave, Opera, or Arc to your USB PN532 via `navigator.serial`. Once you grant USB permission the first time, future visits **reconnect automatically**.
-2. **Local Python Bridge (`PythonBridgeTransport`)** - A lightweight local HTTP + Server-Sent Events serial bridge (`pn532_bridge.py`) that serves the web app and forwards raw serial bytes via `pyserial`. Works in **Safari, Firefox, and Chromium**, and auto-detects your PN532 port.
-3. **Simulator Mode (`MockPN532Transport`)** - A built-in virtual PN532 + NTAG215 tag right inside the browser so you can explore every feature, test NDEF layouts, or demo the app with no hardware plugged in.
+1. **Web Serial Interface** - Connects directly from Chrome, Edge, Brave, Opera, or Arc to your USB PN532. After granting USB permission once, future visits reconnect automatically.
+2. **Local Python Bridge** - Runs a local server (`pn532_bridge.py`) that auto-detects your PN532 and works in Safari, Firefox, and Chromium.
+3. **Simulator Mode** - A built-in virtual PN532 and NTAG215 tag so you can explore every feature with no hardware plugged in.
 
 ---
 
@@ -72,7 +69,7 @@ Download (or build) the single-file executable for your OS from `dist/`:
 * **Windows:** `field532-windows-x86_64.exe`
 * **Linux:** `./field532-linux-x86_64`
 
-Double-click or run it from a terminal. It bundles Python, `pyserial`, and the entire web interface into one file, starts a local web server on `http://127.0.0.1:8765`, opens your browser automatically, and auto-connects to your PN532.
+Double-click or run it from a terminal. It starts a local server on `http://127.0.0.1:8765`, opens your browser, and connects to your PN532 automatically.
 
 ### Option C: Local Python Bridge (from source)
 ```bash
@@ -139,19 +136,19 @@ Field532 encodes and decodes all 15 NFC Forum / NFC Tools Pro record types with 
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar against NTAG213/215/216/Ultralight sizes.
 * **Write to Tag** writes and automatically reads back to verify every byte.
 * **Batch Write:** Toggle Batch Write to program stacks of tags back-to-back automatically.
-* **Saved Profiles:** Store reusable layouts in your browser's library (`localStorage`) or export/import JSON and raw `.ndef` files.
+* **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.
 
 ### Clone & Other Tab
 * **Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
 * **Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
 * **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
-* **Permanent Write Lock (Danger Zone):** Disabled by default behind an explicit arming checkbox, a dry-run preview of the exact lock bytes to be burned, and a typed `LOCK` confirmation.
+* **Permanent Write Lock (Danger Zone):** Requires arming the control, reviewing the exact lock bytes to be written, and typing `LOCK` to confirm.
 
 ### Emulate Tab (Read → Emulate)
 * Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder).
 * Tap an **iPhone or Android phone** to the PN532 antenna - the phone opens the emulated URL/vCard/Wi-Fi record natively, while the app counts taps and logs every `SELECT` / `READ BINARY` / `UPDATE BINARY` APDU live.
 
-### ⌨Terminal Tab
+### Terminal Tab
 * Send any PN532 command manually using the **Preset Dropdown** or raw hex input.
 * **Payload Mode (default):** Type just the command + parameters (e.g., `02` or `4A 01 00`) and the app automatically wraps `00 00 FF LEN LCS D4 <payload> DCS 00` and validates ACK + response checksums.
 * **Raw Mode:** Send arbitrary raw bytes over serial.
@@ -166,7 +163,7 @@ Field532 encodes and decodes all 15 NFC Forum / NFC Tools Pro record types with 
 
 ## 7. Complete PN532 Command Reference
 
-All 32 commands from the NXP PN532 User Manual (UM0701-02) are implemented in [`js/pn532.js`](js/pn532.js):
+All 32 commands from the NXP PN532 User Manual (UM0701-02) are supported:
 
 * **Miscellaneous:** `0x00 Diagnose`, `0x02 GetFirmwareVersion`, `0x04 GetGeneralStatus`, `0x06 ReadRegister`, `0x08 WriteRegister`, `0x0C ReadGPIO`, `0x0E WriteGPIO`, `0x10 SetSerialBaudRate`, `0x12 SetParameters`, `0x14 SAMConfiguration`, `0x16 PowerDown`.
 * **RF Subsystem:** `0x32 RFConfiguration`, `0x58 RFRegulationTest`.
@@ -177,10 +174,10 @@ All 32 commands from the NXP PN532 User Manual (UM0701-02) are implemented in [`
 
 ## 8. Hosting as an Installable PWA
 
-Because the app uses pure ES6 modules with no build step, you can host the repository root (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/`) directly on **GitHub Pages**, **Cloudflare Pages**, **Netlify**, or any HTTPS static server.
+Host the repository files (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/`, `README.md`) on **GitHub Pages**, **Cloudflare Pages**, **Netlify**, or any HTTPS static server.
 
-* `manifest.webmanifest` + `sw.js` make it an **installable offline Progressive Web App** in Chrome and Edge.
-* For single-file static hosting (no separate `js/`/`css/` folders), run:
+* Chrome and Edge will offer to install Field532 as an offline standalone app.
+* To bundle everything into a single HTML file, run:
   ```bash
   python3 build_singlefile.py
   # Produces dist/index.html
@@ -198,7 +195,7 @@ python3 build_binaries.py
 # Produces dist/field532-<os>-<arch>[.exe]
 ```
 
-Because PyInstaller freezes the host operating system's Python runtime, **each OS binary must be built on its target OS**. The repository includes a ready-to-use GitHub Actions workflow at [`.github/workflows/release.yml`](.github/workflows/release.yml) that automatically builds and publishes all four native binaries whenever you push a `v*` tag (or trigger it manually):
+Each OS executable is built on its target platform. Pushing a `v*` tag (or running the release workflow manually in GitHub Actions) automatically builds and publishes all four binaries:
 
 * `field532-macos-arm64` (Apple Silicon)
 * `field532-macos-x86_64` (Intel Mac)
@@ -210,13 +207,13 @@ Because PyInstaller freezes the host operating system's Python runtime, **each O
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (uses Node.js built-in `node:test`, zero npm dependencies):
+Run the automated JavaScript test suite:
 ```bash
 node --test tests/test_web_core.mjs
 ```
 
 ```text
-usb-nfc/
+field532/
 ├── index.html                   # Alpine.js PWA shell
 ├── manifest.webmanifest         # PWA Web App Manifest
 ├── sw.js                        # Offline Service Worker
@@ -243,5 +240,5 @@ usb-nfc/
 
 ## 11. Safety Notes
 
-* **Permanent Write Lock (`Lock0`/`Lock1`/`DLock`/`CC3`):** OTP lock bits can only flip from `0 → 1` and can **never** be undone. The app guards lock operations behind an arming checkbox, a byte preview, a typed `LOCK` confirmation, and an explicit `confirmIrreversible: true` flag in code. Automated tests never run lock operations on real hardware.
-* **`CFGLCK` & `AUTHLIM`:** Password setup intentionally keeps `CFGLCK = 0` so you can always change or remove a password later, and defaults `AUTHLIM = 0` (unlimited attempts) to avoid accidentally locking out a tag.
+* **Permanent Write Lock (`Lock0`/`Lock1`/`DLock`/`CC3`):** OTP lock bits can only flip from `0` to `1` and cannot be undone. Field532 requires arming the lock control, reviewing a byte preview, and typing `LOCK` before writing.
+* **`CFGLCK` & `AUTHLIM`:** Password setup leaves `CFGLCK = 0` so you can change or remove the password later, and defaults `AUTHLIM = 0` (unlimited attempts) to avoid locking out a tag.

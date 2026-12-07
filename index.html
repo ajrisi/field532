@@ -70,7 +70,7 @@
   <div class="card row" x-show="!connected && !welcomeOpen" style="justify-content:space-between;border-color:var(--accent);background:rgba(249,115,22,.07);padding:11px 16px">
     <div style="font-size:13px">
       <b>PN532 not connected.</b>
-      <span class="muted">Plug in your USB PN532 (auto-reconnects if previously granted) or click to grant browser USB serial permission.</span>
+      <span class="muted">Plug in your USB PN532 or click to connect.</span>
     </div>
     <div class="row">
       <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy">Grant USB Permission &amp; Connect</button>
@@ -498,7 +498,7 @@
 
       <div class="card danger-box">
         <h3 style="color:var(--red)">Permanent Write Lock (Irreversible)</h3>
-        <p style="margin-top:0;font-size:12.5px">Making a tag read-only burns OTP lock bits in hardware and <b>cannot be undone</b>. Disabled by default to prevent accidents.</p>
+        <p style="margin-top:0;font-size:12.5px">Making a tag read-only burns OTP lock bits in hardware and <b>cannot be undone</b>.</p>
         <label class="row" style="margin-bottom:10px;font-weight:600">
           <input type="checkbox" x-model="lockArmed" @change="if(lockArmed) fetchLockPreview()">
           I understand this is permanent - arm Lock controls
@@ -524,7 +524,7 @@
         <span>NFC Forum Type 4 Tag Emulation (Phone-Scannable)</span>
         <span class="pill" :class="emulation.running ? 'pill-green' : 'pill-amber'" x-text="emulation.running ? '◉ ACTIVE - Tap phone to PN532' : '○ Idle'"></span>
       </h3>
-      <p class="muted" style="margin-top:0">Emulates an ISO 14443-4 NDEF Type 4 Tag using PN532 <code>TgInitAsTarget</code> / <code>TgGetData</code> / <code>TgSetData</code>. Read any tag or build records on the Write tab, start emulation, and scan your PN532 with an iPhone or Android phone.</p>
+      <p class="muted" style="margin-top:0">Emulates a phone-scannable ISO 14443-4 NDEF Type 4 Tag. Read any tag or build records on the Write tab, start emulation, and tap an iPhone or Android phone to the PN532.</p>
       <div class="grid2">
         <div>
           <div class="field">
@@ -687,9 +687,8 @@
   <!-- ==================== README TAB (LIVE MARKDOWN) ==================== -->
   <div x-show="tab==='readme'">
     <div class="card">
-      <div class="row" style="justify-content:space-between;margin-bottom:12px">
-        <span class="muted" style="font-size:12px">Rendered directly from <code>README.md</code></span>
-        <button class="btn-sm" @click="readmeLoaded=false; loadReadme()">↻ Reload README.md</button>
+      <div class="row" style="justify-content:flex-end;margin-bottom:8px">
+        <button class="btn-sm" @click="readmeLoaded=false; loadReadme()">↻ Reload</button>
       </div>
       <div class="md-body" x-html="readmeHtml || '<p class=muted>Loading README.md…</p>'"></div>
     </div>
@@ -893,7 +892,7 @@
         Try Simulator Mode (No Hardware Needed)
       </button>
       <button class="btn-sm" style="justify-content:center;border:none;background:none;color:var(--muted)" @click="dismissWelcome()">
-        Dismiss (don't show again)
+        Dismiss
       </button>
     </div>
   </div>
@@ -918,7 +917,7 @@
 
     <div x-show="helpModalTab==='about'">
       <p style="margin:0 0 14px;line-height:1.6">
-        <b>Field532</b> is created by <b>Adam Risi</b> for field-ready work with <b>NXP PN532</b> USB NFC controllers. It runs zero-install in Chrome/Edge via Web Serial (as an installable offline PWA) or locally via the Python Serial Bridge, and is released under the MIT license.
+        <b>Field532</b> was created by <b>Adam Risi</b> for install-free work with <b>NXP PN532</b> USB NFC readers. Released under the MIT license.
       </p>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Open Full README Docs</button>
