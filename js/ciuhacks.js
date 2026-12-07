@@ -6,7 +6,7 @@
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
 import {
-  MIFARE_CMD_AUTH_A, MIFARE_CMD_WRITE_16,
+  MIFARE_CMD_AUTH_A, MIFARE_CMD_READ, MIFARE_CMD_WRITE_16,
   fmtHex, parseHex, concatBytes, errorName,
 } from './constants.js';
 import { PN532Error } from './pn532.js';
@@ -169,4 +169,43 @@ export async function writeMagicUid(drv, { mode = 'gen2', uidHex, sakHex = '08',
     level: 'warn', category: 'tag', tx: block0,
   });
   return { mode: 'gen2', uid: fmtHex(block0.slice(0, 4)), bcc: `0x${block0[4].toString(16).toUpperCase().padStart(2, '0')}`, block0Hex: fmtHex(block0) };
+}
+
+/**
+ * Dump all 64 blocks (1024 bytes) of a Gen1a Magic MIFARE Classic 1K card via the 7-bit 0x40/0x43 backdoor
+ * without needing any sector authentication keys.
+ */
+export async function readGen1aBackdoorDump(drv) {
+  const ul = await unlockGen1aMagic(drv);
+  if (!ul.unlocked) throw new PN532Error(`Gen1a backdoor unlock failed: ${ul.reason}`);
+  const out = new Uint8Array(64 * 16);
+  for (let blk = 0; blk < 64; blk++) {
+    const r = await drv.inCommunicateThru(new Uint8Array([MIFARE_CMD_READ, blk]), 500);
+    if (r.status !== 0 || r.data.length < 16) {
+      throw new PN532Error(`Gen1a backdoor read failed at block ${blk}: ${errorName(r.status)}`, r.status);
+    }
+    out.set(r.data.slice(0, 16), blk * 16);
+  }
+  drv.log.add('Dumped 64 blocks (1024B) via Gen1a Magic backdoor', { level: 'tag', category: 'tag' });
+  return out;
+}
+
+/**
+ * Write any 16-byte block on a Gen1a Magic card via the 7-bit 0x40/0x43 backdoor (bypasses sector keys).
+ */
+export async function writeGen1aBlock(drv, blockNum, dataHex) {
+  const data = parseHex(dataHex);
+  if (data.length !== 16) throw new Error('MIFARE Classic block must be exactly 16 bytes (32 hex chars)');
+  const ul = await unlockGen1aMagic(drv);
+  if (!ul.unlocked) throw new PN532Error(`Gen1a backdoor unlock failed: ${ul.reason}`);
+  const w1 = await drv.inCommunicateThru(new Uint8Array([MIFARE_CMD_WRITE_16, blockNum & 0xFF]), 500);
+  if (w1.status !== 0 && (!w1.data.length || (w1.data[0] & 0x0F) !== 0x0A)) {
+    throw new PN532Error(`Gen1a block ${blockNum} write cmd rejected: ${errorName(w1.status)}`);
+  }
+  const w2 = await drv.inCommunicateThru(data, 500);
+  if (w2.status !== 0 && (!w2.data.length || (w2.data[0] & 0x0F) !== 0x0A)) {
+    throw new PN532Error(`Gen1a block ${blockNum} write data failed: ${errorName(w2.status)}`);
+  }
+  drv.log.add(`Wrote block ${blockNum} via Gen1a Magic backdoor`, { level: 'warn', category: 'tag', tx: data });
+  return { block: blockNum, hex: fmtHex(data), mode: 'gen1a' };
 }

@@ -146,8 +146,8 @@ Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Recor
 * **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
 * **MIFARE Classic Custom Keys & Value Blocks:** Save custom 6-byte Key A/B keys for automatic sector scanning, and format, increment, decrement, or restore MIFARE Value Blocks.
 * **MIFARE Ultralight C (3DES Auth `0x1A`):** Authenticate with 2-key 3DES and update keys + `AUTH0`/`AUTH1` pages.
-* **Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer:** Probe the Gen1a 7-bit `0x40` + `0x43` CIU backdoor and rewrite Block 0 (4-byte UID + auto-calculated BCC + SAK + ATQA) on Gen1a and Gen2 (CUID) cards.
-* **Permanent Write Lock (Danger Zone):** Requires arming the control, reviewing the exact lock bytes to be written, and typing `LOCK` to confirm.
+* **Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor:** Probe the Gen1a 7-bit `0x40` + `0x43` CIU backdoor, dump all 64 blocks of a Gen1a card without keys, write any raw MIFARE Classic block (Key A/B or Gen1a backdoor, with sector-trailer safety confirmation), and rewrite Block 0 (4-byte UID + auto-calculated BCC + SAK + ATQA) on Gen1a and Gen2 (CUID) cards.
+* **Permanent Write Lock & Destructive Action Guards:** Every potentially destructive operation (OTP Write Lock, NTAG21x Password/AUTHLIM, Ultralight C 3DES Key, Magic Block 0, MIFARE Sector Trailers, Erase Tag, Register Write, High-Speed Baud Switch, and GPIO Toggle) displays inline safety warnings and explicit confirmation prompts before writing.
 
 ### Emulate Tab (Read → Emulate)
 * Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder), or switch to **FeliCa Target Mode** to emulate any custom 8-byte IDm and 8-byte PMm.
@@ -164,7 +164,8 @@ Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Recor
 * Real-time chronological log of every interaction in plain English, paired with exact `TX →` and `RX ←` hex bytes, byte counts, and round-trip latency (`ms`). Filter by category, search by text or hex, toggle raw byte visibility, or export to JSON.
 
 ### Hardware Tab
-* Run PN532 `Diagnose` self-tests (Comm Line, ROM, RAM, Poll Target, Antenna), `InAutoPoll` multi-protocol scanner, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
+* **Full 12-Point Safe PN532 Device Health Check & Report:** One-click non-destructive diagnostic suite testing HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore (`0x6316`), GPIO read-only, RF carrier toggle, Antenna self-test, `InAutoPoll`, and Target Emulation readiness, with `.txt` and `.json` report export (also runnable from CLI via `python3 pn532_device_check.py`).
+* Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ---

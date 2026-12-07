@@ -547,6 +547,9 @@
     <div class="grid2">
       <div class="card">
         <h3>NTAG21x Password Protection</h3>
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
+          <b>Safety Warning:</b> Record your password and PACK before applying. If you forget the password (or exceed a non-zero <code>AUTHLIM</code>), protected pages can be permanently locked out.
+        </div>
         <div class="grid2" style="gap:10px">
           <div class="field"><label>New Password (4B / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="12345678" class="mono"></div>
           <div class="field"><label>PACK (2B / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="AABB" class="mono"></div>
@@ -638,6 +641,9 @@
 
       <div class="card">
         <h3>MIFARE Ultralight C (3DES Auth 0x1A)</h3>
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
+          <b>Safety Warning:</b> Writing a new 16-byte 3DES key to pages 44-47 with <code>AUTH0 &lt; 48</code> will permanently lock out protected pages if the key is lost.
+        </div>
         <div class="field">
           <label class="tip-label" title="16-byte (32 hex char) 2-key 3DES key used for Ultralight C 0x1A mutual authentication. Default NXP key is 49454D4B41455242214E4143554F5946.">Current 3DES Key (32 hex)</label>
           <input type="text" x-model="ulcForm.keyHex" class="mono">
@@ -655,10 +661,12 @@
       </div>
     </div>
 
-    <!-- Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer -->
+    <!-- Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
     <div class="card">
-      <h3>Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer</h3>
-      <p class="muted" style="margin-top:0">Rewrite Block 0 (4-byte UID + auto-calculated BCC checksum + SAK + ATQA) on UID-changeable MIFARE Classic magic cards. Gen1a uses the PN532 CIU 7-bit 0x40 + 0x43 backdoor; Gen2 (CUID) writes Block 0 via standard Key A auth.</p>
+      <h3>Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer &amp; Raw Block Editor</h3>
+      <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red);font-size:12px">
+        <b>Tag Damage Warning:</b> Writing Block 0 to an OTP FUID card or an incompatible card, or writing corrupt access bits to a sector trailer, can <b>permanently brick the card</b>. BCC is auto-calculated for Block 0.
+      </div>
       <div class="grid2" style="gap:10px">
         <div class="field">
           <label class="tip-label" title="Gen2 (CUID/FUID) accepts standard MIFARE Auth + Write to Block 0. Gen1a (Chinese Magic) uses raw 7-bit 0x40 + 8-bit 0x43 CIU backdoor commands with CRC disabled.">Magic Card Type</label>
@@ -686,9 +694,21 @@
           <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF">
         </div>
       </div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:8px;margin-bottom:14px">
         <button class="btn-blue" @click="probeGen1a()" :disabled="!connected || busy" title="Send the 7-bit 0x40 + 0x43 CIU backdoor sequence to test whether the card on the reader is a Gen1a Magic Card.">Probe Gen1a Backdoor</button>
-        <button class="btn-primary" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
+        <button class="btn-sm" @click="dumpGen1aBackdoor()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) of a Gen1a Magic Card without needing sector keys and open it in the Read tab.">Dump 1K via Gen1a Backdoor</button>
+        <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
+      </div>
+      <div style="border-top:1px solid var(--border);padding-top:12px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B or Gen1a Backdoor)</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input type="number" x-model.number="mfcBlockForm.block" min="1" max="255" style="width:78px" title="Target block number (1-63 for 1K, 1-255 for 4K). Sector trailers require extra confirmation.">
+          <input type="text" x-model="mfcBlockForm.hex" class="mono" style="flex:1;min-width:240px" placeholder="16-byte block data (32 hex chars)" title="Exact 16 bytes (32 hex chars) to write to the target block.">
+          <input type="text" x-model="mfcBlockForm.keyHex" x-show="!mfcBlockForm.useGen1a" class="mono" style="width:130px" placeholder="Key (12 hex)" title="6-byte authentication key (12 hex chars).">
+          <select x-model="mfcBlockForm.keyType" x-show="!mfcBlockForm.useGen1a" style="width:80px"><option value="A">Key A</option><option value="B">Key B</option></select>
+          <label class="row" style="font-size:12px" title="Bypass sector authentication using the Gen1a 7-bit 0x40/0x43 CIU backdoor."><input type="checkbox" x-model="mfcBlockForm.useGen1a"> Gen1a Backdoor</label>
+          <button class="btn-sm btn-primary" @click="writeMifareBlockAction()" :disabled="!connected || busy">Write Block</button>
+        </div>
       </div>
     </div>
   </div>
@@ -777,6 +797,9 @@
           <input type="number" x-model.number="termRawTxLastBits" min="1" max="8" style="width:60px">
         </div>
       </div>
+      <div class="kv" x-show="termMode === 'raw_14443a'" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
+        <b>Low-Level RF Warning:</b> Raw ISO 14443-A mode bypasses PN532 framing protections. Sending raw write/lock frames with CRC disabled can corrupt tags. CIU registers (<code>0x6302</code>/<code>0x6303</code>/<code>0x633D</code>) are automatically restored after every command.
+      </div>
       <div class="row" style="margin-bottom:12px">
         <input type="text" x-model="termHex" @keydown.enter="sendTerminal()" :placeholder="termMode === 'apdu' ? 'APDU hex, e.g. 00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00' : 'Payload hex, e.g. 02 or 4A 01 00'" class="mono" style="flex:1;font-size:14px">
         <button class="btn-primary" @click="sendTerminal()" :disabled="!connected || busy">Send</button>
@@ -838,6 +861,34 @@
 
   <!-- ==================== HARDWARE TAB ==================== -->
   <div x-show="tab==='hardware'">
+    <!-- Full 12-Point Safe PN532 Device Check & Diagnostic Report -->
+    <div class="card">
+      <h3>
+        <span>PN532 Full Device Health Check &amp; Diagnostic Report (100% Safe)</span>
+        <div class="row">
+          <span class="pill" x-show="selfTestReport" :class="selfTestReport && selfTestReport.verdict === 'PASS' ? 'pill-green' : (selfTestReport && selfTestReport.verdict === 'FAIL' ? 'pill-red' : 'pill-amber')" x-text="selfTestReport ? (selfTestReport.verdict + ' (' + selfTestReport.summary.passed + '/' + selfTestReport.summary.total + ')') : ''"></span>
+          <button class="btn-sm" x-show="selfTestReport" @click="exportSelfTestReport('txt')">Export .txt</button>
+          <button class="btn-sm" x-show="selfTestReport" @click="exportSelfTestReport('json')">Export .json</button>
+          <button class="btn-primary" @click="runDeviceCheck()" :disabled="!connected || busy">
+            <span x-text="selfTestRunning ? 'Running 12-Point Check…' : '▶ Run Full PN532 Device Check'"></span>
+          </button>
+        </div>
+      </h3>
+      <p class="muted" style="margin-top:0">Safely tests all 12 PN532 subsystems (HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore, GPIO read-only, RF carrier toggle, Antenna self-test, InAutoPoll, and Target Emulation readiness). Never writes to any tag, never toggles GPIO outputs, and restores all registers automatically.</p>
+      <template x-if="selfTestReport">
+        <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-top:8px">
+          <template x-for="c in selfTestReport.checks" :key="c.id">
+            <div style="display:grid;grid-template-columns:72px 240px 1fr 68px;gap:10px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--border);font-size:12px">
+              <span class="pill" :class="c.status === 'pass' ? 'pill-green' : (c.status === 'fail' ? 'pill-red' : 'pill-amber')" x-text="c.status.toUpperCase()"></span>
+              <span style="font-weight:600" x-text="c.name"></span>
+              <span class="mono muted" x-text="c.detail"></span>
+              <span class="mono muted" style="text-align:right" x-text="c.ms + 'ms'"></span>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+
     <div class="grid2">
       <div class="card">
         <h3>Diagnostics &amp; Multi-Protocol Poll</h3>
@@ -864,7 +915,7 @@
           <input type="text" x-model="regAddr" placeholder="Addr 6302" class="mono" style="width:110px">
           <input type="text" x-model="regVal" placeholder="Val 80" class="mono" style="width:85px">
           <button @click="readReg()" :disabled="!connected || busy">Read Reg</button>
-          <button @click="writeReg()" :disabled="!connected || busy">Write Reg</button>
+          <button class="btn-danger" @click="writeReg()" :disabled="!connected || busy" title="Caution: writing invalid CIU/SFR registers can hang the PN532 until power-cycled.">Write Reg</button>
         </div>
         <div class="row">
           <label style="font-size:12px">MaxRetries:</label><input type="number" x-model.number="rfRetries" min="0" max="255" style="width:75px">
@@ -904,6 +955,9 @@
         </div>
         <div class="field" style="margin-top:12px">
           <label class="tip-label" title="Sends PN532 SetSerialBaudRate (0x10) to speed up HSU serial dumps (4K MIFARE, NTAG216, DESFire). After switching, reconnect the serial transport at the matching baud rate.">High-Speed HSU Baud Rate (SetSerialBaudRate 0x10)</label>
+          <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+            <b>Device Warning:</b> Switching baud rate takes effect immediately on the PN532. If your USB-UART bridge does not match, unplug and replug the PN532 to reset back to 115,200 bps.
+          </div>
           <div class="row">
             <select x-model.number="hsBaud" style="flex:1">
               <option value="115200">115,200 bps (Default)</option>
@@ -911,7 +965,7 @@
               <option value="460800">460,800 bps (4x)</option>
               <option value="921600">921,600 bps (8x Max)</option>
             </select>
-            <button class="btn-sm btn-blue" @click="applyHighSpeedBaud()" :disabled="!connected || busy">Switch Baud</button>
+            <button class="btn-sm btn-danger" @click="applyHighSpeedBaud()" :disabled="!connected || busy">Switch Baud</button>
           </div>
         </div>
       </div>

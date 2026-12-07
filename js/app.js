@@ -17,7 +17,8 @@ import { renderMarkdown } from './markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS } from './ndefdocs.js';
 import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
-import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid } from './ciuhacks.js';
+import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
+import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -97,6 +98,7 @@ window.pn532App = function () {
     vbForm: { block: 4, value: 100, backupAddr: 4, delta: 10, keyHex: 'FFFFFFFFFFFF', keyType: 'A' },
     ulcForm: { keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, auth0: 48, auth1: 0, activeForReadWrite: false },
     magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF' },
+    mfcBlockForm: { block: 4, hex: '00000000000000000000000000000000', keyHex: 'FFFFFFFFFFFF', keyType: 'A', useGen1a: false },
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
@@ -137,6 +139,8 @@ window.pn532App = function () {
     rfGainCode: 0x40,
     rfGainLabel: '',
     hsBaud: 115200,
+    selfTestRunning: false,
+    selfTestReport: null,
 
     // PWA Install
     installPrompt: null,
@@ -688,6 +692,7 @@ window.pn532App = function () {
     },
 
     async eraseTag() {
+      if (!window.confirm('WARNING: Erase Tag will overwrite all user memory pages on the tag with zeros. Continue?')) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -698,6 +703,11 @@ window.pn532App = function () {
     },
 
     async setPassword() {
+      const limNote = this.pwdForm.authLimit > 0
+        ? `\nAUTHLIM=${this.pwdForm.authLimit}: Exceeding ${this.pwdForm.authLimit} wrong password attempts will PERMANENTLY LOCK OUT this tag!`
+        : '';
+      const msg = `WARNING: Setting NTAG21x password protection.\n\nPWD: ${this.pwdForm.password}\nPACK: ${this.pwdForm.pack}\nAUTH0 start page: ${this.pwdForm.auth0}\nProtect Reads: ${this.pwdForm.protectRead ? 'YES' : 'NO'}${limNote}\n\nIf you forget this password, protected pages cannot be recovered. Continue?`;
+      if (!window.confirm(msg)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -751,6 +761,7 @@ window.pn532App = function () {
       localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
     },
     async formatValueBlock() {
+      if (!window.confirm(`WARNING: Format MIFARE Classic Block ${this.vbForm.block} as a Value Block with initial value ${this.vbForm.value}? Existing data in this block will be overwritten.`)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -758,6 +769,28 @@ window.pn532App = function () {
           backupAddr: this.vbForm.backupAddr, keyHex: this.vbForm.keyHex, keyType: this.vbForm.keyType,
         });
         this.notify(`Formatted Block ${r.block} as Value Block = ${r.value}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async writeMifareBlockAction() {
+      const blk = this.mfcBlockForm.block;
+      const isTrailer = (blk < 128 && blk % 4 === 3) || (blk >= 128 && (blk - 128) % 16 === 15);
+      const warn = isTrailer
+        ? `DANGER: Block ${blk} is a SECTOR TRAILER! Writing invalid access bits (C1/C2/C3) will PERMANENTLY LOCK OUT this sector.\n\nProceed with writing ${this.mfcBlockForm.hex}?`
+        : `WARNING: Overwrite MIFARE Classic Block ${blk} (${this.mfcBlockForm.useGen1a ? 'Gen1a Backdoor' : 'Key ' + this.mfcBlockForm.keyType}) with:\n${this.mfcBlockForm.hex}\n\nContinue?`;
+      if (!window.confirm(warn)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        if (this.mfcBlockForm.useGen1a) {
+          const r = await writeGen1aBlock(driver, blk, this.mfcBlockForm.hex);
+          this.notify(`Wrote Block ${r.block} via Gen1a Backdoor`);
+        } else {
+          const r = await tags.writeMifareBlock(blk, this.mfcBlockForm.hex, {
+            keyHex: this.mfcBlockForm.keyHex, keyType: this.mfcBlockForm.keyType, allowTrailer: isTrailer,
+          });
+          this.notify(`Wrote MIFARE Block ${r.block}`);
+        }
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -775,6 +808,8 @@ window.pn532App = function () {
 
     // MIFARE Ultralight C 3DES
     async setUltralightCKey() {
+      const msg = `WARNING: Updating MIFARE Ultralight C 3DES Key (pages 44-47) and AUTH0=${this.ulcForm.auth0}, AUTH1=${this.ulcForm.auth1}.\n\nIf you lose the new 3DES key (${this.ulcForm.newKeyHex}), protected pages will be PERMANENTLY INACCESSIBLE. Continue?`;
+      if (!window.confirm(msg)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -787,7 +822,7 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
 
-    // Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer
+    // Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Backdoor Dump
     async probeGen1a() {
       await this._stopEmuIfRunning();
       this.busy = true;
@@ -797,7 +832,20 @@ window.pn532App = function () {
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
+    async dumpGen1aBackdoor() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const raw1k = await readGen1aBackdoorDump(driver);
+        this.lastTag = importRawBinary(raw1k, 'gen1a-backdoor.mfd');
+        this.tab = 'read';
+        this.notify(`Dumped 64 blocks via Gen1a backdoor (UID=${this.lastTag.uid})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
     async writeMagicBlock0() {
+      const msg = `DANGER: Rewriting Block 0 on a ${this.magicForm.mode.toUpperCase()} Magic Card!\n\nNew UID: ${this.magicForm.uidHex}\nSAK: ${this.magicForm.sakHex}  ATQA: ${this.magicForm.atqaHex}\n(BCC checksum is auto-calculated)\n\nWriting Block 0 to an OTP FUID card or an incompatible card can PERMANENTLY BRICK the card. Continue?`;
+      if (!window.confirm(msg)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -1054,9 +1102,11 @@ window.pn532App = function () {
       } catch (e) { this.notify(e.message, 'err'); }
     },
     async writeReg() {
+      const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
+      const v = parseInt(this.regVal.replace(/^0x/i, ''), 16);
+      const msg = `WARNING: Writing PN532 hardware register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}.\n\nWriting invalid CIU or SFR registers can hang the PN532 until power-cycled or put the RF transmitter out of spec. Continue?`;
+      if (!window.confirm(msg)) return;
       try {
-        const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
-        const v = parseInt(this.regVal.replace(/^0x/i, ''), 16);
         await driver.writeRegister([[a, v]]);
         this.hwResult = `Wrote Register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}`;
       } catch (e) { this.notify(e.message, 'err'); }
@@ -1067,6 +1117,7 @@ window.pn532App = function () {
     },
     async toggleGpioP3(bit) {
       if (!this.gpio) return;
+      if (!window.confirm(`WARNING: Toggle PN532 GPIO pin P3${bit}? Only toggle GPIO pins if you know what is electrically connected to P3${bit}.`)) return;
       try {
         await driver.writeGPIO(this.gpio.p3 ^ (1 << bit), null);
         this.gpio = await driver.readGPIO();
@@ -1089,12 +1140,36 @@ window.pn532App = function () {
       } catch (e) { this.notify(e.message, 'err'); }
     },
     async applyHighSpeedBaud() {
+      const msg = `WARNING: Switching PN532 HSU serial baud rate to ${this.hsBaud} bps.\n\nIf your USB-to-UART adapter does not support ${this.hsBaud} bps or you do not reconnect at the matching baud rate, communication will drop until you unplug and replug the PN532. Continue?`;
+      if (!window.confirm(msg)) return;
       try {
         await driver.setSerialBaudRate(this.hsBaud);
         this.baudrate = this.hsBaud;
         this.hwResult = `PN532 SetSerialBaudRate -> ${this.hsBaud} bps`;
         this.notify(`PN532 switched to ${this.hsBaud} bps (reconnect serial if needed)`, 'info');
       } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async runDeviceCheck() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      this.selfTestRunning = true;
+      try {
+        this.selfTestReport = await runPn532SelfTest(driver);
+        const v = this.selfTestReport.verdict;
+        this.notify(`PN532 Device Check: ${v} (${this.selfTestReport.summary.passed}/${this.selfTestReport.summary.total} passed)`, v === 'FAIL' ? 'err' : 'ok');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally {
+        this.selfTestRunning = false;
+        this.busy = false;
+      }
+    },
+    exportSelfTestReport(fmt = 'txt') {
+      if (!this.selfTestReport) return;
+      if (fmt === 'json') {
+        this.downloadBlob(JSON.stringify(this.selfTestReport, null, 2), 'pn532-device-report.json', 'application/json');
+      } else {
+        this.downloadBlob(formatSelfTestReport(this.selfTestReport), 'pn532-device-report.txt', 'text/plain');
+      }
     },
   };
 };

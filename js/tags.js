@@ -578,8 +578,10 @@ export class TagManager {
         const dataBlks = sec < 32 ? 3 : 15;
         let authed = false;
         for (const key of keys) {
-          const { status } = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
-          if (status === 0) { authed = true; break; }
+          const rA = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
+          if (rA.status === 0) { authed = true; break; }
+          const rB = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_B, firstBlk]), key, uid4));
+          if (rB.status === 0) { authed = true; break; }
         }
         if (!authed) throw new PN532Error(`MIFARE Classic authentication failed on sector ${sec}`);
         for (let b = 0; b < dataBlks && offset < tlv.length; b++) {
@@ -818,6 +820,27 @@ export class TagManager {
     await this._type2WritePage(t.tg, 43, new Uint8Array([auth1 & 0x01, 0x00, 0x00, 0x00]));
     this.drv.log.add(`Updated Ultralight C 3DES key & AUTH0=${auth0}, AUTH1=${auth1}`, { level: 'warn', category: 'tag' });
     return { chip: 'MIFARE Ultralight C', uid: fmtHex(t.uid), auth0, auth1 };
+  }
+
+  async writeMifareBlock(blockNum, dataHex, { keyHex = 'FFFFFFFFFFFF', keyType = 'A', allowTrailer = false } = {}) {
+    const data = parseHex(dataHex);
+    if (data.length !== 16) throw new Error('MIFARE Classic block must be exactly 16 bytes (32 hex chars)');
+    const isTrailer = (blockNum < 128 && blockNum % 4 === 3) || (blockNum >= 128 && (blockNum - 128) % 16 === 15);
+    if (blockNum === 0) throw new PN532Error('Refusing to overwrite Block 0 here; use the Magic Card Block 0 Writer');
+    if (isTrailer && !allowTrailer) {
+      throw new PN532Error(`Refusing to overwrite sector trailer (block ${blockNum}) without explicit confirmation (corrupt access bits permanently lock the sector)`);
+    }
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No MIFARE Classic tag detected');
+    const t = targets[0];
+    const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+    const authCmd = keyType === 'B' ? MIFARE_CMD_AUTH_B : MIFARE_CMD_AUTH_A;
+    const auth = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([authCmd, blockNum]), parseHex(keyHex), uid4));
+    if (auth.status !== 0) throw new PN532Error(`MIFARE Auth ${keyType} failed on block ${blockNum}`);
+    const wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blockNum]), data));
+    if (wr.status !== 0) throw new PN532Error(`MIFARE block ${blockNum} write failed: ${errorName(wr.status)}`, wr.status);
+    this.drv.log.add(`Wrote MIFARE Classic block ${blockNum}`, { level: 'tag', category: 'tag', tx: data });
+    return { block: blockNum, hex: fmtHex(data), isTrailer };
   }
 
   async formatValueBlock(blockNum, initialValue, { backupAddr = 0, keyHex = 'FFFFFFFFFFFF', keyType = 'A' } = {}) {

@@ -301,7 +301,7 @@ export class MockPN532Transport extends BufferedTransport {
   constructor(tag = new MockNTAG215()) {
     super('Simulator (Mock PN532)');
     this.tag = tag;
-    this.registers = { 0x6302: 0x80, 0x6303: 0x80 };
+    this.registers = { 0x6302: 0x80, 0x6303: 0x80, 0x6316: 0x48, 0x633D: 0x00 };
     this.gpio = { p3: 0x01, p7: 0x00, i0i1: 0x00 };
     this.rfField = true;
     this.tgApduQueue = [];

@@ -16,7 +16,8 @@ import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from '../js/des3.js';
 import { inspectDesfire, parseSunParameters } from '../js/desfire.js';
 import { decodeStatusWord, parseBerTlv, inspectEmvPpse } from '../js/iso7816.js';
-import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, CIU_RF_CFG, CIU_TX_MODE, CIU_RX_MODE, CIU_BIT_FRAMING } from '../js/ciuhacks.js';
+import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock, CIU_RF_CFG, CIU_TX_MODE, CIU_RX_MODE, CIU_BIT_FRAMING } from '../js/ciuhacks.js';
+import { runPn532SelfTest, formatSelfTestReport } from '../js/selftest.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
@@ -824,5 +825,138 @@ describe('v1.1.0 Suite 7: PN532 CIU Power Tricks & FeliCa IDm Emulation', () => 
     assert.ok(seenFelicaParams);
     assert.equal(fmtHex(seenFelicaParams.slice(0, 8)), '01 FE 11 22 33 44 55 66');
     assert.equal(fmtHex(seenFelicaParams.slice(8, 16)), '01 02 03 04 05 06 07 08');
+  });
+});
+
+describe('v1.1.0 Suite 8: Blind-Spot Coverage & 12-Point Safe PN532 Device Self-Test', () => {
+  it('writes NDEF to Type 4 (ISO 14443-4 UPDATE BINARY), verifies single-page & erase safety guards', async () => {
+    // 1. Type 4 NDEF write (SELECT NDEF App -> SELECT E104 -> UPDATE BINARY)
+    const mem = new Uint8Array(256);
+    const t4 = new MockPN532Transport(null);
+    const origW = t4.write.bind(t4);
+    t4.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        t4._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x03, 0x44, 0x20, 0x04]), parseHex('12345678')));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const apdu = p.payload.slice(2);
+        if (apdu[1] === 0xA4) { t4._enqueue(cmd, parseHex('009000')); return; }
+        if (apdu[1] === 0xD6) {
+          const off = (apdu[2] << 8) | apdu[3];
+          const lc = apdu[4];
+          mem.set(apdu.slice(5, 5 + lc), off);
+          t4._enqueue(cmd, parseHex('009000'));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv4 = new PN532Driver();
+    await drv4.connect(t4);
+    const mgr4 = new TagManager(drv4);
+    const w4 = await mgr4.writeNdef([{ kind: 'text', lang: 'en', text: 'Type4 OK' }]);
+    assert.ok(w4.chip.includes('Type 4'));
+    const nlen = (mem[0] << 8) | mem[1];
+    assert.equal(decodeRecords(mem.slice(2, 2 + nlen))[0].text, 'Type4 OK');
+
+    // 2. Type 2 writeSinglePage protection + eraseTag
+    const t2 = new MockPN532Transport(new MockNTAG215());
+    const drv2 = new PN532Driver();
+    await drv2.connect(t2);
+    const mgr2 = new TagManager(drv2);
+    await assert.rejects(() => mgr2.writeSinglePage(0, 'AABBCCDD'), PN532Error);
+    await assert.rejects(() => mgr2.writeSinglePage(3, 'AABBCCDD'), PN532Error);
+    await mgr2.writeSinglePage(10, '11223344');
+    const er = await mgr2.eraseTag({ formatNdef: true });
+    assert.equal(er.formatted, true);
+    const afterErase = await mgr2.readTag();
+    assert.equal(afterErase.records.length, 0);
+  });
+
+  it('covers Gen2 CUID Block 0 write, Gen1a backdoor dump/write, MIFARE trailer guard & writable Type 4 emulation', async () => {
+    // 1. buildBlock0 validation
+    assert.throws(() => buildBlock0('010203'), /4-byte UID/);
+    assert.throws(() => buildBlock0('01020304', '0808'), /SAK/);
+    assert.throws(() => buildBlock0('01020304', '08', '04'), /ATQA/);
+
+    // 2. MIFARE Classic Gen2 Block 0 + writeMifareBlock trailer guard + Gen1a backdoor dump/write
+    const blocks = Array.from({ length: 64 }, (_, i) => new Uint8Array(16).fill(i));
+    blocks[0].set(parseHex('11223344'), 0);
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x08, 0x04]), parseHex('11223344')));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[0] === 0x60 || d[0] === 0x61) { t._enqueue(cmd, new Uint8Array([0x00])); return; }
+        if (d[0] === 0xA0) { blocks[d[1]] = d.slice(2, 18); t._enqueue(cmd, new Uint8Array([0x00])); return; }
+      }
+      if (cmd === CMD_IN_COMMUNICATE_THRU) {
+        const d = p.payload.slice(1);
+        if (d[0] === 0x30) { t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), blocks[d[1]])); return; }
+        t._enqueue(cmd, new Uint8Array([0x00, 0x0A]));
+        return;
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    // Gen2 CUID Block 0 write
+    const g2 = await writeMagicUid(drv, { mode: 'gen2', uidHex: 'CAFEBABE', sakHex: '08', atqaHex: '0400' });
+    assert.equal(g2.mode, 'gen2');
+    assert.ok(equalBytes(blocks[0].slice(0, 4), parseHex('CAFEBABE')));
+
+    // MIFARE writeMifareBlock safety guard on Block 0 and sector trailer (Block 7)
+    await assert.rejects(() => mgr.writeMifareBlock(0, '00'.repeat(16)), PN532Error);
+    await assert.rejects(() => mgr.writeMifareBlock(7, '00'.repeat(16)), PN532Error);
+    const wb = await mgr.writeMifareBlock(4, 'AA'.repeat(16));
+    assert.equal(wb.block, 4);
+
+    // Gen1a backdoor dump + block write
+    const dump = await readGen1aBackdoorDump(drv);
+    assert.equal(dump.length, 1024);
+    const gw = await writeGen1aBlock(drv, 5, 'BB'.repeat(16));
+    assert.equal(gw.block, 5);
+
+    // Writable Type 4 CardEmulator UPDATE BINARY
+    const emu = new CardEmulator(drv);
+    emu.writable = true;
+    const st = { selected: 'ndef' };
+    const newNdef = encodeRecords([{ kind: 'text', lang: 'en', text: 'PhoneWrote' }]);
+    const fullFile = concatBytes(new Uint8Array([(newNdef.length >> 8) & 0xFF, newNdef.length & 0xFF]), newNdef);
+    const updApdu = concatBytes(new Uint8Array([0x00, 0xD6, 0x00, 0x00, fullFile.length]), fullFile);
+    const updResp = emu.handleApdu(updApdu, st);
+    assert.equal(fmtHex(updResp), '90 00');
+    assert.equal(decodeRecords(emu.ndefBytes)[0].text, 'PhoneWrote');
+  });
+
+  it('runs the full 12-point safe PN532 hardware self-test and formats a complete diagnostic report', async () => {
+    const t = new MockPN532Transport(new MockNTAG215());
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const origRfCfg = t.registers[CIU_RF_CFG];
+    const report = await runPn532SelfTest(drv);
+    assert.equal(report.verdict, 'PASS');
+    assert.equal(report.summary.total, 12);
+    assert.equal(report.summary.passed, 12);
+    assert.equal(report.summary.failed, 0);
+    // Verify CIU_RFCfg was restored to its exact original value
+    assert.equal(t.registers[CIU_RF_CFG], origRfCfg);
+    const txt = formatSelfTestReport(report);
+    assert.ok(txt.includes('PN532 Hardware Diagnostic & Self-Test Report'));
+    assert.ok(txt.includes('Verdict   : PASS'));
+    assert.ok(txt.includes('[PASS] Diagnose Internal ROM Test (0x01)'));
   });
 });
