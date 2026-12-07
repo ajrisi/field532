@@ -16,24 +16,106 @@ import { sendRawIso14443A, unlockGen1aMagic } from './ciuhacks.js';
 import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac, verifyNxpOriginalitySignature } from './crypto_extra.js';
 
 // =============================================================================
-// 1. APPLE ECP (ENHANCED CONTACTLESS POLLING) FRAME INJECTOR
+// 1. APPLE ECP 1.0 & ECP 2.0 (ENHANCED CONTACTLESS POLLING) TOOLING & DECODER
 // =============================================================================
 
 export const APPLE_ECP_PRESETS = [
-  { id: 'transit', name: 'Express Transit (Generic)', hex: '6A 02 C8 01 00 03 00 02 79 00 00 00 00 00 00', desc: 'Wakes Apple Wallet Express Transit on nearby iPhone/Watch' },
-  { id: 'vas', name: 'Apple Pay VAS', hex: '6A 01 00 00 02', desc: 'Value Added Services / Wallet pass wakeup frame' },
-  { id: 'gymkit', name: 'Apple GymKit', hex: '6A 02 C8 01 00 03 00 00 00 00 00 00 00 00 00', desc: 'Apple Watch GymKit NFC pairing wakeup frame' },
-  { id: 'access', name: 'HomeKey / Access Badge', hex: '6A 02 C8 01 00 03 02 03 00 00 00 00 00 00 00', desc: 'Apple Wallet contactless access / student ID wakeup frame' },
+  { id: 'transit', name: 'ECP 2.0 - Express Transit (Generic)', hex: '6A 02 C8 01 00 03 00 02 79 00 00 00 00 00 00', desc: 'Wakes Apple Wallet Express Transit on nearby iPhone/Watch' },
+  { id: 'suica', name: 'ECP 2.0 - Express Transit (Suica / PASMO)', hex: '6A 02 C8 01 00 03 00 02 03 00 00 00 00 00 00', desc: 'Japanese FeliCa Express Transit wakeup frame (TCI 030000)' },
+  { id: 'clipper', name: 'ECP 2.0 - Express Transit (Clipper)', hex: '6A 02 C8 01 00 03 00 02 03 04 00 00 00 00 00', desc: 'Bay Area Clipper Express Transit wakeup frame' },
+  { id: 'omny', name: 'ECP 2.0 - Open-Loop EMV Transit (OMNY)', hex: '6A 02 C8 01 00 03 00 01 00 00 00 00 00 00 00', desc: 'EMV open-loop Express Transit terminal frame' },
+  { id: 'homekey', name: 'ECP 2.0 - Apple HomeKey / Access', hex: '6A 02 C8 01 00 03 02 06 00 00 00 00 00 00 00', desc: 'Wakes Apple Wallet HomeKey / Express Access passes' },
+  { id: 'student', name: 'ECP 2.0 - Student / Corporate ID', hex: '6A 02 C8 01 00 03 02 03 00 00 00 00 00 00 00', desc: 'Wakes Apple Wallet Student ID / Corporate Access badges' },
+  { id: 'carkey', name: 'ECP 2.0 - CCC Digital Car Key', hex: '6A 02 C8 01 00 03 02 01 00 00 00 00 00 00 00', desc: 'Car Connectivity Consortium Digital Key Express wakeup' },
+  { id: 'gymkit', name: 'ECP 2.0 - Apple GymKit', hex: '6A 02 C8 01 00 03 00 00 00 00 00 00 00 00 00', desc: 'Apple Watch GymKit NFC pairing wakeup frame' },
+  { id: 'vas', name: 'ECP 1.0 - Apple Pay VAS Only', hex: '6A 01 00 00 02', desc: 'Legacy ECP 1.0 Value Added Services loyalty/pass wakeup' },
+  { id: 'vas_emv', name: 'ECP 1.0 - Apple Pay VAS + EMV', hex: '6A 01 00 00 01', desc: 'Legacy ECP 1.0 combined VAS + Payment terminal wakeup' },
 ];
+
+export const ECP2_TERMINAL_TYPES = {
+  0x00: 'Payment / Transit / GymKit',
+  0x01: 'Transit (Legacy)',
+  0x02: 'Access / HomeKey / CarKey / Student ID',
+};
+
+export const ECP2_SUBTYPES = {
+  '00:00': 'GymKit / Generic',
+  '00:01': 'Open-Loop EMV Transit',
+  '00:02': 'Closed-Loop Express Transit (TCI)',
+  '02:01': 'CCC Digital Car Key',
+  '02:03': 'Student / Corporate Access Badge',
+  '02:06': 'Apple HomeKey Smart Lock',
+};
+
+export function buildAppleEcp2Frame({ terminalType = 0x02, subType = 0x06, tciHex = '000000' } = {}) {
+  const tci = parseHex(tciHex);
+  const tci3 = new Uint8Array(3);
+  tci3.set(tci.slice(0, 3));
+  const frame = concatBytes(
+    new Uint8Array([0x6A, 0x02, 0xC8, 0x01, 0x00, 0x03, terminalType & 0xFF, subType & 0xFF]),
+    tci3,
+    new Uint8Array([0x00, 0x00, 0x00, 0x00]),
+  );
+  return fmtHex(frame);
+}
+
+export function decodeAppleEcpFrame(hex) {
+  const b = parseHex(hex);
+  if (b.length < 5 || b[0] !== 0x6A) {
+    return { valid: false, summary: 'Not an Apple ECP frame (must begin with 0x6A and be >=5 bytes)' };
+  }
+  const ver = b[1];
+  if (ver === 0x01) {
+    const modes = { 0x00: 'EMV Payment Only', 0x01: 'VAS + EMV Payment', 0x02: 'VAS Only' };
+    return {
+      valid: true,
+      version: 'ECP 1.0',
+      summary: `ECP 1.0 | Mode=0x${b[4].toString(16).padStart(2, '0')} (${modes[b[4]] || 'Custom'}) | Length=${b.length}B`,
+    };
+  }
+  if (ver === 0x02 && b.length >= 11) {
+    const tt = b[6];
+    const st = b[7];
+    const key = `${tt.toString(16).padStart(2, '0')}:${st.toString(16).padStart(2, '0')}`;
+    const tci = fmtHexCompact(b.slice(8, 11));
+    return {
+      valid: true,
+      version: 'ECP 2.0',
+      terminalType: ECP2_TERMINAL_TYPES[tt] || `0x${tt.toString(16).toUpperCase()}`,
+      subType: ECP2_SUBTYPES[key] || `0x${st.toString(16).toUpperCase()}`,
+      tci,
+      summary: `ECP 2.0 | ${ECP2_SUBTYPES[key] || `Type 0x${tt.toString(16)}/0x${st.toString(16)}`} | TCI=${tci} | ${b.length}B`,
+    };
+  }
+  return { valid: true, version: `ECP v${ver}`, summary: `Apple ECP v${ver} (${b.length}B)` };
+}
 
 export async function sendAppleEcpFrame(drv, hexOrPresetId = 'transit') {
   const preset = APPLE_ECP_PRESETS.find((p) => p.id === hexOrPresetId);
   const frameHex = preset ? preset.hex : hexOrPresetId;
-  // Ensure RF field is active and transmit raw ISO 14443-A frame with standard CRC_A
   if (!drv.rfFieldOn) await drv.setRfField(true);
   const res = await sendRawIso14443A(drv, frameHex, { txCrc: true, rxCrc: true, txLastBits: 8 });
-  drv.log.add(`Apple ECP TX (${preset ? preset.name : 'Custom'}): ${frameHex}`, { level: 'info', category: 'pn532' });
-  return { name: preset ? preset.name : 'Custom ECP', frameHex, ...res };
+  const decoded = decodeAppleEcpFrame(frameHex);
+  drv.log.add(`Apple ECP TX (${preset ? preset.name : decoded.version || 'Custom'}): ${frameHex}`, { level: 'info', category: 'pn532' });
+  return { name: preset ? preset.name : (decoded.version || 'Custom ECP'), frameHex, decoded, ...res };
+}
+
+/**
+ * Perform a real Apple Express Mode wakeup + ISO 14443-A poll cycle:
+ * sends the ECP frame via InCommunicateThru, then immediately polls InListPassiveTarget
+ * to capture the woken iPhone/Apple Watch UID, ATQA, and SAK.
+ */
+export async function sendEcpAndPollCycle(drv, frameHex) {
+  await sendAppleEcpFrame(drv, frameHex);
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 250).catch(() => []);
+  if (!targets.length) return { wokeDevice: false, uid: '', sak: '', atqa: '' };
+  const t = targets[0];
+  return {
+    wokeDevice: true,
+    uid: fmtHex(t.uid),
+    atqa: fmtHex(t.atqa),
+    sak: `0x${(t.sak ?? 0).toString(16).toUpperCase().padStart(2, '0')}`,
+  };
 }
 
 // =============================================================================

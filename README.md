@@ -181,7 +181,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **Zero-Arduino USB-to-GPIO Automation:** Fires `P30–P35` hardware rules automatically on tag UID entry.
 * **Smartcard Hardware TRNG Entropy Harvester:** Harvests certified hardware random bytes (`RndB`) from any DESFire / NTAG 424 DNA / Ultralight C card with no key required.
 * **RF Coupling Benchmarker, Wallet Shielding Tester & NTAG 213 TT Tamper Inspector:** Benchmarks tag coupling across `33–48 dB`, tests RFID-blocking wallets / stacked-card clashes at `48 dB`, and reads NTAG 213 TT physical tamper-loop continuity (`0xA4`).
-* **Strange Labs Pack:** Apple ECP Wallet wakeup injector, Post-`0xFE` AES-128 Steganographic Dead-Drop Vault, YubiKey/FIDO2/PIV/OpenPGP/ePassport & Silicon Forensics Scanner, FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`), Dynamic Next-Payload-Per-Tap Emulator, Dual-Card Launch Key (`MaxTg=2`), and **Harmonic FM/AM Transmitter (94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 Framed Data Packets) + Passive Receiver/Decoder**.
+* **Strange Labs Pack:** Complete **Apple ECP 1.0 & 2.0** Wallet/Express Transit/HomeKey/CarKey/GymKit builder, decoder & live wakeup poll loop; Post-`0xFE` AES-128 Steganographic Dead-Drop Vault; **Peak Multi-Layer Forensics Scanner** (timing/jitter, rotating UID, ISO 7816-6 vendor, ECDSA `0x3C`, hidden data, Gen1a/BCC, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey, Calypso + `.txt`/`.json` report); FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`); Dynamic Next-Payload-Per-Tap Emulator; Dual-Card Launch Key (`MaxTg=2`); and **Harmonic FM/AM Transmitter (94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 Framed Data Packets) + Passive Receiver/Decoder**.
 
 ---
 
@@ -231,7 +231,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (41 tests across 18 suites):
+Run the automated JavaScript test suite (43 tests across 19 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -245,10 +245,11 @@ python3 pn532_device_check.py
 field532/
 ├── index.html                   # Alpine.js PWA shell (offline-ready)
 ├── manifest.webmanifest         # PWA Web App Manifest
-├── sw.js                        # Offline Service Worker (precaches app shell + Alpine.js)
+├── sw.js                        # Offline Service Worker (100% air-gapped; zero external CDNs)
 ├── css/studio.css               # Light/dark theme & inspector styles
 ├── icons/                       # SVG + 192px/512px PNG + ICNS/ICO icons
 ├── js/
+│   ├── vendor/alpine.min.js     # Locally vendored Alpine.js 3.14.8 (100% offline-ready)
 │   ├── constants.js             # PN532 opcodes, error codes, chip profiles, URI prefixes
 │   ├── logger.js                # Human-readable & raw TX/RX byte logger
 │   ├── pn532.js                 # Complete NXP UM0701-02 HSU driver (all 32 opcodes)
@@ -266,6 +267,7 @@ field532/
 │   ├── labs_strange.js          # Layer 3 Strange Labs: ECP, stego vault, forensics, transit, dual-key
 │   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
+│   ├── forensics.js             # Peak read-only multi-layer silicon/timing/applet forensics engine
 │   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine
 │   ├── ndefdocs.js              # Complete NDEF modal & per-field hover documentation
@@ -275,7 +277,7 @@ field532/
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (34 tests)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (43 tests)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

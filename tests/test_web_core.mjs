@@ -27,10 +27,12 @@ import {
   benchmarkRfCoupling, readTagTamperStatus, testWalletShielding,
 } from '../js/labs.js';
 import {
-  sendAppleEcpFrame, packStegoVault, unpackStegoVault, writeStegoVaultToTag, readStegoVaultFromTag,
+  APPLE_ECP_PRESETS, buildAppleEcp2Frame, decodeAppleEcpFrame, sendAppleEcpFrame, sendEcpAndPollCycle,
+  packStegoVault, unpackStegoVault, writeStegoVaultToTag, readStegoVaultFromTag,
   scanSmartcardAppletsAndForensics, decodeFeliCaTransitBlock, readFeliCaTransitHistory,
   checkDualLaunchKey, HARMONIC_FREQUENCIES, transmitRhythmBeacon,
 } from '../js/labs_strange.js';
+import { runDeepTagForensics, formatForensicsReport } from '../js/forensics.js';
 import { inspectFido2Card, inspectOpenPgpCard, inspectPivCard, inspectEPassportCard, inspectSecurityCardDeep } from '../js/security_cards.js';
 import { crc8Radio, buildRadioPacket, parseRadioPacketBits, decodeMorseTimings, transmitHarmonicPacket, receiveHarmonicData } from '../js/labs_radio.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
@@ -1631,5 +1633,91 @@ describe('v1.1.0 Suite 14: Harmonic FM/AM Transmitter & Packet/Morse Receiver', 
     assert.equal(tx.frame.length, 6);
     const rx = await receiveHarmonicData(drv, { mode: 'packet', bitMs: 2, listenMs: 10, shouldStop: () => true });
     assert.equal(rx.mode, 'packet');
+  });
+});
+
+describe('v1.1.0 Suite 15: Complete Apple ECP 1.0/2.0 Tooling & Peak Multi-Layer Forensics Engine', () => {
+  it('builds, decodes, and runs Express Mode ECP 1.0/2.0 wakeup + Type A poll cycles', async () => {
+    assert.ok(APPLE_ECP_PRESETS.length >= 10);
+    const homekey = buildAppleEcp2Frame({ terminalType: 2, subType: 6, tciHex: '010203' });
+    const dec2 = decodeAppleEcpFrame(homekey);
+    assert.equal(dec2.valid, true);
+    assert.equal(dec2.version, 'ECP 2.0');
+    assert.equal(dec2.tci, '010203');
+    assert.ok(dec2.summary.includes('HomeKey'));
+
+    const dec1 = decodeAppleEcpFrame('6A 01 00 00 02');
+    assert.equal(dec1.valid, true);
+    assert.equal(dec1.version, 'ECP 1.0');
+    assert.ok(dec1.summary.includes('VAS Only'));
+
+    const bad = decodeAppleEcpFrame('00 01 02');
+    assert.equal(bad.valid, false);
+
+    const t = new MockPN532Transport(new MockNTAG215());
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const cyc = await sendEcpAndPollCycle(drv, homekey);
+    assert.equal(cyc.wokeDevice, true);
+    assert.ok(cyc.uid.length > 0);
+  });
+
+  it('runs Peak Multi-Layer Forensics (timing, rotating UID, Fudan vendor, hidden post-0xFE, Gen1a, report export)', async () => {
+    // 1. Test rotating 0x08 random UID smartphone wallet detection + EMV PPSE + Apple HomeKey AID
+    let pollIdx = 0;
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        pollIdx++;
+        const uid = new Uint8Array([0x08, 0x11, 0x22, pollIdx]);
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x20, 0x04]), uid));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        // PPSE SELECT -> Visa
+        if (d[1] === 0xA4 && d[4] === 0x0E) {
+          const ppse = parseHex('6F26840E325041592E5359532E4444463031A514BF0C11610F4F07A0000000031010500456495341');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), ppse, parseHex('9000')));
+          return;
+        }
+        // Apple HomeKey AID
+        if (d[1] === 0xA4 && d[4] === 0x0C) {
+          t._enqueue(cmd, parseHex('009000'));
+          return;
+        }
+        t._enqueue(cmd, parseHex('006A82'));
+        return;
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const rep = await runDeepTagForensics(drv);
+    assert.equal(rep.rotatingUid, true);
+    assert.ok(rep.classification.includes('Smartphone Mobile Wallet'));
+    assert.ok(rep.anomalies.some((a) => a.includes('Rotating')));
+    assert.ok(rep.applets.some((a) => a.name.includes('HomeKey')));
+
+    const txt = formatForensicsReport(rep);
+    assert.ok(txt.includes('Deep Contactless Forensics Report'));
+    assert.ok(txt.includes('Smartphone Mobile Wallet'));
+
+    // 2. Test Fudan clone Type 2 with hidden post-0xFE data
+    const ntag = new MockNTAG215(parseHex('1D112233445566'));
+    const t2 = new MockPN532Transport(ntag);
+    const drv2 = new PN532Driver();
+    await drv2.connect(t2);
+    const mgr2 = new TagManager(drv2);
+    await mgr2.writeNdef([{ kind: 'text', lang: 'en', text: 'Decoy' }], { hiddenMode: 'raw', hiddenText: 'HIDDEN-BYTE' });
+    const rep2 = await runDeepTagForensics(drv2);
+    assert.ok(rep2.manufacturer.includes('Fudan'));
+    assert.ok(rep2.anomalies.some((a) => a.includes('Fudan')));
+    assert.ok(rep2.anomalies.some((a) => a.includes('Hidden')));
   });
 });

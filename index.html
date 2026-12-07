@@ -13,7 +13,7 @@
 <link rel="apple-touch-icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="css/studio.css">
 <script type="module" src="js/app.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+<script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body>
 
@@ -1387,17 +1387,32 @@
         </div>
       </div>
 
-      <!-- 10. Apple ECP Frame Injector -->
+      <!-- 10. Apple ECP 1.0 & 2.0 Tooling (Builder, Decoder & Express Poll Loop) -->
       <div class="card">
-        <h3>10. Apple ECP Frame Injector (Wallet Wakeup)</h3>
-        <p class="muted" style="margin-top:0;font-size:12px">Transmits raw ISO 14443-A Apple Enhanced Contactless Polling (<code>0x6A</code>) frames to wake Apple Wallet / Express Mode on a sleeping iPhone or Apple Watch.</p>
-        <div class="row" style="gap:8px;margin-bottom:8px">
-          <select x-model="ecpSelected" style="flex:1" title="Choose an Apple ECP polling frame preset to transmit over ISO 14443-A.">
+        <h3>10. Apple ECP 1.0 &amp; 2.0 Tooling (Wallet / Express Wakeup)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Build, decode, and transmit Apple Enhanced Contactless Polling (<code>0x6A</code>) frames for Express Transit, HomeKey, CarKey, Student ID, GymKit, or VAS — or run a live <b>ECP + Poll Loop</b> that wakes a sleeping iPhone/Watch and captures its response.</p>
+        <div class="field" style="margin-bottom:6px">
+          <label class="tip-label" title="Select a real-world Apple ECP 1.0 or ECP 2.0 preset (loads its exact frame bytes into the hex editor below).">ECP Preset</label>
+          <select x-model="ecpSelected" @change="selectEcpPreset()">
             <template x-for="p in ecpPresets" :key="p.id">
               <option :value="p.id" x-text="p.name + ' - ' + p.desc"></option>
             </template>
           </select>
-          <button class="btn-sm btn-primary" @click="fireAppleEcp()" :disabled="!connected || busy" title="Send the selected raw Apple ECP frame via InCommunicateThru with CRC_A enabled.">Send ECP Frame</button>
+        </div>
+        <div class="row" style="gap:6px;margin-bottom:6px">
+          <input type="number" x-model.number="ecpTermType" min="0" max="255" style="width:64px" title="ECP 2.0 Terminal Type byte (0=Transit/GymKit, 2=Access/HomeKey/CarKey/Student).">
+          <input type="number" x-model.number="ecpSubType" min="0" max="255" style="width:64px" title="ECP 2.0 Sub-Type byte (0=GymKit, 1=EMV Transit/CarKey, 2=Closed-Loop Transit, 3=Student ID, 6=HomeKey).">
+          <input type="text" x-model="ecpTciHex" class="mono" style="width:92px" placeholder="TCI 6 hex" title="3-byte Transit/Access Network Identifier (TCI, 6 hex chars, e.g. 030000 for Suica, 030400 for Clipper).">
+          <button class="btn-sm" @click="buildCustomEcp2()" title="Assemble a custom 15-byte ECP 2.0 frame from Terminal Type, Sub-Type, and 3-byte TCI.">Build ECP 2.0</button>
+        </div>
+        <div class="field" style="margin-bottom:6px">
+          <label class="tip-label" title="Raw hex bytes transmitted via InCommunicateThru with ISO 14443-A CRC_A enabled. Edit freely to test custom ECP frames.">ECP Frame Hex (Live Decoded)</label>
+          <input type="text" x-model="ecpCustomHex" class="mono">
+        </div>
+        <div class="kv mono" style="font-size:11px;margin-bottom:8px" x-text="ecpDecodedSummary()"></div>
+        <div class="row" style="margin-bottom:6px">
+          <button class="btn-sm btn-primary" @click="fireAppleEcp()" :disabled="!connected || busy || ecpLoopRunning" title="Transmit this ECP frame once over ISO 14443-A.">Send Single Frame</button>
+          <button class="btn-sm" :class="ecpLoopRunning ? 'btn-danger' : 'btn-green'" @click="toggleEcpPollLoop()" :disabled="!connected" x-text="ecpLoopRunning ? '■ Stop ECP Poll Loop' : '▶ Start ECP + Poll Loop'" title="Continuously send the ECP wakeup frame followed by InListPassiveTarget so a sleeping iPhone/Watch wakes Express Mode and reports its UID/ATQA/SAK."></button>
         </div>
         <div class="kv mono" style="font-size:11.5px" x-show="ecpResult" x-text="ecpResult"></div>
       </div>
@@ -1417,20 +1432,30 @@
         <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="stegoResult" x-text="stegoResult"></div>
       </div>
 
-      <!-- 12. Security Key, ePassport & Silicon Forensics Scanner -->
+      <!-- 12. Peak Multi-Layer Forensics Scanner -->
       <div class="card">
-        <h3>12. Security Key, ePassport &amp; Silicon Forensics</h3>
-        <p class="muted" style="margin-top:0;font-size:12px">Read-only probe for YubiKey/FIDO2/PIV/OpenPGP applets, ICAO 9303 ePassports, NXP ECDSA originality, Gen1a clones, and HCE latency fingerprinting.</p>
+        <h3>
+          <span>12. Peak Contactless Forensics Scanner (Read-Only)</span>
+          <div class="row">
+            <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('txt')" title="Download full human-readable forensics report (.txt).">Export .txt</button>
+            <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('json')" title="Download structured JSON forensics report.">Export .json</button>
+          </div>
+        </h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Multi-layer read-only fingerprinting: 3-sample RF latency &amp; jitter, rotating/random UID detection, ISO 7816-6 manufacturer ID, NXP ECDSA <code>0x3C</code> originality, post-<code>0xFE</code> hidden data, Gen1a clone/BCC audit, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey &amp; Calypso.</p>
         <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="runForensicsScan()" :disabled="!connected || busy" title="Run read-only applet SELECT probes (FIDO2, PIV, OpenPGP, YubiKey, ePassport) and timing/silicon forensics.">Scan Card / Key / Passport</button>
+          <button class="btn-sm btn-primary" @click="runForensicsScan()" :disabled="!connected || busy" title="Run the full multi-layer read-only forensic analysis on any tag, card, security key, smartphone wallet, or passport.">Run Deep Forensics Scan</button>
+          <span class="pill pill-blue" x-show="forensicsResult" x-text="forensicsResult ? ('Confidence: ' + forensicsResult.confidence) : ''"></span>
         </div>
-        <div class="kv mono" style="font-size:11.5px" x-show="forensicsResult">
-          <div class="kv-label" x-text="forensicsResult ? (forensicsResult.classification + ' · ' + forensicsResult.pollMs + 'ms · UID ' + forensicsResult.uid) : ''"></div>
-          <template x-for="a in (forensicsResult ? forensicsResult.applets : [])" :key="a.aid">
-            <div x-text="'✓ Applet: ' + a.name + ' [' + a.aid + ']'"></div>
+        <div class="kv mono" style="font-size:11.5px;max-height:240px;overflow-y:auto" x-show="forensicsResult">
+          <div class="kv-label" x-text="forensicsResult ? (forensicsResult.classification + ' · avg ' + forensicsResult.timing.avgMs + 'ms (jitter ' + forensicsResult.timing.jitterMs + 'ms)') : ''"></div>
+          <template x-for="(an, ai) in (forensicsResult ? forensicsResult.anomalies : [])" :key="'an'+ai">
+            <div style="color:var(--amber);font-weight:600" x-text="'! ' + an"></div>
           </template>
-          <template x-for="(f, fi) in (forensicsResult ? forensicsResult.findings : [])" :key="fi">
-            <div x-text="'• ' + f"></div>
+          <template x-for="a in (forensicsResult ? forensicsResult.applets : [])" :key="a.aid">
+            <div style="color:var(--green)" x-text="'✓ Applet: ' + a.name + ' [' + a.aid + ']' + (a.detail ? (' · ' + a.detail) : '')"></div>
+          </template>
+          <template x-for="(ev, ei) in (forensicsResult ? forensicsResult.evidence : [])" :key="'ev'+ei">
+            <div class="muted" x-text="'• ' + ev"></div>
           </template>
         </div>
       </div>

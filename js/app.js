@@ -28,11 +28,12 @@ import {
   playGeigerClick, playTone, benchmarkRfCoupling, readTagTamperStatus, testWalletShielding,
 } from './labs.js';
 import {
-  APPLE_ECP_PRESETS, sendAppleEcpFrame,
+  APPLE_ECP_PRESETS, buildAppleEcp2Frame, decodeAppleEcpFrame, sendAppleEcpFrame, sendEcpAndPollCycle,
   packStegoVault, unpackStegoVault, writeStegoVaultToTag, readStegoVaultFromTag,
   scanSmartcardAppletsAndForensics, readFeliCaTransitHistory,
   checkDualLaunchKey, HARMONIC_FREQUENCIES, RHYTHM_PATTERNS, transmitRhythmBeacon,
 } from './labs_strange.js';
+import { runDeepTagForensics, formatForensicsReport } from './forensics.js';
 import {
   FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
 } from './labs_radio.js';
@@ -217,6 +218,11 @@ window.pn532App = function () {
     tamperResult: null,
     ecpPresets: APPLE_ECP_PRESETS,
     ecpSelected: 'transit',
+    ecpCustomHex: '6A 02 C8 01 00 03 00 02 79 00 00 00 00 00 00',
+    ecpTermType: 2,
+    ecpSubType: 6,
+    ecpTciHex: '000000',
+    ecpLoopRunning: false,
     ecpResult: '',
     stegoSecret: '',
     stegoPassphrase: '',
@@ -422,6 +428,9 @@ window.pn532App = function () {
       this.ookRunning = false;
       this.presenceRunning = false;
       this.cwBreathing = false;
+      this.ecpLoopRunning = false;
+      this.fmRunning = false;
+      this.fmRxRunning = false;
       if (emulator.running) await emulator.stop();
       await driver.disconnect();
       this.connected = false;
@@ -1738,15 +1747,45 @@ window.pn532App = function () {
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
+    selectEcpPreset() {
+      const p = this.ecpPresets.find((x) => x.id === this.ecpSelected);
+      if (p) this.ecpCustomHex = p.hex;
+    },
+    buildCustomEcp2() {
+      this.ecpCustomHex = buildAppleEcp2Frame({
+        terminalType: this.ecpTermType, subType: this.ecpSubType, tciHex: this.ecpTciHex,
+      });
+    },
+    ecpDecodedSummary() {
+      try { return decodeAppleEcpFrame(this.ecpCustomHex).summary; } catch (e) { return e.message; }
+    },
     async fireAppleEcp() {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const r = await sendAppleEcpFrame(driver, this.ecpSelected);
+        const r = await sendAppleEcpFrame(driver, this.ecpCustomHex);
         this.ecpResult = `Sent ${r.name} [${r.frameHex}] -> ${r.statusText}${r.dataHex ? (' RX: ' + r.dataHex) : ''}`;
         this.notify(`Sent Apple ECP (${r.name})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    async toggleEcpPollLoop() {
+      if (this.ecpLoopRunning) { this.ecpLoopRunning = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.ecpLoopRunning = true;
+      this.ecpResult = 'Polling with Apple ECP wakeup + Type A detection… Hold iPhone/Watch near PN532.';
+      while (this.ecpLoopRunning && this.connected) {
+        try {
+          const r = await sendEcpAndPollCycle(driver, this.ecpCustomHex);
+          if (r.wokeDevice) {
+            this.ecpResult = `WOKE DEVICE! UID=${r.uid} · ATQA=${r.atqa} · SAK=${r.sak}`;
+            this.notify(`Apple ECP woke device (UID ${r.uid})`);
+          }
+        } catch {}
+        await sleep(180);
+      }
+      this.ecpLoopRunning = false;
     },
     async writeStegoVault() {
       if (!window.confirm('Write AES-128 encrypted stego vault into unused Type 2 pages AFTER the 0xFE NDEF terminator? Existing visible NDEF records remain untouched.')) return;
@@ -1773,10 +1812,18 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        this.forensicsResult = await scanSmartcardAppletsAndForensics(driver);
-        this.notify(`Forensics: ${this.forensicsResult.classification}`);
+        this.forensicsResult = await runDeepTagForensics(driver);
+        this.notify(`Forensics: ${this.forensicsResult.classification} (${this.forensicsResult.confidence})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    exportForensics(fmt = 'txt') {
+      if (!this.forensicsResult) return;
+      if (fmt === 'json') {
+        this.downloadBlob(JSON.stringify(this.forensicsResult, null, 2), `forensics-${this.forensicsResult.uidCompact || 'tag'}.json`, 'application/json');
+      } else {
+        this.downloadBlob(formatForensicsReport(this.forensicsResult), `forensics-${this.forensicsResult.uidCompact || 'tag'}.txt`, 'text/plain');
+      }
     },
     async readTransitHistory() {
       await this._stopEmuIfRunning();

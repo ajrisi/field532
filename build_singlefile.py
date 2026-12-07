@@ -23,6 +23,7 @@ MODULES = [
     "js/labs_strange.js",
     "js/labs_radio.js",
     "js/tags.js",
+    "js/forensics.js",
     "js/emulator.js",
     "js/memdocs.js",
     "js/markdown.js",
@@ -61,10 +62,14 @@ def main() -> None:
         svg_b64 = base64.b64encode(f.read()).decode("ascii")
     data_svg = f"data:image/svg+xml;base64,{svg_b64}"
 
+    with open(os.path.join(ROOT, "js/vendor/alpine.min.js"), encoding="utf-8") as f:
+        alpine_js = f.read()
+
     html = html.replace('<link rel="stylesheet" href="css/studio.css">', f"<style>\n{css}\n</style>")
     html = html.replace('src="icons/icon.svg"', f'src="{data_svg}"')
     html = html.replace('href="icons/icon.svg"', f'href="{data_svg}"')
     html = html.replace('<script type="module" src="js/app.js"></script>', f"<script>\n(() => {{\n{js_bundle}\n}})();\n</script>")
+    html = html.replace('<script defer src="js/vendor/alpine.min.js"></script>', f"<script>\n{alpine_js}\n</script>")
 
     out_dir = os.path.join(ROOT, "dist")
     os.makedirs(out_dir, exist_ok=True)
