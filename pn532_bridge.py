@@ -154,6 +154,22 @@ def make_handler(bridge: SerialBridge, web_dir: str):
             return json.loads(raw.decode("utf-8")) if raw else {}
 
         def do_GET(self) -> None:
+            if self.path in ("/", "/index.html"):
+                index_path = os.path.join(web_dir, "index.html")
+                with open(index_path, encoding="utf-8") as f:
+                    html = f.read().replace(
+                        "</head>",
+                        '<meta name="field532-bridge" content="1">\n</head>',
+                        1,
+                    )
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if self.path == "/bridge/info":
                 self._send_json({
                     "bridge": True,

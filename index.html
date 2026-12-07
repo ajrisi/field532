@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Field532 - PN532 NFC Workbench</title>
 <meta name="theme-color" content="#f97316">
-<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
@@ -47,7 +47,6 @@
     <button class="btn-primary" @click="connected ? disconnect() : connect()" :disabled="busy" x-text="connected ? 'Disconnect' : 'Connect'"></button>
     <span class="pill" :class="connected ? 'pill-green' : 'pill-red'" x-text="connected ? '● Online' : '○ Offline'"></span>
     <span class="pill pill-purple" x-show="emulation.running">◉ Emulating</span>
-    <button class="btn-sm btn-blue" x-show="installPrompt" @click="installPwa()">Install App</button>
     <button class="btn-sm" @click="dark = !dark" x-text="dark ? 'Light' : 'Dark'"></button>
   </div>
 </div>

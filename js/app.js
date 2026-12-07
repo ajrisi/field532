@@ -145,16 +145,11 @@ window.pn532App = function () {
       emulator.onUpdate = (st) => { this.emulation = st; };
       this.loadProfiles();
 
-      // Register Service Worker & capture PWA install prompt
+      // Register Service Worker for offline PWA support
       if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
         navigator.serviceWorker.register('./sw.js').catch(() => {});
       }
-      window.addEventListener('beforeinstallprompt', (e) => {
-        e.preventDefault();
-        this.installPrompt = e;
-      });
       window.addEventListener('appinstalled', () => {
-        this.installPrompt = null;
         this.notify('Field532 installed as an app!');
       });
 
@@ -174,15 +169,18 @@ window.pn532App = function () {
         });
       }
 
-      // 1. Check optional local Python bridge first
-      const info = await PythonBridgeTransport.probe();
-      if (info && info.bridge) {
-        this.bridgeAvailable = true;
-        this.bridgePorts = info.ports || [];
-        this.selectedBridgePort = info.auto_port || '';
-        if (!this.webSerialSupported || info.auto_connect) {
-          this.transportMode = 'bridge';
-          await this.connect(null, true);
+      // 1. Check optional local Python bridge only when served by pn532_bridge.py (avoids 404 on static hosts)
+      const bridgeMeta = document.querySelector('meta[name="field532-bridge"]');
+      if (bridgeMeta) {
+        const info = await PythonBridgeTransport.probe();
+        if (info && info.bridge) {
+          this.bridgeAvailable = true;
+          this.bridgePorts = info.ports || [];
+          this.selectedBridgePort = info.auto_port || '';
+          if (!this.webSerialSupported || info.auto_connect) {
+            this.transportMode = 'bridge';
+            await this.connect(null, true);
+          }
         }
       }
 
