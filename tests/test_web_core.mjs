@@ -8,11 +8,15 @@ import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
-import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from '../js/tags.js';
+import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock } from '../js/tags.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
+import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from '../js/des3.js';
+import { inspectDesfire, parseSunParameters } from '../js/desfire.js';
+import { decodeStatusWord, parseBerTlv, inspectEmvPpse } from '../js/iso7816.js';
+import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
   it('builds and parses normal frames', () => {
@@ -350,5 +354,311 @@ describe('Self-Documenting Memory Byte & Bit Inspector', () => {
       assert.ok(Object.keys(RECORD_DOCS[kind].fields).length >= 1, `Missing field docs for ${kind}`);
     }
     assert.ok(COMMON_FIELD_DOCS.id.length > 20);
+  });
+});
+
+// =============================================================================
+// v1.1.0 COMPREHENSIVE SUITES: DESFire, EMV/APDU, Value Blocks, Ultralight C 3DES, Type 1 & Type 3 Write
+// =============================================================================
+
+describe('v1.1.0 Suite 1: MIFARE DESFire EV2 & NTAG 424 DNA Inspector', () => {
+  it('chains 3-frame GetVersion (91AF), reads FreeMemory, AIDs, FileSettings, and SUN params', async () => {
+    const t = new MockPN532Transport(null);
+    let verStep = 0;
+    let selectedAid = '';
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      // Intercept InListPassiveTarget & InDataExchange for virtual DESFire EV2
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        const uid = parseHex('04112233445566');
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x03, 0x44, 0x20, uid.length]), uid));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const apdu = p.payload.slice(2);
+        const ins = apdu[1];
+        if (ins === 0x60) {
+          verStep = 1;
+          // HW: NXP(04), DESFire(01), sub(01), EV2(12.00), 4KB(18), proto(05)
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('0401011200180591AF')));
+        } else if (ins === 0xAF && verStep === 1) {
+          verStep = 2;
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('0401010200180591AF')));
+        } else if (ins === 0xAF && verStep === 2) {
+          verStep = 0;
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('04112233445566AABBCCDDEE24269100')));
+        } else if (ins === 0x6E) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('000C009100'))); // 3072B free
+        } else if (ins === 0x5A) {
+          selectedAid = fmtHex(apdu.slice(5, 8)).replace(/\s+/g, '');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('9100')));
+        } else if (ins === 0x6A) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('0102039100')));
+        } else if (ins === 0x6F && selectedAid === '010203') {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('01029100')));
+        } else if (ins === 0xF5) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('0000EEEE0001009100'))); // Standard, Plain, 256B
+        } else {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('6A82')));
+        }
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    const tag = await mgr.readTag();
+    assert.ok(tag.desfire);
+    assert.ok(tag.desfire.chip.includes('DESFire EV2'));
+    assert.equal(tag.desfire.freeMemory, 3072);
+    assert.equal(tag.desfire.applications.length, 1);
+    assert.equal(tag.desfire.applications[0].aid, '010203');
+    assert.equal(tag.desfire.applications[0].files[0].size, 256);
+
+    const sun = parseSunParameters([{ full_uri: 'https://example.com/tap?picc_data=AABBCC&cmac=11223344' }]);
+    assert.equal(sun.length, 1);
+    assert.equal(sun[0].params.cmac, '11223344');
+  });
+});
+
+describe('v1.1.0 Suite 2: ISO 7816-4 APDU Console, BER-TLV & Contactless EMV PPSE', () => {
+  it('decodes SW1/SW2, parses BER-TLV, and extracts EMV PPSE applications', async () => {
+    assert.equal(decodeStatusWord(0x90, 0x00).ok, true);
+    assert.ok(decodeStatusWord(0x6A, 0x82).text.includes('not found'));
+    assert.ok(decodeStatusWord(0x63, 0xC2).text.includes('2 retries'));
+
+    // Build real BER-TLV PPSE FCI with Visa Credit/Debit AID A0000000031010 + Label "VISA"
+    const ppseBody = parseHex('6F26840E325041592E5359532E4444463031A514BF0C11610F4F07A0000000031010500456495341');
+    const nodes = parseBerTlv(ppseBody);
+    assert.equal(nodes[0].tag, '6F');
+
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x20, 0x04]), parseHex('11223344')));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const apdu = p.payload.slice(2);
+        if (apdu[1] === 0xA4 && apdu[4] === 0x0E) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), ppseBody, parseHex('9000')));
+        } else {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('6A82')));
+        }
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    const tag = await mgr.readTag();
+    assert.ok(tag.emv);
+    assert.equal(tag.emv.apps[0].aid, 'A0000000031010');
+    assert.equal(tag.emv.apps[0].label, 'VISA');
+    assert.equal(tag.emv.apps[0].knownName, 'Visa Credit/Debit');
+
+    const apduRes = await mgr.sendApdu('00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00');
+    assert.equal(apduRes.ok, true);
+    assert.equal(apduRes.swHex, '9000');
+  });
+});
+
+describe('v1.1.0 Suite 3: MIFARE Classic Value Blocks, Custom Key A/B & NDEF Write', () => {
+  it('validates Value Block encoding and runs Format / Increment / Decrement / NDEF Write', async () => {
+    const vb = encodeValueBlock(12345, 4);
+    assert.deepEqual(decodeValueBlock(vb), { value: 12345, addr: 4 });
+    const bad = new Uint8Array(vb); bad[4] ^= 0x01;
+    assert.equal(decodeValueBlock(bad), null);
+
+    // Virtual MIFARE Classic 1K with custom Key B on sector 1
+    const blocks = Array.from({ length: 64 }, () => new Uint8Array(16));
+    const customKey = 'CAFEBABE1234';
+    let transferReg = new Uint8Array(16);
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x08, 0x04]), parseHex('AABBCCDD')));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        const op = d[0];
+        if (op === 0x60 || op === 0x61) {
+          const keyHex = fmtHex(d.slice(2, 8)).replace(/\s+/g, '');
+          const ok = keyHex === 'FFFFFFFFFFFF' || keyHex === customKey;
+          t._enqueue(cmd, new Uint8Array([ok ? 0x00 : 0x14]));
+        } else if (op === 0x30) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), blocks[d[1]]));
+        } else if (op === 0xA0) {
+          blocks[d[1]] = d.slice(2, 18);
+          t._enqueue(cmd, new Uint8Array([0x00]));
+        } else if (op === 0xC1 || op === 0xC0 || op === 0xC2) {
+          const cur = decodeValueBlock(blocks[d[1]]);
+          const delta = new DataView(d.buffer, d.byteOffset + 2, 4).getInt32(0, true);
+          const next = op === 0xC1 ? cur.value + delta : op === 0xC0 ? cur.value - delta : cur.value;
+          transferReg = encodeValueBlock(next, cur.addr);
+          t._enqueue(cmd, new Uint8Array([0x00]));
+        } else if (op === 0xB0) {
+          blocks[d[1]] = new Uint8Array(transferReg);
+          t._enqueue(cmd, new Uint8Array([0x00]));
+        } else {
+          t._enqueue(cmd, new Uint8Array([0x01]));
+        }
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    await mgr.formatValueBlock(4, 100, { backupAddr: 4, keyHex: customKey, keyType: 'B' });
+    const inc = await mgr.modifyValueBlock(4, 'increment', 25, { keyHex: customKey, keyType: 'B' });
+    assert.equal(inc.value, 125);
+    const dec = await mgr.modifyValueBlock(4, 'decrement', 40, { keyHex: customKey, keyType: 'B' });
+    assert.equal(dec.value, 85);
+
+    const wr = await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Classic NDEF' }], { customKeys: [customKey] });
+    assert.equal(wr.chip, 'MIFARE Classic 1K');
+    const rd = await mgr.readTag({ customKeys: [customKey] });
+    assert.equal(rd.records[0].text, 'Classic NDEF');
+  });
+});
+
+describe('v1.1.0 Suite 4: Pure-JS 3DES & MIFARE Ultralight C (0x1A) Auth', () => {
+  it('encrypts/decrypts 2-key 3DES-CBC and completes Ultralight C mutual auth', async () => {
+    const key16 = parseHex(ULTRALIGHT_C_DEFAULT_KEY);
+    const plain = parseHex('01020304050607081112131415161718');
+    const ct = des3CbcEncrypt(plain, key16, new Uint8Array(8));
+    assert.deepEqual(des3CbcDecrypt(ct, key16, new Uint8Array(8)), plain);
+
+    // Virtual Ultralight C 0x1A / 0xAF responder
+    const rndB = parseHex('A1B2C3D4E5F60718');
+    const encRndB = des3CbcEncrypt(rndB, key16, new Uint8Array(8));
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[0] === 0x1A) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0xAF]), encRndB));
+          return;
+        }
+        if (d[0] === 0xAF && d.length >= 17) {
+          const dec = des3CbcDecrypt(d.slice(1, 17), key16, encRndB);
+          const gotRndBPrime = dec.slice(8, 16);
+          const expRndBPrime = concatBytes(rndB.slice(1), rndB.slice(0, 1));
+          if (!equalBytes(gotRndBPrime, expRndBPrime)) {
+            t._enqueue(cmd, new Uint8Array([0x14]));
+            return;
+          }
+          const rndA = dec.slice(0, 8);
+          const rndAPrime = concatBytes(rndA.slice(1), rndA.slice(0, 1));
+          const encRndAPrime = des3CbcEncrypt(rndAPrime, key16, d.slice(9, 17));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0x00]), encRndAPrime));
+          return;
+        }
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    assert.equal(await mgr.ultralightCAuth(1, ULTRALIGHT_C_DEFAULT_KEY), true);
+    await assert.rejects(() => mgr.ultralightCAuth(1, '00112233445566778899AABBCCDDEEFF'), PN532Error);
+  });
+});
+
+describe('v1.1.0 Suite 5: Type 1 (Topaz) & Type 3 (FeliCa) NDEF Write + Read', () => {
+  it('writes and reads NDEF on Type 1 (Jewel/Topaz)', async () => {
+    const mem = new Uint8Array(122);
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        const brTy = p.payload[2];
+        if (brTy === 0x04) t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x0C, 0x00]), parseHex('11223344')));
+        else t._enqueue(cmd, new Uint8Array([0x00]));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[0] === 0x53) { mem[d[1]] = d[2]; t._enqueue(cmd, new Uint8Array([0x00])); return; }
+        if (d[0] === 0x00) { t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), mem)); return; }
+      }
+      return origWrite(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    const wr = await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Topaz OK' }]);
+    assert.ok(wr.chip.includes('Topaz'));
+    const rd = await mgr.readTag();
+    assert.equal(rd.records[0].text, 'Topaz OK');
+  });
+
+  it('writes and reads NDEF on Type 3 (FeliCa)', async () => {
+    const blocks = Array.from({ length: 16 }, () => new Uint8Array(16));
+    const idm = parseHex('0102030405060708');
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        const brTy = p.payload[2];
+        if (brTy === 0x01) {
+          const polRes = concatBytes(new Uint8Array([18, 0x01]), idm, new Uint8Array(8));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01]), polRes));
+        } else t._enqueue(cmd, new Uint8Array([0x00]));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2); // [len, cmd, idm(8), nSvc, svc(2), nBlk, blkList(2), ...]
+        const fCmd = d[1];
+        const blkNum = d[15];
+        if (fCmd === 0x08) {
+          blocks[blkNum] = d.slice(16, 32);
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 12, 0x09]), idm, new Uint8Array([0x00, 0x00])));
+          return;
+        }
+        if (fCmd === 0x06) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 29, 0x07]), idm, new Uint8Array([0x00, 0x00, 0x01]), blocks[blkNum]));
+          return;
+        }
+      }
+      return origWrite(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    const wr = await mgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'felica.example' }]);
+    assert.ok(wr.chip.includes('FeliCa'));
+    const rd = await mgr.readTag();
+    assert.equal(rd.records[0].full_uri, 'https://felica.example');
   });
 });

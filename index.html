@@ -139,6 +139,59 @@
       </template>
     </div>
 
+    <!-- DESFire / NTAG 424 DNA Inspector Card -->
+    <div class="card" x-show="lastTag && lastTag.desfire">
+      <h3>
+        <span>MIFARE DESFire / NTAG 424 DNA Inspector</span>
+        <span class="pill pill-purple" x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
+      </h3>
+      <template x-if="lastTag && lastTag.desfire">
+        <div>
+          <div class="grid-kv" style="margin-bottom:12px">
+            <div class="kv"><div class="kv-label">Vendor</div><div class="kv-val" x-text="lastTag.desfire.hwVendor"></div></div>
+            <div class="kv"><div class="kv-label">HW / SW Version</div><div class="kv-val" x-text="lastTag.desfire.hwVersion + ' / ' + lastTag.desfire.swVersion"></div></div>
+            <div class="kv"><div class="kv-label">Storage</div><div class="kv-val" x-text="lastTag.desfire.storage"></div></div>
+            <div class="kv" x-show="lastTag.desfire.freeMemory !== null"><div class="kv-label">Free Memory</div><div class="kv-val" x-text="lastTag.desfire.freeMemory + ' bytes'"></div></div>
+            <div class="kv"><div class="kv-label">Batch</div><div class="kv-val" x-text="lastTag.desfire.batch"></div></div>
+            <div class="kv"><div class="kv-label">Production</div><div class="kv-val" x-text="lastTag.desfire.production"></div></div>
+          </div>
+
+          <template x-if="lastTag.desfire.sun && lastTag.desfire.sun.length">
+            <div class="kv" style="margin-bottom:10px">
+              <div class="kv-label">NTAG 424 DNA SUN Dynamic Parameters Detected</div>
+              <template x-for="(s, si) in lastTag.desfire.sun" :key="si">
+                <div class="mono" style="font-size:12px" x-text="JSON.stringify(s.params)"></div>
+              </template>
+            </div>
+          </template>
+
+          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px">Applications (<span x-text="lastTag.desfire.applications.length"></span>)</div>
+          <template x-for="app in lastTag.desfire.applications" :key="app.aid">
+            <div class="kv" style="margin-bottom:8px">
+              <div class="kv-label" x-text="'AID: 0x' + app.aid + ' (' + app.files.length + ' file(s))'"></div>
+              <template x-for="f in app.files" :key="f.id">
+                <div class="mono" style="font-size:12px" x-text="'File ' + f.id + ': ' + f.type + ' · ' + f.comm + (f.size !== null ? (' · ' + f.size + 'B') : '') + ' · Access ' + f.access"></div>
+              </template>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+
+    <!-- Contactless EMV / Smart Card Applications Card -->
+    <div class="card" x-show="lastTag && lastTag.emv">
+      <h3>
+        <span>Contactless EMV / Smart Card (PPSE)</span>
+        <span class="pill pill-blue" x-text="lastTag && lastTag.emv ? (lastTag.emv.apps.length + ' application(s)') : ''"></span>
+      </h3>
+      <template x-for="(a, ai) in (lastTag && lastTag.emv ? lastTag.emv.apps : [])" :key="ai">
+        <div class="kv" style="margin-bottom:8px">
+          <div class="kv-label" x-text="(a.knownName || 'EMV Application') + (a.priority !== null ? (' · Priority ' + a.priority) : '')"></div>
+          <div class="kv-val" x-text="'AID: ' + a.aid + (a.label ? ('  (' + a.label + ')') : '')"></div>
+        </div>
+      </template>
+    </div>
+
     <!-- Decoded NDEF Records (Click to Expand) -->
     <div class="card" x-show="lastTag">
       <h3>
@@ -283,7 +336,10 @@
                 <table class="mem-table" x-show="s.blocks.length">
                   <template x-for="b in s.blocks" :key="b.block">
                     <tr :class="b.is_trailer ? 'reg-config' : ''" @mouseenter="inspectMifare(s.sector, b.block, null)">
-                      <td style="width:58px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)" x-text="'Blk ' + b.block"></td>
+                      <td style="width:72px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)">
+                        <span x-text="'Blk ' + b.block"></span>
+                        <span class="pill pill-purple" style="font-size:10px;padding:1px 5px" x-show="b.value_block" x-text="b.value_block ? ('=' + b.value_block.value) : ''"></span>
+                      </td>
                       <td>
                         <template x-for="(bHex, bi) in hexBytes(b.hex)" :key="bi">
                           <span class="byte-pill"
@@ -547,6 +603,56 @@
       </div>
       <button class="btn-primary" @click="applyMirrorAndCounter()" :disabled="!connected || busy">Apply Mirror &amp; Counter Config</button>
     </div>
+
+    <!-- MIFARE Classic Custom Keys, Value Blocks & Ultralight C 3DES -->
+    <div class="grid2">
+      <div class="card">
+        <h3>MIFARE Classic Custom Keys &amp; Value Blocks</h3>
+        <div class="row" style="margin-bottom:10px">
+          <input type="text" x-model="newCustomKey" placeholder="Add 6-byte key (12 hex)" class="mono" style="flex:1" title="Custom 6-byte MIFARE Classic Key A/B (12 hex chars) tried automatically during Read and Write.">
+          <button class="btn-sm btn-primary" @click="addCustomKey()">Add Key</button>
+        </div>
+        <div class="row" style="margin-bottom:12px" x-show="customKeys.length">
+          <template x-for="(k, ki) in customKeys" :key="k">
+            <span class="pill pill-blue mono">
+              <span x-text="k"></span>
+              <button @click="removeCustomKey(ki)" style="border:none;background:none;padding:0 2px;color:inherit;font-size:12px">&times;</button>
+            </span>
+          </template>
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" title="Target MIFARE Classic data block number (cannot be Block 0 or a sector trailer).">Block #</label><input type="number" x-model.number="vbForm.block" min="1" max="254"></div>
+          <div class="field"><label class="tip-label" title="Signed 32-bit integer value to format into the Value Block.">Initial Value</label><input type="number" x-model.number="vbForm.value"></div>
+          <div class="field"><label class="tip-label" title="Delta amount for Increment (0xC1) or Decrement (0xC0) followed by Transfer (0xB0).">Delta</label><input type="number" x-model.number="vbForm.delta"></div>
+          <div class="field"><label class="tip-label" title="6-byte authentication key (12 hex chars) for this block's sector.">Auth Key (12 hex)</label><input type="text" x-model="vbForm.keyHex" class="mono"></div>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <select x-model="vbForm.keyType" style="width:90px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
+          <button class="btn-sm btn-primary" @click="formatValueBlock()" :disabled="!connected || busy">Format Value</button>
+          <button class="btn-sm btn-green" @click="modifyValueBlock('increment')" :disabled="!connected || busy">+ Inc</button>
+          <button class="btn-sm btn-blue" @click="modifyValueBlock('decrement')" :disabled="!connected || busy">- Dec</button>
+          <button class="btn-sm" @click="modifyValueBlock('restore')" :disabled="!connected || busy">Restore</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>MIFARE Ultralight C (3DES Auth 0x1A)</h3>
+        <div class="field">
+          <label class="tip-label" title="16-byte (32 hex char) 2-key 3DES key used for Ultralight C 0x1A mutual authentication. Default NXP key is 49454D4B41455242214E4143554F5946.">Current 3DES Key (32 hex)</label>
+          <input type="text" x-model="ulcForm.keyHex" class="mono">
+        </div>
+        <label class="row" style="margin-bottom:10px;font-size:12.5px" title="When checked, Read and Write automatically perform 3DES 0x1A authentication with the key above."><input type="checkbox" x-model="ulcForm.activeForReadWrite"> Use 3DES key automatically on Read &amp; Write</label>
+        <div class="field">
+          <label class="tip-label" title="New 16-byte 3DES key written to Ultralight C pages 44-47.">New 3DES Key (32 hex)</label>
+          <input type="text" x-model="ulcForm.newKeyHex" class="mono">
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1"><label class="tip-label" title="First page requiring 3DES auth (4-47; 48 disables auth).">AUTH0 Page</label><input type="number" x-model.number="ulcForm.auth0" min="3" max="48"></div>
+          <div class="field" style="flex:1"><label class="tip-label" title="0 = Read & Write require auth; 1 = Write-only requires auth.">AUTH1 Mode</label><select x-model.number="ulcForm.auth1"><option value="0">0 - Read &amp; Write</option><option value="1">1 - Write-Only</option></select></div>
+        </div>
+        <button class="btn-primary" @click="setUltralightCKey()" :disabled="!connected || busy">Update Ultralight C Key &amp; AUTH</button>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== EMULATE TAB ==================== -->
@@ -594,18 +700,29 @@
   <!-- ==================== TERMINAL TAB ==================== -->
   <div x-show="tab==='terminal'">
     <div class="card">
-      <h3>Manual PN532 Command Terminal</h3>
+      <h3>Manual PN532 &amp; ISO 7816-4 APDU Terminal</h3>
       <div class="row" style="margin-bottom:10px">
-        <select @change="if($event.target.value){ termHex = $event.target.value; termRaw = false; }" style="flex:1;min-width:260px">
+        <select x-model="termMode" style="width:205px" title="PN532 Mode wraps D4 command frames; APDU Mode sends ISO 7816-4 APDUs to the active card with SW1/SW2 + BER-TLV decoding; Raw Mode sends unframed serial bytes.">
+          <option value="pn532">PN532 Command (Auto-Frame)</option>
+          <option value="apdu">ISO 7816-4 APDU (SW1/SW2)</option>
+          <option value="raw">Raw Serial Bytes</option>
+        </select>
+        <select x-show="termMode !== 'apdu'" @change="if($event.target.value){ termHex = $event.target.value; termMode = 'pn532'; }" style="flex:1;min-width:240px">
           <option value="">- Insert a PN532 Command Preset -</option>
           <template x-for="p in presets" :key="p.name">
             <option :value="p.payload" x-text="p.name + '  [' + p.payload + ']  - ' + p.desc"></option>
           </template>
         </select>
-        <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="termRaw"> Raw serial bytes</label>
+        <select x-show="termMode === 'apdu'" @change="if($event.target.value){ termHex = $event.target.value; }" style="flex:1;min-width:240px">
+          <option value="">- Insert an ISO 7816-4 APDU Preset -</option>
+          <template x-for="p in apduPresets" :key="p.name">
+            <option :value="p.hex" x-text="p.name + '  - ' + p.desc"></option>
+          </template>
+        </select>
+        <label class="row" style="font-size:12.5px" x-show="termMode === 'apdu'" title="Run InListPassiveTarget before sending APDU. Uncheck to send chained APDUs to an already selected card."><input type="checkbox" x-model="termSelectCard"> Auto-select card</label>
       </div>
       <div class="row" style="margin-bottom:12px">
-        <input type="text" x-model="termHex" @keydown.enter="sendTerminal()" placeholder="Payload hex, e.g. 02 or 4A 01 00" class="mono" style="flex:1;font-size:14px">
+        <input type="text" x-model="termHex" @keydown.enter="sendTerminal()" :placeholder="termMode === 'apdu' ? 'APDU hex, e.g. 00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00' : 'Payload hex, e.g. 02 or 4A 01 00'" class="mono" style="flex:1;font-size:14px">
         <button class="btn-primary" @click="sendTerminal()" :disabled="!connected || busy">Send</button>
         <button @click="termHistory=[]">Clear</button>
       </div>

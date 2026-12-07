@@ -1,0 +1,151 @@
+// ISO 7816-4 APDU Engine, SW1/SW2 Decoder, BER-TLV Parser & Contactless EMV Inspector
+// Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
+
+import { fmtHex, fmtHexCompact, parseHex } from './constants.js';
+
+export const SW_CODES = {
+  '9000': 'OK (Command completed successfully)',
+  '6283': 'Selected file invalidated',
+  '6300': 'Authentication failed / Verification failed',
+  '6700': 'Wrong length (Lc/Le)',
+  '6881': 'Logical channel not supported',
+  '6882': 'Secure messaging not supported',
+  '6981': 'Command incompatible with file structure',
+  '6982': 'Security status not satisfied',
+  '6983': 'Authentication method blocked',
+  '6984': 'Reference data invalidated',
+  '6985': 'Conditions of use not satisfied',
+  '6986': 'Command not allowed (no current EF)',
+  '6A80': 'Incorrect parameters in data field',
+  '6A81': 'Function not supported',
+  '6A82': 'File or application not found',
+  '6A83': 'Record not found',
+  '6A84': 'Not enough memory space',
+  '6A86': 'Incorrect P1 or P2',
+  '6A88': 'Referenced data not found',
+  '6B00': 'Wrong P1/P2 offset',
+  '6D00': 'Instruction (INS) not supported',
+  '6E00': 'Class (CLA) not supported',
+  '6F00': 'Internal error (no precise diagnosis)',
+  '9100': 'DESFire OK',
+  '91AF': 'DESFire Additional Frame expected',
+  '91AE': 'DESFire Authentication Error',
+  '919D': 'DESFire Permission Denied',
+  '91A0': 'DESFire Application Not Found',
+  '91F0': 'DESFire File Not Found',
+};
+
+export const APDU_PRESETS = [
+  { name: 'EMV: Select PPSE (2PAY.SYS.DDF01)', hex: '00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00', desc: 'List contactless payment/EMV applications' },
+  { name: 'NDEF: Select Tag App (D2760000850101)', hex: '00 A4 04 00 07 D2 76 00 00 85 01 01 00', desc: 'Select NFC Forum Type 4 NDEF application' },
+  { name: 'DESFire / NTAG424: GetVersion', hex: '90 60 00 00 00', desc: 'Read chip hardware/software version (frame 1)' },
+  { name: 'DESFire: GetApplicationIDs', hex: '90 6A 00 00 00', desc: 'List 3-byte DESFire application IDs' },
+  { name: 'DESFire: FreeMemory', hex: '90 6E 00 00 00', desc: 'Query remaining free memory on DESFire' },
+  { name: 'PIV: Select PIV App', hex: '00 A4 04 00 09 A0 00 00 03 08 00 00 10 00 00', desc: 'Select NIST PIV smart card application' },
+  { name: 'OpenPGP: Select App', hex: '00 A4 04 00 06 D2 76 00 01 24 01 00', desc: 'Select OpenPGP smart card application' },
+  { name: 'ePassport: Select LDS1', hex: '00 A4 04 0C 07 A0 00 00 02 47 10 01', desc: 'Select ICAO ePassport application' },
+  { name: 'ISO 7816: Get Challenge (8B)', hex: '00 84 00 00 08', desc: 'Request 8 random bytes from card' },
+];
+
+export const KNOWN_EMV_AIDS = {
+  'A0000000031010': 'Visa Credit/Debit',
+  'A0000000032010': 'Visa Electron',
+  'A0000000041010': 'Mastercard Credit/Debit',
+  'A0000000043060': 'Maestro',
+  'A00000002501': 'American Express',
+  'A0000001523010': 'Discover',
+  'A0000000651010': 'JCB',
+  'A000000333010101': 'UnionPay Debit',
+  'A000000333010102': 'UnionPay Credit',
+  'D2760000850101': 'NFC Forum Type 4 NDEF',
+};
+
+export function decodeStatusWord(sw1, sw2) {
+  const hex = `${sw1.toString(16).toUpperCase().padStart(2, '0')}${sw2.toString(16).toUpperCase().padStart(2, '0')}`;
+  if (SW_CODES[hex]) return { hex, text: SW_CODES[hex], ok: hex === '9000' || hex === '9100' };
+  if (sw1 === 0x61) return { hex, text: `More data available (${sw2} bytes; send GET RESPONSE)`, ok: true };
+  if (sw1 === 0x6C) return { hex, text: `Wrong Le length (exact Le = 0x${sw2.toString(16).toUpperCase()})`, ok: false };
+  if (sw1 === 0x63 && (sw2 & 0xF0) === 0xC0) return { hex, text: `Verification failed (${sw2 & 0x0F} retries left)`, ok: false };
+  return { hex, text: `Status 0x${hex}`, ok: false };
+}
+
+/**
+ * Parse BER-TLV (ISO 7816-4 / EMV) buffer into a recursive node tree.
+ */
+export function parseBerTlv(bytes) {
+  const nodes = [];
+  let pos = 0;
+  const n = bytes.length;
+  while (pos < n) {
+    if (bytes[pos] === 0x00 || bytes[pos] === 0xFF) { pos++; continue; }
+    const tagStart = pos;
+    const first = bytes[pos++];
+    const constructed = Boolean(first & 0x20);
+    if ((first & 0x1F) === 0x1F) {
+      while (pos < n && (bytes[pos] & 0x80)) pos++;
+      if (pos < n) pos++;
+    }
+    const tagHex = fmtHexCompact(bytes.slice(tagStart, pos));
+    if (pos >= n) break;
+
+    let len = bytes[pos++];
+    if (len & 0x80) {
+      const numBytes = len & 0x7F;
+      if (numBytes === 0 || numBytes > 4 || pos + numBytes > n) break;
+      len = 0;
+      for (let i = 0; i < numBytes; i++) len = (len << 8) | bytes[pos++];
+    }
+    if (pos + len > n) break;
+    const val = bytes.slice(pos, pos + len);
+    pos += len;
+    nodes.push({
+      tag: tagHex,
+      constructed,
+      value: val,
+      hex: fmtHex(val),
+      ascii: Array.from(val, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''),
+      children: constructed ? parseBerTlv(val) : [],
+    });
+  }
+  return nodes;
+}
+
+/**
+ * Send SELECT 2PAY.SYS.DDF01 (PPSE) and parse contactless EMV application directory (read-only).
+ */
+export async function inspectEmvPpse(drv, tg) {
+  const ppse = parseHex('00A404000E325041592E5359532E444446303100');
+  const r = await drv.inDataExchange(tg, ppse);
+  if (r.status !== 0 || r.data.length < 2) return null;
+  const sw1 = r.data[r.data.length - 2];
+  const sw2 = r.data[r.data.length - 1];
+  if (sw1 !== 0x90 || sw2 !== 0x00) return null;
+
+  const tlv = parseBerTlv(r.data.slice(0, -2));
+  const apps = [];
+  const findTag61 = (nodes) => {
+    for (const node of nodes) {
+      if (node.tag === '61') {
+        const app = { aid: '', label: '', priority: null, knownName: '' };
+        for (const c of node.children) {
+          if (c.tag === '4F') {
+            app.aid = fmtHexCompact(c.value);
+            app.knownName = KNOWN_EMV_AIDS[app.aid] || Object.entries(KNOWN_EMV_AIDS).find(([k]) => app.aid.startsWith(k))?.[1] || '';
+          } else if (c.tag === '50') {
+            app.label = new TextDecoder('utf-8', { fatal: false }).decode(c.value).trim();
+          } else if (c.tag === '87' && c.value.length) {
+            app.priority = c.value[0];
+          }
+        }
+        if (app.aid) apps.push(app);
+      } else if (node.children.length) {
+        findTag61(node.children);
+      }
+    }
+  };
+  findTag61(tlv);
+  if (!apps.length) return null;
+
+  drv.log.add(`EMV/PPSE Inspector: found ${apps.length} contactless application(s)`, { level: 'tag', category: 'tag' });
+  return { apps, raw_tlv: tlv.map((t) => `${t.tag} (${t.value.length}B)`).join(', ') };
+}

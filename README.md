@@ -9,8 +9,8 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 | **Author** | Adam Risi (ajrisi@gmail.com) |
 | **Controller** | NXP PN532 (HSU / UART serial mode, default 115200 8N1) |
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
-| **Tag Families** | NTAG213/215/216 · MIFARE Ultralight / EV1 / C · MIFARE Classic 1K/4K · ISO 14443-4 Type 4 · FeliCa · ISO 14443-B · Jewel/Topaz |
-| **NDEF Types** | 15 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Raw) |
+| **Tag Families** | NTAG203/210/212/213/215/216 · NTAG 424 DNA · MIFARE Ultralight / EV1 / C (3DES) · MIFARE Classic 1K/4K · MIFARE DESFire EV1/EV2/EV3 · ISO 14443-4 / EMV · FeliCa · Jewel/Topaz |
+| **NDEF Types** | 16 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster + Icon/Size, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Absolute URI, Raw) |
 | **Import / Export** | JSON · Raw `.ndef` · Flipper Zero `.nfc` |
 
 ---
@@ -91,12 +91,13 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 
 | Tag Family | Detection | Read Memory | Write NDEF | Clone | Password / Keys | Write Lock | Byte/Bit Docs |
 |---|---|---|---|---|---|---|---|
-| **NTAG213 / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified) | NDEF & Full | `PWD` / `PACK` / `AUTH0` / `AUTHLIM` | Guarded OTP | Every byte & bit |
-| **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD`/`AUTH0` | Guarded OTP | Every byte & bit |
-| **MIFARE Classic 1K / 4K** | ATQA + SAK | Sector scan (default + custom keys) | - | NDEF | Key A/B scan | - | Block 0 + C1/C2/C3 access bits |
-| **ISO 14443-4 (Type 4 Tag)** | SAK `0x20` + AID | CC (`E103`) + NDEF (`E104`) | `UPDATE BINARY` | NDEF | - | - | CC & NDEF |
-| **FeliCa 212k / 424k** | `InListPassiveTarget` | IDm / PMm | - | - | - | - | Raw |
-| **ISO 14443-B / Jewel-Topaz** | `InListPassiveTarget` | ATQB / UID | - | - | - | - | Raw |
+| **NTAG203 / 210 / 212 / 213 / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified) | NDEF & Full | `PWD` / `PACK` / `AUTH0` / `AUTHLIM` + Mirror/Counter | Guarded OTP | Every byte & bit |
+| **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD` / Ultralight C **3DES `0x1A`** | Guarded OTP | Every byte & bit |
+| **MIFARE Classic 1K / 4K** | ATQA + SAK | Full 16/40-sector scan + Value Blocks | Yes (sectors 1+) | NDEF | Custom Key A/B manager + Value Block Inc/Dec | - | Block 0 + Value Blocks + C1/C2/C3 |
+| **MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA** | `GetVersion` (`0x60`) | Apps, Files, FreeMemory, SUN params | Type 4 `UPDATE BINARY` | NDEF | - | - | Directory & CC |
+| **ISO 14443-4 / EMV Smart Cards** | SAK `0x20` + PPSE | PPSE BER-TLV apps + APDU Console | `UPDATE BINARY` | NDEF | - | - | SW1/SW2 + BER-TLV |
+| **FeliCa (Type 3)** | `InListPassiveTarget` | NDEF (`Check 0x06`) + IDm/PMm | Yes (`Update 0x08`) | NDEF | - | - | AIB & NDEF |
+| **Jewel / Topaz (Type 1)** | `InListPassiveTarget` | NDEF (`RALL 0x00`) | Yes (`WRITE-E 0x53`) | NDEF | - | - | CC & NDEF |
 
 ---
 

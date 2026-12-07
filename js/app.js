@@ -15,9 +15,12 @@ import { CardEmulator } from './emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS } from './ndefdocs.js';
+import { APDU_PRESETS } from './iso7816.js';
+import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
+const CUSTOM_KEYS_STORAGE = 'field532_mifare_keys_v1';
 
 const log = new InteractionLog();
 const driver = new PN532Driver(log);
@@ -41,6 +44,7 @@ window.pn532App = function () {
     firmware: null,
     rfFieldOn: true,
     presets: TERMINAL_PRESETS,
+    apduPresets: APDU_PRESETS,
     uriPrefixes: URI_PREFIXES,
 
     // Read tab
@@ -87,6 +91,10 @@ window.pn532App = function () {
     eraseFormat: true,
     pwdForm: { password: '', pack: '0000', auth0: 4, authLimit: 0, protectRead: false, currentPassword: '' },
     mirrorForm: { mirrorConf: 0, mirrorByte: 0, mirrorPage: 4, counterEn: false, counterPwdProt: false, strongMod: false, passwordHex: '' },
+    customKeys: [],
+    newCustomKey: '',
+    vbForm: { block: 4, value: 100, backupAddr: 4, delta: 10, keyHex: 'FFFFFFFFFFFF', keyType: 'A' },
+    ulcForm: { keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, auth0: 48, auth1: 0, activeForReadWrite: false },
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
@@ -100,7 +108,8 @@ window.pn532App = function () {
 
     // Terminal
     termHex: '02',
-    termRaw: false,
+    termMode: 'pn532', // 'pn532' | 'apdu' | 'raw'
+    termSelectCard: true,
     termHistory: [],
 
     // Activity Log
@@ -147,6 +156,7 @@ window.pn532App = function () {
       log.subscribe(() => { this.logs = [...log.entries]; });
       emulator.onUpdate = (st) => { this.emulation = st; };
       this.loadProfiles();
+      this.loadCustomKeys();
 
       // Register Service Worker for offline PWA support
       if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -307,7 +317,11 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       if (!silent) this.busy = true;
       try {
-        const tag = await tags.readTag({ passwordHex: this.readPassword });
+        const tag = await tags.readTag({
+          passwordHex: this.readPassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          customKeys: this.customKeys,
+        });
         this.lastTag = tag;
         this.expandedRecords = {};
         this.inspectPinned = false;
@@ -566,7 +580,12 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const res = await tags.writeNdef(this.writeRecords, { passwordHex: this.writePassword, verify: this.writeVerify });
+        const res = await tags.writeNdef(this.writeRecords, {
+          passwordHex: this.writePassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          customKeys: this.customKeys,
+          verify: this.writeVerify,
+        });
         this.notify(`Wrote ${res.ndef_bytes}B to ${res.chip} (verified=${res.verified})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -701,6 +720,61 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
 
+    // MIFARE Classic Custom Keys & Value Blocks
+    loadCustomKeys() {
+      try { this.customKeys = JSON.parse(localStorage.getItem(CUSTOM_KEYS_STORAGE) || '[]'); } catch { this.customKeys = []; }
+    },
+    addCustomKey() {
+      const cleaned = this.newCustomKey.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+      if (cleaned.length !== 12) { this.notify('MIFARE key must be exactly 6 bytes (12 hex chars)', 'err'); return; }
+      if (!this.customKeys.includes(cleaned)) {
+        this.customKeys.unshift(cleaned);
+        localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
+      }
+      this.newCustomKey = '';
+      this.notify(`Added custom key ${cleaned}`);
+    },
+    removeCustomKey(idx) {
+      this.customKeys.splice(idx, 1);
+      localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
+    },
+    async formatValueBlock() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.formatValueBlock(this.vbForm.block, this.vbForm.value, {
+          backupAddr: this.vbForm.backupAddr, keyHex: this.vbForm.keyHex, keyType: this.vbForm.keyType,
+        });
+        this.notify(`Formatted Block ${r.block} as Value Block = ${r.value}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async modifyValueBlock(op) {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.modifyValueBlock(this.vbForm.block, op, this.vbForm.delta, {
+          keyHex: this.vbForm.keyHex, keyType: this.vbForm.keyType,
+        });
+        this.notify(`Block ${r.block} ${op}(${r.delta}) -> Value = ${r.value}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    // MIFARE Ultralight C 3DES
+    async setUltralightCKey() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.setUltralightCKey(this.ulcForm.newKeyHex, {
+          auth0: this.ulcForm.auth0, auth1: this.ulcForm.auth1, currentKeyHex: this.ulcForm.keyHex,
+        });
+        this.ulcForm.keyHex = this.ulcForm.newKeyHex;
+        this.notify(`Updated Ultralight C 3DES key (AUTH0=${r.auth0}, AUTH1=${r.auth1})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
     fetchLockPreview() {
       this.lockPreview = tags.previewLock(this.lastTag ? this.lastTag.chip : 'NTAG215');
     },
@@ -748,7 +822,7 @@ window.pn532App = function () {
       this.notify('Card emulation stopped', 'info');
     },
 
-    // Terminal
+    // Terminal (PN532 Payload | ISO 7816-4 APDU | Raw Serial)
     async sendTerminal() {
       await this._stopEmuIfRunning();
       this.busy = true;
@@ -756,9 +830,17 @@ window.pn532App = function () {
       try {
         const data = parseHex(this.termHex);
         if (!data.length) throw new Error('Command hex cannot be empty');
-        if (this.termRaw) {
+        if (this.termMode === 'raw') {
           const rx = await driver.sendRawBytes(data);
           this.termHistory.unshift({ ts, ok: true, tx_hex: fmtHex(data), rx_hex: fmtHex(rx), decoded: `Raw ${rx.length} byte(s) received` });
+        } else if (this.termMode === 'apdu') {
+          const res = await tags.sendApdu(this.termHex, { selectFirst: this.termSelectCard });
+          const tlvPart = res.tlvSummary ? ` | TLV: ${res.tlvSummary}` : '';
+          this.termHistory.unshift({
+            ts, ok: res.ok, tx_hex: fmtHex(data),
+            rx_hex: `${res.dataHex}${res.dataHex ? ' ' : ''}[SW=${res.swHex}]`,
+            decoded: `APDU SW=${res.swHex} (${res.swText})${tlvPart}`,
+          });
         } else {
           const cmd = data[0];
           const frame = buildPn532Frame(data);

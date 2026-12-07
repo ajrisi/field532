@@ -291,6 +291,25 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       byteName = 'RFUI';
       byteDesc = 'Reserved bytes (keep 0x00).';
     }
+  } else if (chip === 'MIFARE Ultralight C' && pageNum === 42) {
+    pageTitle += ' - Ultralight C AUTH0';
+    pageDesc = 'First page requiring 3DES authentication on MIFARE Ultralight C (0x30 or higher disables auth).';
+    if (byteIdx === 0 && b !== null) {
+      byteName = 'AUTH0';
+      byteDesc = b >= 48 ? `0x${b.toString(16).toUpperCase()} - 3DES authentication DISABLED.` : `Pages ${b}-47 require 3DES authentication.`;
+    }
+  } else if (chip === 'MIFARE Ultralight C' && pageNum === 43) {
+    pageTitle += ' - Ultralight C AUTH1';
+    pageDesc = 'Controls whether 3DES auth is required for write-only or both read and write.';
+    if (byteIdx === 0 && b !== null) {
+      byteName = 'AUTH1';
+      byteDesc = 'Bit 0 selects access mode.';
+      bits = makeBitRows(b, [{ bit: 0, name: 'ACCESS', zero: 'Read & Write require 3DES auth', one: 'Write-only requires 3DES auth (reads open)' }]);
+    }
+  } else if (chip === 'MIFARE Ultralight C' && pageNum >= 44 && pageNum <= 47) {
+    pageTitle += ' - Ultralight C 3DES Key (Write-Only)';
+    pageDesc = '16-byte 2-key 3DES authentication key across pages 44-47 (hardware always blocks reads).';
+    if (byteIdx !== null) { byteName = `3DES Key Byte ${(pageNum - 44) * 4 + byteIdx}`; byteDesc = 'Write-only secret 3DES key byte.'; }
   } else if (pageNum >= profile.userStart && pageNum <= profile.userEnd) {
     const userOffset = (pageNum - profile.userStart) * 4 + (byteIdx || 0);
     pageTitle += ` - User Memory (NDEF / Data)`;
@@ -375,12 +394,24 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
       }
     }
   } else {
-    title += ' - Data Block (16 bytes)';
-    pageDesc = sectorNum === 0 ? 'MAD (MIFARE Application Directory) or user data block.' : '16-byte user data / NDEF payload block.';
-    if (byteIdx !== null && b !== null) {
-      const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
-      byteName = `Data Byte ${byteIdx}`;
-      byteDesc = `ASCII: ${ch}.`;
+    const vb = blk && blk.value_block;
+    if (vb) {
+      title += ` - Value Block (Value = ${vb.value}, Backup Addr = 0x${vb.addr.toString(16).toUpperCase().padStart(2, '0')})`;
+      pageDesc = 'Signed 32-bit MIFARE Classic Value Block with triple-redundant integrity encoding (value / ~value / value / addr / ~addr).';
+      if (byteIdx !== null) {
+        if (byteIdx <= 3) { byteName = `Value[${byteIdx}] (LE int32)`; byteDesc = `Signed 32-bit integer value = ${vb.value}.`; }
+        else if (byteIdx <= 7) { byteName = `~Value[${byteIdx - 4}] (Inverted)`; byteDesc = 'Bitwise complement of Value for error detection.'; }
+        else if (byteIdx <= 11) { byteName = `Value Copy[${byteIdx - 8}]`; byteDesc = 'Redundant copy of Value (must equal bytes 0-3).'; }
+        else { byteName = `Backup Addr[${byteIdx - 12}]`; byteDesc = `Backup block pointer 0x${vb.addr.toString(16).toUpperCase()} (stored as A, ~A, A, ~A).`; }
+      }
+    } else {
+      title += ' - Data Block (16 bytes)';
+      pageDesc = sectorNum === 0 ? 'MAD (MIFARE Application Directory) or user data block.' : '16-byte user data / NDEF payload block.';
+      if (byteIdx !== null && b !== null) {
+        const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
+        byteName = `Data Byte ${byteIdx}`;
+        byteDesc = `ASCII: ${ch}.`;
+      }
     }
   }
 
