@@ -63,6 +63,7 @@
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">Hardware</button>
+  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="Layer 3 Labs: Passive 13.56 MHz RF Sniffer, OOK Morse/Data Radio, Inductive Proximity Radar, NFC LED Dimmer, Through-Glass SRAM Bridge, GPIO Rules, and Smartcard TRNG Harvester.">Labs</button>
   <button class="tab" :class="tab==='readme' && 'active'" @click="openReadmeTab()">README</button>
 </div>
 
@@ -1107,6 +1108,134 @@
           <button class="btn-sm btn-blue" @click="probeP2pDep()" :disabled="!connected || busy" title="Test Peer-to-Peer NFC-DEP initiator activation (InJumpForDEP 0x56).">P2P DEP Probe</button>
           <button class="btn-sm" @click="testPowerDown()" :disabled="!connected || busy" title="Send PowerDown (0x16) with HSU wakeup enabled, then wake back up.">PowerDown Test</button>
           <button class="btn-sm btn-danger" @click="runRfRegTest()" :disabled="!connected || busy" title="RFRegulationTest (0x58): emits continuous 13.56 MHz wave for RF compliance lab testing.">RF Reg Test (CW)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== LABS TAB (LAYER 3 HARDWARE MISUSE) ==================== -->
+  <div x-show="tab==='labs'">
+    <div class="kv" style="margin-bottom:14px;border-left:3px solid var(--accent);font-size:12.5px">
+      <b>Layer 3 Hardware Labs:</b> Creative, benevolent uses of the PN532 silicon and 13.56 MHz ISM physics. All tools below restore RF Field and CIU registers automatically when stopped.
+    </div>
+
+    <div class="grid2">
+      <!-- 1. Passive 13.56 MHz RF Field Sniffer -->
+      <div class="card">
+        <h3>
+          <span>1. Passive 13.56 MHz RF Field Sniffer</span>
+          <span class="pill" :class="rfSnifferRunning ? 'pill-green' : 'pill-amber'" x-text="rfSnifferRunning ? ('● Sniffing (' + rfSnifferHits + ' hits)') : '○ Idle'"></span>
+        </h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Turns PN532 TX carrier OFF and passively samples the internal RF Level Detector (<code>GetGeneralStatus</code> + <code>CIU_Status1 0x6307</code>) to spot nearby NFC readers, phones, or rogue skimmers.</p>
+        <div class="row" style="margin-bottom:10px">
+          <button :class="rfSnifferRunning ? 'btn-danger' : 'btn-primary'" @click="toggleRfSniffer()" :disabled="!connected" x-text="rfSnifferRunning ? '■ Stop Sniffer' : '▶ Start Passive RF Sniffer'" title="Turns PN532 TX carrier OFF and polls external 13.56 MHz RF field presence at ~20 Hz."></button>
+        </div>
+        <div style="display:flex;gap:2px;align-items:flex-end;height:44px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--card2)">
+          <template x-for="(v, i) in rfSnifferSamples" :key="i">
+            <div style="flex:1;min-width:3px;border-radius:2px" :style="'height:' + (v ? '100%' : '12%') + ';background:' + (v ? 'var(--green)' : 'var(--border)')"></div>
+          </template>
+          <span class="muted" style="font-size:11.5px;margin:auto" x-show="!rfSnifferSamples.length">No samples yet - start sniffer and hold near an NFC reader or phone</span>
+        </div>
+      </div>
+
+      <!-- 2. 13.56 MHz OOK Radio Terminal & Morse Beacon -->
+      <div class="card">
+        <h3>2. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Keys the 13.56 MHz ISM carrier ON/OFF to transmit ITU Morse code or low-baud OOK ASCII data receivable on any SDR, AM shortwave radio, or a second PN532 running the RF Sniffer.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="flex:1;margin:0"><label class="tip-label" title="Text message to key over 13.56 MHz OOK (ITU Morse code or 8N1 asynchronous OOK bytes).">Message</label><input type="text" x-model="ookText" class="mono"></div>
+          <div class="field" style="width:120px;margin:0"><label class="tip-label" title="Morse keys ITU dots/dashes; OOK Data keys 1 start bit + 8 LSB data bits + 2 stop bits per byte.">Mode</label><select x-model="ookMode"><option value="morse">ITU Morse</option><option value="data">OOK 8N1 Data</option></select></div>
+          <div class="field" style="width:90px;margin:0"><label class="tip-label" title="Duration of one Morse dot or one OOK data bit in milliseconds (30-300 ms).">Bit / Dot ms</label><input type="number" x-model.number="ookSpeedMs" min="25" max="300"></div>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;margin-bottom:8px" x-show="ookMode === 'morse'" x-text="'Morse: ' + ookMorsePreview()"></div>
+        <div class="row">
+          <button :class="ookRunning ? 'btn-danger' : 'btn-primary'" @click="runOokTransmit()" :disabled="!connected" x-text="ookRunning ? '■ Abort TX' : '▶ Transmit on 13.56 MHz'" title="Key the 13.56 MHz carrier ON/OFF to transmit the message."></button>
+          <span class="muted mono" style="font-size:11.5px" x-text="ookLastInfo"></span>
+        </div>
+      </div>
+
+      <!-- 3. Inductive Proximity Radar & Presence Watchdog -->
+      <div class="card">
+        <h3>3. Inductive Proximity Radar &amp; Presence Watchdog</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Sweeps <code>Diagnose 0x07</code> across all 16 antenna impedance thresholds to detect nearby metal, foil, hands, or phones — plus a live Badge/Phone Enter &amp; Leave Watchdog.</p>
+        <div class="row" style="margin-bottom:10px">
+          <button class="btn-sm btn-blue" @click="calibrateRadar()" :disabled="!connected || busy" title="Measure the empty-pad 4x4 antenna impedance baseline.">Calibrate Empty Pad</button>
+          <button class="btn-sm btn-primary" @click="sweepRadar()" :disabled="!connected || busy" title="Sweep all 16 Diagnose 0x07 upper/lower impedance thresholds and compare against baseline.">Sweep Impedance</button>
+          <span class="pill pill-blue" x-show="radarResult" x-text="radarResult ? ('Detune: ' + radarResult.proximityPct + '% (' + radarResult.triggered + '/16)') : ''"></span>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div class="row" style="gap:8px;margin-bottom:6px">
+            <input type="text" x-model="presenceUid" class="mono" style="flex:1" placeholder="Optional Target UID (empty = any tag)" title="Optional UID hex to watch (leave blank to track any ISO 14443-A tag/badge entering or leaving the pad).">
+            <button class="btn-sm" :class="presenceRunning ? 'btn-danger' : 'btn-green'" @click="togglePresenceWatchdog()" :disabled="!connected" x-text="presenceRunning ? '■ Stop Watchdog' : '▶ Start Watchdog'"></button>
+            <span class="pill" :class="presenceState === 'present' ? 'pill-green' : 'pill-amber'" x-text="presenceState.toUpperCase()"></span>
+          </div>
+          <div class="kv mono" style="font-size:11px;max-height:76px;overflow-y:auto" x-show="presenceLog.length">
+            <template x-for="(ln, i) in presenceLog" :key="i"><div x-text="ln"></div></template>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. Wireless Power & NFC LED Dimmer -->
+      <div class="card">
+        <h3>4. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Controls the PN532 P-driver CW conductance (64 steps, <code>0x00–0x3F</code>) while holding the 13.56 MHz carrier ON to wirelessly power, dim, or breathe passive NFC LED stickers and battery-free sensors.</p>
+        <div class="field">
+          <label class="tip-label" title="CIU_CWGsP (0x6318) conductance level 0..63. Higher values deliver stronger 13.56 MHz magnetic field coupling to passive NFC LEDs and energy-harvesting tags.">RF Carrier Conductance Level: <b x-text="cwLevel + ' / 63 (' + Math.round((cwLevel/63)*100) + '%)'"></b></label>
+          <input type="range" min="0" max="63" x-model.number="cwLevel" @change="applyCwPower()" :disabled="!connected">
+        </div>
+        <div class="row">
+          <button class="btn-sm" @click="readCwPower()" :disabled="!connected || busy" title="Read current CIU_CWGsP (0x6318) register value.">Read Level</button>
+          <button class="btn-sm btn-primary" @click="applyCwPower()" :disabled="!connected || busy" title="Write CIU_CWGsP (0x6318) and keep RF carrier ON.">Apply Power</button>
+          <button class="btn-sm" :class="cwBreathing ? 'btn-danger' : 'btn-blue'" @click="toggleCwBreathing()" :disabled="!connected" x-text="cwBreathing ? '■ Stop Breathing' : '▶ LED Breathing Wave'" title="Smoothly modulate CIU_CWGsP in a sine wave to breathe a passive NFC LED sticker. Restores original conductance on stop."></button>
+        </div>
+      </div>
+
+      <!-- 5. Through-Glass NTAG I2C Plus SRAM Bridge -->
+      <div class="card">
+        <h3>5. Through-Glass NTAG I2C Plus 64B SRAM Bridge</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Reads and writes the 64-byte volatile SRAM pass-through buffer (<code>Pages 0xF0–0xFF</code>) on an <code>NT3H2111/2211</code> chip — a battery-free, waterproof, galvanically isolated wireless serial tunnel.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <input type="text" x-model="sramInput" class="mono" style="flex:1" placeholder="Up to 64 bytes text or hex to send into SRAM" title="Payload to stream into NTAG I2C Plus 64-byte volatile SRAM pass-through buffer.">
+          <label class="row" style="font-size:12px" title="Interpret input as raw hex bytes instead of UTF-8 text."><input type="checkbox" x-model="sramAsHex"> Hex</label>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-blue" @click="readSramBridge()" :disabled="!connected || busy">Read 64B SRAM</button>
+          <button class="btn-sm btn-primary" @click="writeSramBridge()" :disabled="!connected || busy">Write 64B SRAM</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="sramOutput" x-text="sramOutput ? ('Text: ' + sramOutput.text + '  |  Hex: ' + sramOutput.hex) : ''"></div>
+      </div>
+
+      <!-- 6. Zero-Arduino USB-to-GPIO Automation -->
+      <div class="card">
+        <h3>6. Zero-Arduino USB-to-GPIO Automation Rules</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Drive PN532 3.3V GPIO pins (<code>P30–P35</code>) automatically when the Presence Watchdog sees a matching tag UID — no microcontroller required.</p>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" title="Optional tag UID (hex) that triggers this GPIO rule (leave blank to fire on any tag).">Trigger UID (opt.)</label><input type="text" x-model="gpioRule.uid" class="mono" placeholder="Any UID"></div>
+          <div class="field"><label class="tip-label" title="Target PN532 Port 3 GPIO pin (P30 through P35).">GPIO Pin</label><select x-model.number="gpioRule.pinBit"><option value="0">P30</option><option value="1">P31</option><option value="2">P32</option><option value="3">P33</option><option value="4">P34</option><option value="5">P35</option></select></div>
+          <div class="field"><label class="tip-label" title="Action to execute on the GPIO pin when triggered (Pulse HIGH, Latch HIGH, Latch LOW, or Toggle).">Action</label><select x-model="gpioRule.action"><option value="pulse">Pulse HIGH</option><option value="high">Set HIGH</option><option value="low">Set LOW</option><option value="toggle">Toggle</option></select></div>
+          <div class="field"><label class="tip-label" title="Pulse duration in milliseconds when Action is Pulse HIGH.">Pulse ms</label><input type="number" x-model.number="gpioRule.pulseMs" min="20" max="5000"></div>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <label class="row" style="font-size:12px" title="Arm this rule so the Presence Watchdog fires the GPIO pin automatically on tag entry."><input type="checkbox" x-model="gpioRule.armed"> Arm Rule for Watchdog</label>
+          <button class="btn-sm btn-danger" @click="testGpioRuleNow()" :disabled="!connected || busy" title="Test-fire this GPIO pin action immediately (requires confirmation).">Test Fire Pin</button>
+        </div>
+      </div>
+
+      <!-- 7. Smartcard Hardware TRNG Entropy Harvester -->
+      <div class="card" style="grid-column:1/-1">
+        <h3>7. Certified Smartcard Hardware TRNG Entropy Harvester</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Harvests certified hardware random bytes (<code>RndB</code>) from any MIFARE DESFire, NTAG 424 DNA (<code>0xAA</code>), or MIFARE Ultralight C (<code>0x1A</code>) card on the reader — <b>no key required</b>.</p>
+        <div class="row" style="margin-bottom:8px">
+          <label class="tip-label" style="font-size:12px" title="Number of hardware random bytes to harvest from the smartcard TRNG (8 to 256 bytes).">Bytes:</label>
+          <input type="number" x-model.number="trngBytes" min="8" max="256" step="8" style="width:80px">
+          <button class="btn-sm btn-primary" @click="harvestTrng()" :disabled="!connected || busy">Harvest Hardware Entropy</button>
+          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.hex)">Copy Hex</button>
+          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.base64)">Copy Base64</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="trngResult">
+          <div class="kv-label" x-text="trngResult ? (trngResult.source + ' · UID ' + trngResult.uid + ' · Shannon Entropy: ' + trngResult.shannonEntropy + ' bits/byte') : ''"></div>
+          <div x-text="trngResult ? ('HEX: ' + trngResult.hex) : ''"></div>
+          <div class="muted" x-text="trngResult ? ('B64: ' + trngResult.base64) : ''"></div>
         </div>
       </div>
     </div>

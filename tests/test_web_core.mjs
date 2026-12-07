@@ -20,6 +20,11 @@ import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, 
 import { runPn532SelfTest, formatSelfTestReport } from '../js/selftest.js';
 import { encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary } from '../js/mifare_tools.js';
 import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1 } from '../js/crypto_extra.js';
+import {
+  sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, decodeOokBitStream,
+  sweepAntennaImpedance, getCwConductance, setCwConductance,
+  readNtagI2cSram, writeNtagI2cSram, triggerGpioRule, harvestCardEntropy, shannonEntropy,
+} from '../js/labs.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
@@ -1219,5 +1224,94 @@ describe('v1.1.0 Suite 10: Layer 2B (DESFire AES Auth/R/W, NTAG 424 SUN Verify, 
     assert.deepEqual(sys.systemCodes, ['0003']);
     const svc = await mgr.readFeliCaService('090F', 0, 2);
     assert.equal(svc.blocks.length, 2);
+  });
+});
+
+describe('v1.1.0 Suite 11: Layer 3 Labs (All 7 Creative Hardware Misuse Tools)', () => {
+  it('tests RF Sniffer, OOK Morse/Data codec, Impedance Radar, CW Dimmer, I2C SRAM, GPIO Rules, and TRNG Harvester', async () => {
+    // 1. OOK Morse & 8N1 Bitstream round-trip
+    assert.equal(encodeMorse('SOS'), '... --- ...');
+    const msg = 'HI';
+    const bits = [];
+    for (const b of new TextEncoder().encode(msg)) {
+      bits.push(1);
+      for (let i = 0; i < 8; i++) bits.push((b >> i) & 1);
+      bits.push(0, 0);
+    }
+    assert.equal(decodeOokBitStream(bits).text, 'HI');
+
+    // 2. Hardware-backed tools against MockPN532Transport
+    const sram = new Uint8Array(64);
+    let trngCall = 0;
+    const t = new MockPN532Transport(new MockNTAG215());
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        // NTAG I2C SRAM pages 0xF0..0xFF
+        if (d[0] === 0xA2 && d[1] >= 0xF0) {
+          sram.set(d.slice(2, 6), (d[1] - 0xF0) * 4);
+          t._enqueue(cmd, new Uint8Array([0x00]));
+          return;
+        }
+        if (d[0] === 0x30 && d[1] >= 0xF0) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), sram.slice((d[1] - 0xF0) * 4, (d[1] - 0xF0) * 4 + 16)));
+          return;
+        }
+        // Ultralight C 0x1A RndB hardware TRNG challenge
+        if (d[0] === 0x1A) {
+          trngCall++;
+          const rnd = new Uint8Array(8);
+          for (let i = 0; i < 8; i++) rnd[i] = (trngCall * 37 + i * 19) & 0xFF;
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0xAF]), rnd));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    // Passive RF sniffer
+    const rfSample = await sampleExternalRfField(drv);
+    assert.equal(typeof rfSample.detected, 'boolean');
+    assert.equal(drv.rfFieldOn, false);
+
+    // OOK Morse & Data TX (fast 1ms bit/dot for test)
+    const mTx = await transmitOokMorse(drv, 'E', { dotMs: 1 });
+    assert.equal(mTx.morse, '.');
+    const dTx = await transmitOokData(drv, 'A', { bitMs: 1 });
+    assert.equal(dTx.bytes, 1);
+
+    // Inductive Proximity Impedance Radar (16-point Diagnose 0x07 sweep)
+    const base = await sweepAntennaImpedance(drv);
+    assert.equal(base.matrix.length, 16);
+    const sweep = await sweepAntennaImpedance(drv, base.matrix);
+    assert.equal(sweep.deltaCount, 0);
+
+    // Wireless Power / LED Dimmer (CIU_CWGsP 0x6318)
+    const cw1 = await setCwConductance(drv, 42);
+    assert.equal(cw1.level, 42);
+    const cwRd = await getCwConductance(drv);
+    assert.equal(cwRd.level, 42);
+
+    // Through-Glass NTAG I2C Plus 64B SRAM Bridge
+    await writeNtagI2cSram(drv, 'GLASS-TUNNEL', false);
+    const sramRd = await readNtagI2cSram(drv);
+    assert.equal(sramRd.text, 'GLASS-TUNNEL');
+
+    // Zero-Arduino GPIO Automation Rule
+    const gRes = await triggerGpioRule(drv, { pinBit: 2, action: 'high' });
+    assert.ok((gRes.p3 & (1 << 2)) !== 0);
+
+    // Certified Smartcard Hardware TRNG Entropy Harvester
+    const ent = await harvestCardEntropy(drv, 24);
+    assert.equal(ent.bytes.length, 24);
+    assert.ok(ent.shannonEntropy > 3.5);
+    assert.equal(shannonEntropy(new Uint8Array(16)), 0);
   });
 });

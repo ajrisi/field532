@@ -21,6 +21,11 @@ import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagi
 import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
 import { DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary } from './mifare_tools.js';
 import { verifyNtag424Sun } from './desfire.js';
+import {
+  sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData,
+  sweepAntennaImpedance, getCwConductance, setCwConductance,
+  readNtagI2cSram, writeNtagI2cSram, triggerGpioRule, harvestCardEntropy,
+} from './labs.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -160,6 +165,30 @@ window.pn532App = function () {
     analogPreset: 'default',
     selfTestRunning: false,
     selfTestReport: null,
+
+    // Layer 3 Labs
+    rfSnifferRunning: false,
+    rfSnifferSamples: [],
+    rfSnifferHits: 0,
+    ookText: 'CQ FIELD532',
+    ookMode: 'morse', // 'morse' | 'data'
+    ookSpeedMs: 70,
+    ookRunning: false,
+    ookLastInfo: '',
+    radarBaseline: null,
+    radarResult: null,
+    presenceRunning: false,
+    presenceUid: '',
+    presenceState: 'idle',
+    presenceLog: [],
+    cwLevel: 63,
+    cwBreathing: false,
+    sramInput: '',
+    sramAsHex: false,
+    sramOutput: null,
+    gpioRule: { uid: '', pinBit: 2, action: 'pulse', pulseMs: 500, armed: false },
+    trngBytes: 32,
+    trngResult: null,
 
     // PWA Install
     installPrompt: null,
@@ -335,6 +364,10 @@ window.pn532App = function () {
       this.autoRead = false;
       this.batchWriteRunning = false;
       this.batchCloneRunning = false;
+      this.rfSnifferRunning = false;
+      this.ookRunning = false;
+      this.presenceRunning = false;
+      this.cwBreathing = false;
       if (emulator.running) await emulator.stop();
       await driver.disconnect();
       this.connected = false;
@@ -1392,6 +1425,180 @@ window.pn532App = function () {
         const r = await driver.inJumpForDEP(1, 2, 0);
         this.hwResult = `InJumpForDEP (0x56) -> ${fmtHex(r)}`;
         this.notify('P2P NFC-DEP probe completed', 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    // ==================== LAYER 3 LABS ====================
+    async toggleRfSniffer() {
+      if (this.rfSnifferRunning) {
+        this.rfSnifferRunning = false;
+        await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
+        return;
+      }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.rfSnifferRunning = true;
+      this.rfSnifferSamples = [];
+      this.rfSnifferHits = 0;
+      try {
+        await driver.setRfField(false);
+        this.rfFieldOn = false;
+        while (this.rfSnifferRunning && this.connected) {
+          const s = await sampleExternalRfField(driver);
+          if (s.detected) this.rfSnifferHits++;
+          this.rfSnifferSamples.push(s.detected ? 1 : 0);
+          if (this.rfSnifferSamples.length > 60) this.rfSnifferSamples.shift();
+          await sleep(50);
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.rfSnifferRunning = false;
+        await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
+      }
+    },
+    ookMorsePreview() {
+      return encodeMorse(this.ookText);
+    },
+    async runOokTransmit() {
+      if (this.ookRunning) { this.ookRunning = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.ookRunning = true;
+      try {
+        if (this.ookMode === 'morse') {
+          const r = await transmitOokMorse(driver, this.ookText, { dotMs: this.ookSpeedMs, shouldStop: () => !this.ookRunning });
+          this.ookLastInfo = `Morse TX complete: "${r.text}" (${r.morse}, ${r.transitions} carrier edges)`;
+        } else {
+          const r = await transmitOokData(driver, this.ookText, { bitMs: this.ookSpeedMs, shouldStop: () => !this.ookRunning });
+          this.ookLastInfo = `OOK Data TX complete: ${r.bytes}B (${r.bits} bits @ ~${r.baud} bps)`;
+        }
+        this.notify('13.56 MHz OOK transmission finished');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally {
+        this.ookRunning = false;
+        await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
+      }
+    },
+    async calibrateRadar() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await sweepAntennaImpedance(driver, null);
+        this.radarBaseline = r.matrix;
+        this.radarResult = r;
+        this.notify(`Calibrated baseline (${r.triggered}/16 thresholds)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async sweepRadar() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.radarResult = await sweepAntennaImpedance(driver, this.radarBaseline);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async togglePresenceWatchdog() {
+      if (this.presenceRunning) { this.presenceRunning = false; this.presenceState = 'idle'; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.presenceRunning = true;
+      this.presenceState = 'absent';
+      const wantUid = this.presenceUid.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+      while (this.presenceRunning && this.connected) {
+        try {
+          const tgs = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 250);
+          const gotUid = tgs.length ? fmtHex(tgs[0].uid).replace(/\s+/g, '') : '';
+          const present = Boolean(gotUid && (!wantUid || gotUid === wantUid));
+          const ts = new Date().toTimeString().slice(0, 8);
+          if (present && this.presenceState !== 'present') {
+            this.presenceState = 'present';
+            this.presenceLog.unshift(`${ts}  ENTER  UID=${gotUid}`);
+            if (this.gpioRule.armed && (!this.gpioRule.uid || gotUid === this.gpioRule.uid.replace(/[^0-9a-fA-F]/g, '').toUpperCase())) {
+              await triggerGpioRule(driver, this.gpioRule).catch(() => {});
+            }
+          } else if (!present && this.presenceState === 'present') {
+            this.presenceState = 'absent';
+            this.presenceLog.unshift(`${ts}  LEAVE`);
+          }
+          if (this.presenceLog.length > 25) this.presenceLog.pop();
+        } catch {}
+        await sleep(300);
+      }
+      this.presenceRunning = false;
+    },
+    async readCwPower() {
+      try {
+        const g = await getCwConductance(driver);
+        this.cwLevel = g.level;
+        this.notify(`CIU_CWGsP = ${g.level}/63 (${g.pct}%)`, 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async applyCwPower() {
+      try {
+        const g = await setCwConductance(driver, this.cwLevel);
+        this.rfFieldOn = true;
+        this.notify(`RF Carrier Power set to ${g.level}/63 (${g.pct}%)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async toggleCwBreathing() {
+      if (this.cwBreathing) { this.cwBreathing = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.cwBreathing = true;
+      const orig = (await getCwConductance(driver).catch(() => ({ level: 63 }))).level;
+      let phase = 0;
+      try {
+        while (this.cwBreathing && this.connected) {
+          const lvl = Math.round(((Math.sin(phase) + 1) / 2) * 55) + 8;
+          this.cwLevel = lvl;
+          await setCwConductance(driver, lvl);
+          phase += 0.35;
+          await sleep(60);
+        }
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally {
+        this.cwBreathing = false;
+        await setCwConductance(driver, orig).catch(() => {});
+        this.cwLevel = orig;
+      }
+    },
+    async readSramBridge() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.sramOutput = await readNtagI2cSram(driver);
+        this.notify('Read 64-byte NTAG I2C Plus SRAM pass-through buffer');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async writeSramBridge() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await writeNtagI2cSram(driver, this.sramInput, this.sramAsHex);
+        this.notify(`Streamed ${r.bytesWritten}B into NTAG I2C Plus SRAM buffer`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async testGpioRuleNow() {
+      if (!window.confirm(`WARNING: Fire GPIO automation rule on pin P3${this.gpioRule.pinBit} (${this.gpioRule.action})? Confirm external wiring is safe.`)) return;
+      try {
+        await triggerGpioRule(driver, this.gpioRule);
+        this.notify(`Triggered P3${this.gpioRule.pinBit} (${this.gpioRule.action})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async harvestTrng() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.trngResult = await harvestCardEntropy(driver, this.trngBytes);
+        this.notify(`Harvested ${this.trngResult.bytes.length}B TRNG entropy (H=${this.trngResult.shannonEntropy} bits/B)`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },

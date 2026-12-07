@@ -168,8 +168,17 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 
 ### Hardware Tab
 * **Full 12-Point Safe PN532 Device Health Check & Report:** One-click non-destructive diagnostic suite testing HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore (`0x6316`), GPIO read-only, RF carrier toggle, Antenna self-test, `InAutoPoll`, and Target Emulation readiness, with `.txt` and `.json` report export (also runnable from CLI via `python3 pn532_device_check.py`).
-* Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
+* Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
+
+### Labs Tab (Layer 3 Hardware Experiments)
+* **Passive 13.56 MHz RF Field Sniffer:** Turns PN532 TX OFF and samples the internal RF Level Detector to spot nearby NFC readers, phones, or skimmers.
+* **13.56 MHz OOK Radio Terminal & ITU Morse Beacon:** Keys the 13.56 MHz ISM carrier ON/OFF to transmit Morse code or 8N1 OOK data receivable on an SDR, AM radio, or a second PN532.
+* **Inductive Proximity Radar & Presence Watchdog:** Sweeps `Diagnose 0x07` across 16 antenna impedance thresholds to detect nearby metal/phones/hands, plus a UID enter/leave watchdog.
+* **Wireless Power & NFC LED Dimmer:** Modulates `CIU_CWGsP` (`0x6318`, 64 steps) to dim or breathe passive NFC LED stickers.
+* **Through-Glass NTAG I2C Plus SRAM Bridge:** Streams up to 64 bytes wirelessly through the volatile SRAM pass-through buffer (`0xF0–0xFF`).
+* **Zero-Arduino USB-to-GPIO Automation:** Fires `P30–P35` hardware rules automatically on tag UID entry.
+* **Smartcard Hardware TRNG Entropy Harvester:** Harvests certified hardware random bytes (`RndB`) from any DESFire / NTAG 424 DNA / Ultralight C card with no key required.
 
 ---
 
@@ -219,7 +228,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (34 tests across 14 suites):
+Run the automated JavaScript test suite (35 tests across 15 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -249,6 +258,7 @@ field532/
 │   ├── iso7816.js               # ISO 7816-4 SW1/SW2, BER-TLV, EMV PPSE & public records
 │   ├── ciuhacks.js              # RF Gain Boost, Gen1a/Gen2 Magic UID, Raw ISO 14443-A
 │   ├── selftest.js              # 12-point safe PN532 hardware diagnostic & report engine
+│   ├── labs.js                  # Layer 3 Labs: RF sniffer, OOK radio, radar, dimmer, SRAM, TRNG
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
 │   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine
