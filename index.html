@@ -63,7 +63,7 @@
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">Hardware</button>
-  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="Layer 3 Labs: Passive 13.56 MHz RF Sniffer, OOK Morse/Data Radio, Inductive Proximity Radar, NFC LED Dimmer, Through-Glass SRAM Bridge, GPIO Rules, and Smartcard TRNG Harvester.">Labs</button>
+  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="RF &amp; Hardware Labs: 13.56 MHz RF Sniffer, OOK/Harmonic Radio, Proximity Radar, Wireless Power Dimmer, SRAM Bridge, GPIO Automation, TRNG, Apple ECP, Stego Vault, Forensics, Transit Decoder, and 2-Unit Air-Gapped File Transfer.">Labs</button>
   <button class="tab" :class="tab==='readme' && 'active'" @click="openReadmeTab()">README</button>
 </div>
 
@@ -1215,13 +1215,13 @@
     </div>
   </div>
 
-  <!-- ==================== LABS TAB (LAYER 3 HARDWARE MISUSE) ==================== -->
+  <!-- ==================== LABS TAB ==================== -->
   <div x-show="tab==='labs'">
     <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--accent);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <div style="flex:1;min-width:260px"><b>Layer 3 Hardware Labs &amp; 2-Unit Air-Gapped Link:</b> Creative, benevolent uses of PN532 silicon and 13.56 MHz physics — including <b>PN532-to-PN532 air-gapped file transfer ("NFC AirDrop")</b>, encrypted chat, RF sniffing, Apple ECP, stego dead-drops, peak forensics, and harmonic FM/AM radio.</div>
+      <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, steganographic storage, and 2-unit air-gapped file transfer. Click any tool below to expand.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 18 Layer 3 Lab tools.">Expand All</button>
-        <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 18 Layer 3 Lab tools.">Collapse All</button>
+        <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 18 Lab tools.">Expand All</button>
+        <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 18 Lab tools.">Collapse All</button>
       </div>
     </div>
 

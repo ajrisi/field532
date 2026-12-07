@@ -172,7 +172,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
-### Labs Tab (Layer 3 Hardware Experiments & 2-Unit Air-Gapped Link)
+### Labs Tab (RF, Forensics & 2-Unit Experiments)
 All 18 Lab tools are organized as clean, full-width collapsible cards (collapsed by default with `+`/`-` expand toggles and **Expand All / Collapse All** controls):
 * **2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Encrypted Chat, Link Test & Docking Sensor:** Transfer files (any type, chunked 196B frames, CRC-32 verified, live KB/s progress bar, optional AES-128 E2E encryption), send encrypted chat messages, benchmark 106/212/424 kbps RF link latency & loss, or run the continuous **Contactless Docking / Alignment Ping Sensor** (live 0–100% alignment bar graph + optional pitch tone) directly between two PN532 units over ISO 18092 NFC-DEP — works across two air-gapped computers or two browser tabs on one machine.
 * **Passive 13.56 MHz RF Field Sniffer & Geiger Counter:** Turns PN532 TX OFF and samples the internal RF Level Detector with optional Web Audio Geiger clicks to spot nearby NFC readers, phones, or skimmers.
@@ -183,7 +183,7 @@ All 18 Lab tools are organized as clean, full-width collapsible cards (collapsed
 * **Zero-Arduino USB-to-GPIO Automation:** Fires `P30–P35` hardware rules automatically on tag UID entry.
 * **Smartcard Hardware TRNG Entropy Harvester:** Harvests certified hardware random bytes (`RndB`) from any DESFire / NTAG 424 DNA / Ultralight C card with no key required.
 * **RF Coupling Benchmarker, Wallet Shielding Tester & NTAG 213 TT Tamper Inspector:** Benchmarks tag coupling across `33–48 dB`, tests RFID-blocking wallets / stacked-card clashes at `48 dB`, and reads NTAG 213 TT physical tamper-loop continuity (`0xA4`).
-* **Strange Labs Pack:** Complete **Apple ECP 1.0 & 2.0** Wallet/Express Transit/HomeKey/CarKey/GymKit builder, decoder & live wakeup poll loop; Post-`0xFE` AES-128 Steganographic Dead-Drop Vault; **Peak Multi-Layer Forensics Scanner** (timing/jitter, rotating UID, ISO 7816-6 vendor, ECDSA `0x3C`, hidden data, Gen1a/BCC, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey, Calypso + `.txt`/`.json` report); FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`); Dynamic Next-Payload-Per-Tap Emulator; Dual-Card Launch Key (`MaxTg=2`); and **Harmonic FM/AM Transmitter (94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 Framed Data Packets) + Passive Receiver/Decoder**.
+* **Apple ECP, Forensics, Transit, Rotating Emulation, Dual-Key & Harmonic Radio:** Complete **Apple ECP 1.0 & 2.0** Wallet/Express Transit/HomeKey/CarKey/GymKit builder, decoder & live wakeup poll loop; Post-`0xFE` AES-128 Steganographic Dead-Drop Vault; **Peak Multi-Layer Forensics Scanner** (timing/jitter, rotating UID, ISO 7816-6 vendor, ECDSA `0x3C`, hidden data, Gen1a/BCC, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey, Calypso + `.txt`/`.json` report); FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`); Dynamic Next-Payload-Per-Tap Emulator; Dual-Card Launch Key (`MaxTg=2`); and **Harmonic FM/AM Transmitter (94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 Framed Data Packets) + Passive Receiver/Decoder**.
 
 ---
 
@@ -265,8 +265,8 @@ field532/
 │   ├── security_cards.js        # Deep read-only FIDO2/CTAP2, OpenPGP, PIV & ePassport inspector
 │   ├── ciuhacks.js              # RF Gain Boost, Gen1a/Gen2 Magic UID, Raw ISO 14443-A
 │   ├── selftest.js              # 12-point safe PN532 hardware diagnostic & report engine
-│   ├── labs.js                  # Layer 3 Labs: RF sniffer, OOK radio, radar, dimmer, SRAM, TRNG
-│   ├── labs_strange.js          # Layer 3 Strange Labs: ECP, stego vault, forensics, transit, dual-key
+│   ├── labs.js                  # RF sniffer, OOK radio, radar, dimmer, SRAM, TRNG, benchmarker
+│   ├── labs_strange.js          # Apple ECP 1.0/2.0, stego vault, transit decoder, dual-key, beacons
 │   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
 │   ├── forensics.js             # Peak read-only multi-layer silicon/timing/applet forensics engine
