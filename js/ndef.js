@@ -460,7 +460,7 @@ export function decodeRecordToDict(rec) {
       } else if (s.tnf === TNF_WELL_KNOWN && st === 'act' && s.payload.length) sp.action = String(s.payload[0]);
       else if (s.tnf === TNF_WELL_KNOWN && st === 't') sp.mime_type = textDec.decode(s.payload);
     }
-    sp.summary = [sp.title, sp.uri].filter(Boolean).join(' — ');
+    sp.summary = [sp.title, sp.uri].filter(Boolean).join(' - ');
     return sp;
   }
 

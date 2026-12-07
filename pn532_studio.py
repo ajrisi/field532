@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PN532 NFC Studio — Complete single-file Python utility & Alpine.js Web UI
+PN532 NFC Studio - Complete single-file Python utility & Alpine.js Web UI
 for the NXP PN532 NFC controller over direct HSU serial.
 
 Features:
@@ -569,7 +569,7 @@ class PN532Driver:
             self.sam_configuration(mode=0x01, timeout=0x14, irq=0x01)
             self.set_max_retries(passive_activation=0x20)
             self.log.add(
-                f"PN532 ready — IC=PN5{fw['ic']:02X}, Firmware {fw['ver']}.{fw['rev']} (Protocols: {', '.join(fw['protocols'])})",
+                f"PN532 ready - IC=PN5{fw['ic']:02X}, Firmware {fw['ver']}.{fw['rev']} (Protocols: {', '.join(fw['protocols'])})",
                 level="info",
                 category="pn532",
                 details=fw,
@@ -696,7 +696,7 @@ class PN532Driver:
                 ack = self._read_ack(deadline)
             except PN532Error as e:
                 self.log.add(
-                    f"{log_summary or cmd_name} — {e}",
+                    f"{log_summary or cmd_name} - {e}",
                     level="error",
                     category=category,
                     tx=frame,
@@ -717,7 +717,7 @@ class PN532Driver:
                 raw_resp, tfi, resp_payload = self._read_response_frame(deadline)
             except PN532Error as e:
                 self.log.add(
-                    f"{log_summary or cmd_name} — {e}",
+                    f"{log_summary or cmd_name} - {e}",
                     level="warn" if "Timeout" in str(e) else "error",
                     category=category,
                     tx=frame,
@@ -734,7 +734,7 @@ class PN532Driver:
                 # 0x7F is PN532 application syntax error frame
                 if resp_payload[0] == 0x7F:
                     self.log.add(
-                        f"{cmd_name} — PN532 syntax error frame (0x7F)",
+                        f"{cmd_name} - PN532 syntax error frame (0x7F)",
                         level="error",
                         category=category,
                         tx=frame,
@@ -1689,7 +1689,7 @@ def decode_record_to_dict(rec: RawNdefRecord) -> dict[str, Any]:
                 sp["action"] = str(sr.payload[0])
             elif sr.tnf == TNF_WELL_KNOWN and sr.type_bytes == b"t":
                 sp["mime_type"] = sr.payload.decode("utf-8", errors="replace")
-        sp["summary"] = f"{sp['title']} — {sp['uri']}".strip(" —")
+        sp["summary"] = f"{sp['title']} - {sp['uri']}".strip(" -")
         return sp
 
     if rec.tnf == TNF_MIME:
@@ -1849,7 +1849,7 @@ class TagManager:
                 except PN532Error:
                     pass
         if not targets:
-            raise PN532Error("No NFC tag detected — place a tag on the reader and try again")
+            raise PN532Error("No NFC tag detected - place a tag on the reader and try again")
 
         t = targets[0]
         tg = t["tg"]
@@ -1893,7 +1893,7 @@ class TagManager:
 
         self.last_read_tag = result
         self.drv.log.add(
-            f"Read {result['chip']} (UID: {result['uid']}) — {len(result['records'])} NDEF record(s), {result['used_bytes']}/{result['user_bytes']}B",
+            f"Read {result['chip']} (UID: {result['uid']}) - {len(result['records'])} NDEF record(s), {result['used_bytes']}/{result['user_bytes']}B",
             level="tag",
             category="tag",
             details={"uid": result["uid"], "chip": result["chip"], "record_count": len(result["records"])},
@@ -2101,7 +2101,7 @@ class TagManager:
 
         targets = self.drv.in_list_passive_target(max_tg=1, br_ty=0x00, timeout=timeout)
         if not targets:
-            raise PN532Error("No NFC tag detected — tap a tag to write")
+            raise PN532Error("No NFC tag detected - tap a tag to write")
         t = targets[0]
         tg = t["tg"]
         if t.get("sak", 0) != 0x00:
@@ -2144,7 +2144,7 @@ class TagManager:
             verified = True
 
         self.drv.log.add(
-            f"Wrote {len(records)} NDEF record(s) ({len(ndef_bytes)}B) to {chip_name} (UID: {fmt_hex(t['uid'])}) — verified={verified}",
+            f"Wrote {len(records)} NDEF record(s) ({len(ndef_bytes)}B) to {chip_name} (UID: {fmt_hex(t['uid'])}) - verified={verified}",
             level="tag",
             category="ndef",
             tx=tlv,
@@ -2733,7 +2733,7 @@ def make_handler(ctx: StudioContext):
                         ctx.emulator.stop()
                     src = body.get("source_tag") or ctx.tags.last_read_tag
                     if not src:
-                        raise PN532Error("No source tag loaded — read a source tag first")
+                        raise PN532Error("No source tag loaded - read a source tag first")
                     res = ctx.tags.clone_tag(
                         src,
                         mode=body.get("mode", "ndef"),
@@ -3038,19 +3038,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <button class="btn-primary" @click="connected ? disconnect() : connect()" :disabled="busy" x-text="connected ? 'Disconnect' : 'Connect'"></button>
     <span class="pill" :class="connected ? 'pill-green' : 'pill-red'" x-text="connected ? '● Online' : '○ Offline'"></span>
     <span class="pill pill-purple" x-show="emulation.running">◉ Emulating</span>
-    <button class="btn-sm" @click="dark = !dark" x-text="dark ? '☀ Light' : '☾ Dark'"></button>
+    <button class="btn-sm" @click="dark = !dark" x-text="dark ? 'Light' : 'Dark'"></button>
   </div>
 </div>
 
 <!-- NAVIGATION TABS -->
 <div class="tabs">
-  <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'">📖 Read</button>
-  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'">✏️ Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
-  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'">🧬 Clone &amp; Other</button>
-  <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'">📡 Emulate</button>
-  <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">⌨️ Terminal</button>
-  <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">📜 Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
-  <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">⚙️ Hardware</button>
+  <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'">Read</button>
+  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'">Clone &amp; Other</button>
+  <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'">Emulate</button>
+  <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">⌨Terminal</button>
+  <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">Hardware</button>
 </div>
 
 <div class="container">
@@ -3063,7 +3063,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="row">
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:190px" class="mono">
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy">
-            <span x-text="busy ? 'Scanning…' : '📶 Tap &amp; Read Tag'"></span>
+            <span x-text="busy ? 'Scanning…' : 'Tap &amp; Read Tag'"></span>
           </button>
         </div>
       </h3>
@@ -3076,21 +3076,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div>
           <div class="row" style="margin-bottom:12px">
             <span class="pill pill-blue" x-text="lastTag.chip"></span>
-            <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? '🔒 Read-Only (Locked)' : '🔓 Writable'"></span>
-            <span class="pill pill-amber" x-show="lastTag.password_protected">🔑 Password Protected (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
+            <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? 'Read-Only (Locked)' : 'Writable'"></span>
+            <span class="pill pill-amber" x-show="lastTag.password_protected">Password Protected (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
             <span style="flex:1"></span>
-            <button class="btn-sm btn-blue" @click="loadTagToWrite()">✏️ Edit in Write Tab</button>
-            <button class="btn-sm btn-green" @click="emulateLastTag()">📡 Emulate This Tag</button>
-            <button class="btn-sm" @click="tab='clone'">🧬 Clone</button>
-            <button class="btn-sm" @click="exportTagJson()">⬇ Export JSON</button>
+            <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write Tab</button>
+            <button class="btn-sm btn-green" @click="emulateLastTag()">Emulate This Tag</button>
+            <button class="btn-sm" @click="tab='clone'">Clone</button>
+            <button class="btn-sm" @click="exportTagJson()">Export JSON</button>
           </div>
 
           <div class="grid-kv">
-            <div class="kv"><div class="kv-label">UID / Serial</div><div class="kv-val" x-text="lastTag.uid || '—'"></div></div>
+            <div class="kv"><div class="kv-label">UID / Serial</div><div class="kv-val" x-text="lastTag.uid || '-'"></div></div>
             <div class="kv"><div class="kv-label">Protocol</div><div class="kv-val" x-text="lastTag.protocol"></div></div>
-            <div class="kv"><div class="kv-label">ATQA / SAK</div><div class="kv-val" x-text="(lastTag.atqa || '—') + ' / ' + (lastTag.sak || '—')"></div></div>
+            <div class="kv"><div class="kv-label">ATQA / SAK</div><div class="kv-val" x-text="(lastTag.atqa || '-') + ' / ' + (lastTag.sak || '-')"></div></div>
             <div class="kv"><div class="kv-label">Size</div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
-            <div class="kv"><div class="kv-label">Capability Container</div><div class="kv-val" x-text="lastTag.cc_hex || '—'"></div></div>
+            <div class="kv"><div class="kv-label">Capability Container</div><div class="kv-val" x-text="lastTag.cc_hex || '-'"></div></div>
             <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label">NFC Counter</div><div class="kv-val" x-text="lastTag.counter"></div></div>
           </div>
         </div>
@@ -3174,8 +3174,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <h3>
         <span>Add an NDEF Record</span>
         <div class="row">
-          <button class="btn-sm" @click="saveTemplate()">⬇ Save Layout</button>
-          <label class="btn btn-sm" style="margin:0">⬆ Load Layout<input type="file" accept=".json" @change="loadTemplate($event)" style="display:none"></label>
+          <button class="btn-sm" @click="saveTemplate()">Save Layout</button>
+          <label class="btn btn-sm" style="margin:0">Load Layout<input type="file" accept=".json" @change="loadTemplate($event)" style="display:none"></label>
           <button class="btn-sm" @click="writeRecords=[]; updateNdefSize()" x-show="writeRecords.length">Clear All</button>
         </div>
       </h3>
@@ -3208,7 +3208,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
 
       <template x-if="writeRecords.length === 0">
-        <div class="muted" style="padding:24px 0;text-align:center">No records yet — click any record type above to add one, or load records from the Read tab.</div>
+        <div class="muted" style="padding:24px 0;text-align:center">No records yet - click any record type above to add one, or load records from the Read tab.</div>
       </template>
 
       <template x-for="(r, idx) in writeRecords" :key="r._uid">
@@ -3230,7 +3230,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <button class="btn-sm" @click="moveRecord(idx, 1)" :disabled="idx === writeRecords.length - 1">↓</button>
             <button class="btn-sm" @click="openEditRecord(idx)">Edit</button>
             <button class="btn-sm" @click="duplicateRecord(idx)">Dup</button>
-            <button class="btn-sm" @click="removeRecord(idx)" style="color:var(--red)">✕</button>
+            <button class="btn-sm" @click="removeRecord(idx)" style="color:var(--red)"></button>
           </div>
         </div>
       </template>
@@ -3241,9 +3241,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="writeVerify"> Verify read-back</label>
         </div>
         <div class="row">
-          <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length">📡 Emulate These Records</button>
+          <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length">Emulate These Records</button>
           <button class="btn-primary" @click="writeToTag()" :disabled="!connected || busy || !writeRecords.length">
-            <span x-text="busy ? 'Writing…' : '💾 Write to Tag (' + ndefSize.tlv_bytes + 'B)'"></span>
+            <span x-text="busy ? 'Writing…' : 'Write to Tag (' + ndefSize.tlv_bytes + 'B)'"></span>
           </button>
         </div>
       </div>
@@ -3255,11 +3255,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="grid2">
       <!-- Clone -->
       <div class="card">
-        <h3>🧬 Clone / Duplicate Tag</h3>
+        <h3>Clone / Duplicate Tag</h3>
         <p class="muted" style="margin-top:0">1. Read a source tag on the Read tab. 2. Place a blank/target tag on the reader and click Clone.</p>
         <div class="kv" style="margin-bottom:12px">
           <div class="kv-label">Loaded Source Tag</div>
-          <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None — read a tag first'"></div>
+          <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None - read a tag first'"></div>
         </div>
         <div class="field">
           <label>Clone Mode</label>
@@ -3272,26 +3272,26 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <label>Target Tag Password (optional, 8 hex)</label>
           <input type="text" x-model="clonePassword" placeholder="Leave empty if unprotected" class="mono">
         </div>
-        <button class="btn-primary" @click="cloneTag()" :disabled="!connected || !lastTag || busy">🧬 Tap Target &amp; Clone</button>
+        <button class="btn-primary" @click="cloneTag()" :disabled="!connected || !lastTag || busy">Tap Target &amp; Clone</button>
       </div>
 
       <!-- Erase / Format -->
       <div class="card">
-        <h3>🧹 Erase / Format Tag</h3>
+        <h3>Erase / Format Tag</h3>
         <p class="muted" style="margin-top:0">Clears all user memory pages and optionally writes a fresh NFC Forum NDEF Capability Container + empty NDEF TLV.</p>
         <div class="field">
           <label>Tag Password (optional, 8 hex)</label>
           <input type="text" x-model="erasePassword" placeholder="Leave empty if unprotected" class="mono">
         </div>
         <label class="row" style="margin-bottom:12px"><input type="checkbox" x-model="eraseFormat"> Format as clean NDEF tag after erasing</label>
-        <button class="btn-blue" @click="eraseTag()" :disabled="!connected || busy">🧹 Erase &amp; Format Tag</button>
+        <button class="btn-blue" @click="eraseTag()" :disabled="!connected || busy">Erase &amp; Format Tag</button>
       </div>
     </div>
 
     <div class="grid2">
       <!-- Password Protection -->
       <div class="card">
-        <h3>🔑 NTAG21x Password Protection</h3>
+        <h3>NTAG21x Password Protection</h3>
         <div class="grid2" style="gap:10px">
           <div class="field"><label>New Password (4 bytes / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="e.g. 12345678" class="mono"></div>
           <div class="field"><label>PACK Acknowledge (2 bytes / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="e.g. AABB" class="mono"></div>
@@ -3307,11 +3307,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       <!-- Guarded Permanent Write Lock -->
       <div class="card danger-box">
-        <h3 style="color:var(--red)">🔒 Permanent Write Lock (Irreversible)</h3>
+        <h3 style="color:var(--red)">Permanent Write Lock (Irreversible)</h3>
         <p style="margin-top:0;font-size:12.5px">Making a tag read-only burns OTP lock bits in hardware and <b>cannot be undone</b>. It is disabled by default to prevent accidents.</p>
         <label class="row" style="margin-bottom:10px;font-weight:600">
           <input type="checkbox" x-model="lockArmed" @change="if(lockArmed) fetchLockPreview()">
-          I understand this is permanent — arm Lock controls
+          I understand this is permanent - arm Lock controls
         </label>
         <div x-show="lockArmed">
           <div class="kv" style="margin-bottom:10px" x-show="lockPreview">
@@ -3324,7 +3324,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <label>Type <b>LOCK</b> to enable the button:</label>
             <input type="text" x-model="lockPhrase" placeholder="Type LOCK" class="mono">
           </div>
-          <button class="btn-danger" @click="lockTag()" :disabled="!connected || busy || lockPhrase !== 'LOCK'">🔒 Permanently Lock Tag</button>
+          <button class="btn-danger" @click="lockTag()" :disabled="!connected || busy || lockPhrase !== 'LOCK'">Permanently Lock Tag</button>
         </div>
       </div>
     </div>
@@ -3334,8 +3334,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <div x-show="tab==='emulate'">
     <div class="card">
       <h3>
-        <span>📡 NFC Forum Type 4 Tag Emulation (Phone-Scannable)</span>
-        <span class="pill" :class="emulation.running ? 'pill-green' : 'pill-amber'" x-text="emulation.running ? '◉ ACTIVE — Tap phone to PN532' : '○ Idle'"></span>
+        <span>NFC Forum Type 4 Tag Emulation (Phone-Scannable)</span>
+        <span class="pill" :class="emulation.running ? 'pill-green' : 'pill-amber'" x-text="emulation.running ? '◉ ACTIVE - Tap phone to PN532' : '○ Idle'"></span>
       </h3>
       <p class="muted" style="margin-top:0">Emulates an ISO 14443-4 NDEF Type 4 Tag using PN532 <code>TgInitAsTarget</code> / <code>TgGetData</code> / <code>TgSetData</code>. Read any tag first or build records on the Write tab, then start emulation and scan your PN532 with an iPhone or Android phone.</p>
 
@@ -3364,7 +3364,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         </div>
 
         <div class="grid-kv" style="align-content:start">
-          <div class="kv"><div class="kv-label">Emulated UID</div><div class="kv-val" x-text="emulation.uid || '—'"></div></div>
+          <div class="kv"><div class="kv-label">Emulated UID</div><div class="kv-val" x-text="emulation.uid || '-'"></div></div>
           <div class="kv"><div class="kv-label">NDEF Payload</div><div class="kv-val" x-text="(emulation.ndef_bytes || 0) + ' bytes'"></div></div>
           <div class="kv"><div class="kv-label">Reader Taps</div><div class="kv-val" x-text="emulation.tap_count || 0"></div></div>
           <div class="kv"><div class="kv-label">APDUs Served</div><div class="kv-val" x-text="emulation.apdu_count || 0"></div></div>
@@ -3377,12 +3377,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <!-- ==================== TAB 5: TERMINAL ==================== -->
   <div x-show="tab==='terminal'">
     <div class="card">
-      <h3>⌨️ Manual PN532 Command Terminal</h3>
+      <h3>⌨Manual PN532 Command Terminal</h3>
       <div class="row" style="margin-bottom:10px">
         <select @change="if($event.target.value){ termHex = $event.target.value; termRaw = false; }" style="flex:1;min-width:260px">
-          <option value="">— Insert a PN532 Command Preset —</option>
+          <option value="">- Insert a PN532 Command Preset -</option>
           <template x-for="p in presets" :key="p.name">
-            <option :value="p.payload" x-text="p.name + '  [' + p.payload + ']  — ' + p.desc"></option>
+            <option :value="p.payload" x-text="p.name + '  [' + p.payload + ']  - ' + p.desc"></option>
           </template>
         </select>
         <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="termRaw"> Raw serial bytes (don't auto-wrap PN532 frame)</label>
@@ -3412,7 +3412,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <div x-show="tab==='log'">
     <div class="card">
       <h3>
-        <span>📜 Human-Readable Interaction &amp; Byte Log</span>
+        <span>Human-Readable Interaction &amp; Byte Log</span>
         <div class="row">
           <input type="text" x-model="logSearch" placeholder="Filter text or hex…" style="width:190px">
           <select x-model="logCat" style="width:125px">
@@ -3425,7 +3425,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <option value="system">System</option>
           </select>
           <label class="row" style="font-size:12px"><input type="checkbox" x-model="logShowBytes"> Show raw bytes</label>
-          <button class="btn-sm" @click="exportLogs()">⬇ Export</button>
+          <button class="btn-sm" @click="exportLogs()">Export</button>
           <button class="btn-sm" @click="clearLogs()">Clear</button>
         </div>
       </h3>
@@ -3456,7 +3456,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <div x-show="tab==='hardware'">
     <div class="grid2">
       <div class="card">
-        <h3>🔬 PN532 Self-Tests (Diagnose 0x00)</h3>
+        <h3>PN532 Self-Tests (Diagnose 0x00)</h3>
         <div class="row" style="margin-bottom:10px">
           <button @click="runDiagnose(0, 'Comm Line')" :disabled="!connected || busy">Comm Line</button>
           <button @click="runDiagnose(1, 'ROM Test')" :disabled="!connected || busy">ROM Test</button>
@@ -3471,7 +3471,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <h3>📶 RF Field &amp; Registers</h3>
+        <h3>RF Field &amp; Registers</h3>
         <div class="row" style="margin-bottom:14px">
           <button class="btn-green" @click="setRf(true)" :disabled="!connected || busy">RF Field ON</button>
           <button class="btn-danger" @click="setRf(false)" :disabled="!connected || busy">RF Field OFF</button>
@@ -3486,7 +3486,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <h3>🔌 GPIO Pins (P3 &amp; P7)</h3>
+        <h3>GPIO Pins (P3 &amp; P7)</h3>
         <div class="row" style="margin-bottom:10px">
           <button @click="readGpio()" :disabled="!connected || busy">Read GPIO</button>
           <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0')) : ''"></span>
@@ -3506,7 +3506,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <div class="modal">
     <h3 style="margin-top:0">
       <span x-text="(editIdx === -1 ? 'Add ' : 'Edit ') + recordMeta(draft.kind).label + ' Record'"></span>
-      <button class="btn-sm" @click="modalOpen=false">✕</button>
+      <button class="btn-sm" @click="modalOpen=false"></button>
     </h3>
 
     <!-- TEXT -->
@@ -3542,7 +3542,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="field"><label>Title</label><input type="text" x-model="draft.title" placeholder="Visit Example"></div>
         <div class="row">
           <div class="field" style="flex:1"><label>Language</label><input type="text" x-model="draft.lang" placeholder="en"></div>
-          <div class="field" style="flex:1"><label>Action</label><select x-model="draft.action"><option value="">Default</option><option value="0">0 — Do action</option><option value="1">1 — Save for later</option><option value="2">2 — Open for editing</option></select></div>
+          <div class="field" style="flex:1"><label>Action</label><select x-model="draft.action"><option value="">Default</option><option value="0">0 - Do action</option><option value="1">1 - Save for later</option><option value="2">2 - Open for editing</option></select></div>
         </div>
         <div class="field"><label>Optional MIME Type</label><input type="text" x-model="draft.mime_type" placeholder="text/html"></div>
       </div>
@@ -3759,20 +3759,20 @@ function app() {
     toast: { show: false, msg: '', kind: 'info', _t: null },
 
     recordTypes: [
-      { kind: 'text', icon: '📝', label: 'Text', hint: 'Plain text + lang' },
-      { kind: 'uri', icon: '🔗', label: 'URL / URI', hint: 'Website or link' },
-      { kind: 'wifi', icon: '📶', label: 'Wi-Fi', hint: 'Tap to join Wi-Fi' },
-      { kind: 'vcard', icon: '👤', label: 'Contact', hint: 'vCard 3.0' },
-      { kind: 'smart_poster', icon: '🪧', label: 'Smart Poster', hint: 'URL + title + action' },
-      { kind: 'email', icon: '✉️', label: 'Email', hint: 'mailto: link' },
-      { kind: 'tel', icon: '📞', label: 'Phone', hint: 'tel: number' },
-      { kind: 'sms', icon: '💬', label: 'SMS', hint: 'Number + message' },
-      { kind: 'geo', icon: '📍', label: 'Location', hint: 'GPS lat/lon' },
-      { kind: 'bluetooth', icon: '🎧', label: 'Bluetooth', hint: 'OOB MAC pairing' },
-      { kind: 'aar', icon: '📱', label: 'Launch App', hint: 'Android AAR' },
-      { kind: 'mime', icon: '📄', label: 'Custom MIME', hint: 'JSON, XML, etc.' },
-      { kind: 'external', icon: '🧩', label: 'External', hint: 'domain:type' },
-      { kind: 'raw', icon: '🧱', label: 'Raw / Empty', hint: 'Any TNF & hex' },
+      { kind: 'text', icon: 'TXT', label: 'Text', hint: 'Plain text + lang' },
+      { kind: 'uri', icon: 'URL', label: 'URL / URI', hint: 'Website or link' },
+      { kind: 'wifi', icon: 'WIFI', label: 'Wi-Fi', hint: 'Tap to join Wi-Fi' },
+      { kind: 'vcard', icon: 'CARD', label: 'Contact', hint: 'vCard 3.0' },
+      { kind: 'smart_poster', icon: 'SP', label: 'Smart Poster', hint: 'URL + title + action' },
+      { kind: 'email', icon: 'MAIL', label: 'Email', hint: 'mailto: link' },
+      { kind: 'tel', icon: 'TEL', label: 'Phone', hint: 'tel: number' },
+      { kind: 'sms', icon: 'SMS', label: 'SMS', hint: 'Number + message' },
+      { kind: 'geo', icon: 'GEO', label: 'Location', hint: 'GPS lat/lon' },
+      { kind: 'bluetooth', icon: 'BT', label: 'Bluetooth', hint: 'OOB MAC pairing' },
+      { kind: 'aar', icon: 'APP', label: 'Launch App', hint: 'Android AAR' },
+      { kind: 'mime', icon: 'MIME', label: 'Custom MIME', hint: 'JSON, XML, etc.' },
+      { kind: 'external', icon: 'EXT', label: 'External', hint: 'domain:type' },
+      { kind: 'raw', icon: 'RAW', label: 'Raw / Empty', hint: 'Any TNF & hex' },
     ],
 
     async init() {
@@ -3849,7 +3849,7 @@ function app() {
     },
 
     recordMeta(kind) {
-      return this.recordTypes.find(t => t.kind === kind) || { icon: '🧱', label: kind || 'Raw', hint: '' };
+      return this.recordTypes.find(t => t.kind === kind) || { icon: 'RAW', label: kind || 'Raw', hint: '' };
     },
 
     recordPreview(r) {
@@ -3857,7 +3857,7 @@ function app() {
       if (r.kind === 'uri') return (r.prefix || '') + (r.uri || '');
       if (r.kind === 'wifi') return `SSID: ${r.ssid || ''} (${r.auth || 'wpa2_personal'})`;
       if (r.kind === 'vcard') return `${r.name || ''} ${r.email || r.phone || ''}`.trim();
-      if (r.kind === 'smart_poster') return `${r.title || ''} — ${r.uri || ''}`;
+      if (r.kind === 'smart_poster') return `${r.title || ''} - ${r.uri || ''}`;
       if (r.kind === 'email') return `mailto:${r.to || ''}`;
       if (r.kind === 'tel') return `tel:${r.number || ''}`;
       if (r.kind === 'sms') return `sms:${r.number || ''} ${r.body || ''}`;
@@ -4023,7 +4023,7 @@ function app() {
         else if (this.lastTag) payload.ndef_hex = this.lastTag.ndef_hex;
         const res = await this.api('/api/emulate/start', payload);
         this.emulation = res.emulation;
-        this.notify('Card emulation started — tap your phone to the PN532!');
+        this.notify('Card emulation started - tap your phone to the PN532!');
       } catch (e) { this.notify(e.message, 'err'); }
     },
 
@@ -4181,7 +4181,7 @@ function app() {
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="PN532 NFC Studio — Single-file PN532 utility & Alpine.js Web UI")
+    parser = argparse.ArgumentParser(description="PN532 NFC Studio - Single-file PN532 utility & Alpine.js Web UI")
     parser.add_argument("--port", help="Serial port (auto-detected if omitted)")
     parser.add_argument("--baud", type=int, default=115200, help="Serial baud rate (default: 115200)")
     parser.add_argument("--host", default="127.0.0.1", help="Web UI bind host (default: 127.0.0.1)")

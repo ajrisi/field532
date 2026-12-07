@@ -50,7 +50,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
 .toast-ok { background: #15803d; } .toast-err { background: #b91c1c; } .toast-info { background: #1d4ed8; }
 .rec-card { display: flex; align-items: center; gap: 10px; padding: 11px 12px; background: var(--card2); border: 1px solid var(--border); border-radius: 10px; margin-bottom: 8px; cursor: grab; transition: .12s; }
 .rec-card.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(249,115,22,.3); }
-.rec-icon { width: 34px; height: 34px; border-radius: 8px; background: rgba(249,115,22,.14); color: var(--accent); display: grid; place-items: center; font-weight: 700; font-size: 14px; flex-shrink: 0; }
+.rec-icon { width: 42px; height: 32px; border-radius: 7px; background: rgba(249,115,22,.14); color: var(--accent); display: grid; place-items: center; font-weight: 800; font-size: 10.5px; font-family: var(--mono); letter-spacing: .03em; flex-shrink: 0; }
 .rec-body { flex: 1; min-width: 0; }
 .rec-title { font-weight: 700; font-size: 13px; }
 .rec-sub { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); }

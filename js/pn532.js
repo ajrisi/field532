@@ -127,7 +127,7 @@ export class PN532Driver {
     await this.samConfiguration(0x01, 0x14, 0x01);
     await this.setMaxRetries(0xFF, 0x01, 0x20);
     this.log.add(
-      `PN532 ready — ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
+      `PN532 ready - ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
       { level: 'info', category: 'pn532', details: fw },
     );
     return fw;
@@ -244,7 +244,7 @@ export class PN532Driver {
       try {
         ack = await this._readAck(deadline);
       } catch (e) {
-        this.log.add(`${logSummary || cmdName} — ${e.message}`, { level: 'error', category, tx: frame, ms: Date.now() - t0 });
+        this.log.add(`${logSummary || cmdName} - ${e.message}`, { level: 'error', category, tx: frame, ms: Date.now() - t0 });
         throw e;
       }
 
@@ -257,7 +257,7 @@ export class PN532Driver {
       try {
         resp = await this._readResponseFrame(deadline);
       } catch (e) {
-        this.log.add(`${logSummary || cmdName} — ${e.message}`, {
+        this.log.add(`${logSummary || cmdName} - ${e.message}`, {
           level: e.message.includes('Timeout') ? 'warn' : 'error',
           category, tx: frame, rx: ack, ms: Date.now() - t0,
         });
@@ -271,7 +271,7 @@ export class PN532Driver {
       if (!resp.payload.length) throw new PN532Error('Empty PN532 response');
       const expectedCmd = (cmd + 1) & 0xFF;
       if (resp.payload[0] === 0x7F) {
-        this.log.add(`${cmdName} — PN532 syntax error frame (0x7F)`, { level: 'error', category, tx: frame, rx: fullRx, ms: Date.now() - t0 });
+        this.log.add(`${cmdName} - PN532 syntax error frame (0x7F)`, { level: 'error', category, tx: frame, rx: fullRx, ms: Date.now() - t0 });
         throw new PN532Error('PN532 syntax error frame (0x7F)');
       }
       if (resp.payload[0] !== expectedCmd) {

@@ -105,7 +105,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
   let bits = [];
 
   if (pageNum === 0) {
-    pageTitle += ' — UID Bytes 0–2 & BCC0';
+    pageTitle += ' - UID Bytes 0–2 & BCC0';
     pageDesc = 'Factory-programmed read-only serial number (first 3 bytes of 7-byte UID) plus Cascade Tag checksum BCC0.';
     if (byteIdx === 0) {
       byteName = 'UID0 (Manufacturer ID)';
@@ -119,31 +119,31 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       byteName = 'BCC0 (Block Check Character 0)';
       const expected = bytes ? (0x88 ^ bytes[0] ^ bytes[1] ^ bytes[2]) : null;
       byteDesc = expected !== null
-        ? `XOR checksum of 0x88 ^ UID0 ^ UID1 ^ UID2. Expected 0x${expected.toString(16).toUpperCase().padStart(2, '0')} — ${expected === b ? 'VALID ✓' : 'MISMATCH ✗'}.`
+        ? `XOR checksum of 0x88 ^ UID0 ^ UID1 ^ UID2. Expected 0x${expected.toString(16).toUpperCase().padStart(2, '0')} - ${expected === b ? 'VALID OK' : 'MISMATCH FAIL'}.`
         : 'XOR checksum: 0x88 ^ UID0 ^ UID1 ^ UID2.';
     }
   } else if (pageNum === 1) {
-    pageTitle += ' — UID Bytes 3–6';
+    pageTitle += ' - UID Bytes 3–6';
     pageDesc = 'Factory-programmed read-only bytes 3–6 of the 7-byte ISO 14443-3 UID.';
     if (byteIdx !== null) {
       byteName = `UID${byteIdx + 3} (Serial Number)`;
       byteDesc = `Immutable unique serial number byte ${byteIdx + 3}.`;
     }
   } else if (pageNum === 2) {
-    pageTitle += ' — BCC1, Internal & Static Lock Bytes';
+    pageTitle += ' - BCC1, Internal & Static Lock Bytes';
     pageDesc = 'Contains UID checksum BCC1, internal manufacturing byte, and OTP Static Lock bytes (pages 3–15). Lock bits can only transition 0 → 1 (permanent!).';
     if (byteIdx === 0) {
       byteName = 'BCC1 (Block Check Character 1)';
       const p1 = getPageBytes(1);
       const expected = p1 ? (p1[0] ^ p1[1] ^ p1[2] ^ p1[3]) : null;
       byteDesc = expected !== null
-        ? `XOR checksum of UID3 ^ UID4 ^ UID5 ^ UID6. Expected 0x${expected.toString(16).toUpperCase().padStart(2, '0')} — ${expected === b ? 'VALID ✓' : 'MISMATCH ✗'}.`
+        ? `XOR checksum of UID3 ^ UID4 ^ UID5 ^ UID6. Expected 0x${expected.toString(16).toUpperCase().padStart(2, '0')} - ${expected === b ? 'VALID OK' : 'MISMATCH FAIL'}.`
         : 'XOR checksum of UID3..UID6.';
     } else if (byteIdx === 1) {
       byteName = 'Internal Byte';
       byteDesc = 'Factory-reserved internal silicon byte (typically 0x48 on NXP NTAG21x).';
     } else if (byteIdx === 2) {
-      byteName = 'Lock0 (Static Lock Byte 0 — OTP!)';
+      byteName = 'Lock0 (Static Lock Byte 0 - OTP!)';
       byteDesc = 'One-Time Programmable lock bits for pages 3–7 and block-locking bits. Setting any bit to 1 is irreversible.';
       if (b !== null) {
         bits = makeBitRows(b, [
@@ -158,7 +158,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
         ]);
       }
     } else if (byteIdx === 3) {
-      byteName = 'Lock1 (Static Lock Byte 1 — OTP!)';
+      byteName = 'Lock1 (Static Lock Byte 1 - OTP!)';
       byteDesc = 'One-Time Programmable lock bits for user pages 8–15. Setting any bit to 1 permanently locks that page.';
       if (b !== null) {
         bits = makeBitRows(b, [7, 6, 5, 4, 3, 2, 1, 0].map((i) => ({
@@ -170,13 +170,13 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       }
     }
   } else if (pageNum === 3) {
-    pageTitle += ' — Capability Container (CC)';
+    pageTitle += ' - Capability Container (CC)';
     pageDesc = 'NFC Forum Type 2 Tag Capability Container (OTP OR-only). Tells phones this tag is NDEF-formatted, its capacity, and read/write permissions.';
     if (byteIdx === 0) {
-      byteName = 'CC0 — NDEF Magic Number';
-      byteDesc = b === 0xE1 ? '0xE1 = Valid NFC Forum Type 2 NDEF tag.' : 'Not 0xE1 — tag is unformatted or non-NDEF.';
+      byteName = 'CC0 - NDEF Magic Number';
+      byteDesc = b === 0xE1 ? '0xE1 = Valid NFC Forum Type 2 NDEF tag.' : 'Not 0xE1 - tag is unformatted or non-NDEF.';
     } else if (byteIdx === 1) {
-      byteName = 'CC1 — Mapping Version';
+      byteName = 'CC1 - Mapping Version';
       byteDesc = b !== null ? `NFC Forum Type 2 Mapping Version ${(b >> 4) & 0x0F}.${b & 0x0F} (0x10 = v1.0).` : 'Mapping version nibble.';
       if (b !== null) {
         bits = makeBitRows(b, [
@@ -185,10 +185,10 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
         ]);
       }
     } else if (byteIdx === 2) {
-      byteName = 'CC2 — NDEF Memory Size';
+      byteName = 'CC2 - NDEF Memory Size';
       byteDesc = b !== null ? `0x${b.toString(16).toUpperCase()} × 8 = ${b * 8} bytes of NDEF data area (0x12=NTAG213, 0x3E=NTAG215, 0x6D=NTAG216).` : 'Memory size / 8.';
     } else if (byteIdx === 3) {
-      byteName = 'CC3 — Read/Write Access Conditions';
+      byteName = 'CC3 - Read/Write Access Conditions';
       byteDesc = 'Upper nibble = Read access (0x0 = unrestricted). Lower nibble = Write access (0x0 = unrestricted, 0xF = read-only).';
       if (b !== null) {
         bits = makeBitRows(b, [
@@ -198,7 +198,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       }
     }
   } else if (pageNum === profile.dynLockPage) {
-    pageTitle += ' — Dynamic Lock Bytes (OTP)';
+    pageTitle += ' - Dynamic Lock Bytes (OTP)';
     const gran = chip === 'NTAG213' ? 1 : 16;
     pageDesc = `One-Time Programmable dynamic lock bytes covering pages 16..${profile.userEnd} (${gran} page${gran > 1 ? 's' : ''} per bit on ${chip}).`;
     if (byteIdx === 0 || byteIdx === 1) {
@@ -225,7 +225,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       byteDesc = 'Reserved for Future Use (typically 0xBD on NTAG21x). Keep unchanged.';
     }
   } else if (pageNum === profile.cfg0Page) {
-    pageTitle += ' — CFG0 (Mirroring & AUTH0)';
+    pageTitle += ' - CFG0 (Mirroring & AUTH0)';
     pageDesc = 'Controls ASCII UID/NFC-Counter mirroring into user memory and sets AUTH0 (first page requiring password auth).';
     if (byteIdx === 0) {
       byteName = 'MIRROR (Mirroring & Modulation Config)';
@@ -248,12 +248,12 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       byteName = 'AUTH0 (Password Protection Start Page)';
       byteDesc = b !== null
         ? (b >= profile.totalPages
-            ? `0x${b.toString(16).toUpperCase()} (>= ${profile.totalPages}) — Password protection is DISABLED.`
+            ? `0x${b.toString(16).toUpperCase()} (>= ${profile.totalPages}) - Password protection is DISABLED.`
             : `Pages ${b} through ${profile.totalPages - 1} require PWD_AUTH (password protection ACTIVE).`)
         : 'First page requiring password authentication.';
     }
   } else if (pageNum === profile.cfg1Page) {
-    pageTitle += ' — CFG1 (ACCESS & Counter Control)';
+    pageTitle += ' - CFG1 (ACCESS & Counter Control)';
     pageDesc = 'Controls read/write password protection mode, config lock, NFC tap counter, and failed-password attempt limit.';
     if (byteIdx === 0) {
       byteName = 'ACCESS Byte';
@@ -275,14 +275,14 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
       byteDesc = 'Reserved for future use (keep 0x00).';
     }
   } else if (pageNum === profile.pwdPage) {
-    pageTitle += ' — PWD (32-bit Password)';
-    pageDesc = '4-byte password for PWD_AUTH (0x1B). Write-only — always reads back as 00 00 00 00 for security.';
+    pageTitle += ' - PWD (32-bit Password)';
+    pageDesc = '4-byte password for PWD_AUTH (0x1B). Write-only - always reads back as 00 00 00 00 for security.';
     if (byteIdx !== null) {
       byteName = `PWD${byteIdx}`;
       byteDesc = `Password byte ${byteIdx} (write-only; hardware masks reads as 0x00).`;
     }
   } else if (pageNum === profile.packPage) {
-    pageTitle += ' — PACK (16-bit Password Acknowledge)';
+    pageTitle += ' - PACK (16-bit Password Acknowledge)';
     pageDesc = '2-byte acknowledge returned by the tag upon successful PWD_AUTH (write-only; reads back as 00 00).';
     if (byteIdx === 0 || byteIdx === 1) {
       byteName = `PACK${byteIdx}`;
@@ -293,7 +293,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
     }
   } else if (pageNum >= profile.userStart && pageNum <= profile.userEnd) {
     const userOffset = (pageNum - profile.userStart) * 4 + (byteIdx || 0);
-    pageTitle += ` — User Memory (NDEF / Data)`;
+    pageTitle += ` - User Memory (NDEF / Data)`;
     pageDesc = `Writable user data page (user byte offset ${(pageNum - profile.userStart) * 4}..${(pageNum - profile.userStart) * 4 + 3}).`;
     if (byteIdx !== null && b !== null) {
       const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
@@ -311,7 +311,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
     pageDesc,
     byteName,
     byteDesc,
-    hex: b !== null ? `0x${b.toString(16).toUpperCase().padStart(2, '0')}` : (pageObj ? pageObj.hex : '—'),
+    hex: b !== null ? `0x${b.toString(16).toUpperCase().padStart(2, '0')}` : (pageObj ? pageObj.hex : '-'),
     bin: b !== null ? toBin8(b) : '',
     dec: b !== null ? b : null,
     bits,
@@ -335,7 +335,7 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
   let bits = [];
 
   if (blockNum === 0) {
-    title += ' — Manufacturer Block (Read-Only)';
+    title += ' - Manufacturer Block (Read-Only)';
     pageDesc = 'Factory-programmed UID, BCC checksum, SAK, ATQA, and manufacturer production data.';
     if (byteIdx !== null && byteIdx <= 3) {
       byteName = `UID${byteIdx}`;
@@ -343,7 +343,7 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
     } else if (byteIdx === 4) {
       byteName = 'BCC (UID Checksum)';
       const exp = bytes ? (bytes[0] ^ bytes[1] ^ bytes[2] ^ bytes[3]) : null;
-      byteDesc = exp !== null ? `UID0^UID1^UID2^UID3 = 0x${exp.toString(16).toUpperCase().padStart(2, '0')} (${exp === b ? 'VALID ✓' : 'MISMATCH ✗'}).` : 'UID XOR checksum.';
+      byteDesc = exp !== null ? `UID0^UID1^UID2^UID3 = 0x${exp.toString(16).toUpperCase().padStart(2, '0')} (${exp === b ? 'VALID OK' : 'MISMATCH FAIL'}).` : 'UID XOR checksum.';
     } else if (byteIdx === 5) {
       byteName = 'SAK (Select Acknowledge)';
       byteDesc = b === 0x08 ? '0x08 = MIFARE Classic 1K.' : b === 0x18 ? '0x18 = MIFARE Classic 4K.' : `SAK byte 0x${b?.toString(16).toUpperCase()}.`;
@@ -355,13 +355,13 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
       byteDesc = 'Factory batch/wafer/production metadata.';
     }
   } else if (isTrailer) {
-    title += ' — Sector Trailer (Keys & Access Bits)';
+    title += ' - Sector Trailer (Keys & Access Bits)';
     pageDesc = 'Stores 6-byte Key A (bytes 0–5), 3-byte Access Bits (bytes 6–8), GPB (byte 9), and 6-byte Key B (bytes 10–15).';
     if (bytes && bytes.length === 16) {
       const decoded = decodeMifareAccessBits(bytes[6], bytes[7], bytes[8]);
       if (byteIdx === null || (byteIdx >= 6 && byteIdx <= 8)) {
         byteName = byteIdx === null ? 'Sector Trailer Access Conditions' : `Access Bits Byte ${byteIdx - 6}`;
-        byteDesc = `Inverted-complement check: ${decoded.valid ? 'VALID ✓' : 'CORRUPT ✗ (writing invalid access bits permanently bricks the sector!)'}`;
+        byteDesc = `Inverted-complement check: ${decoded.valid ? 'VALID OK' : 'CORRUPT FAIL (writing invalid access bits permanently bricks the sector!)'}`;
         bits = decoded.rows;
       } else if (byteIdx <= 5) {
         byteName = `Key A[${byteIdx}]`;
@@ -375,7 +375,7 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
       }
     }
   } else {
-    title += ' — Data Block (16 bytes)';
+    title += ' - Data Block (16 bytes)';
     pageDesc = sectorNum === 0 ? 'MAD (MIFARE Application Directory) or user data block.' : '16-byte user data / NDEF payload block.';
     if (byteIdx !== null && b !== null) {
       const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
@@ -389,7 +389,7 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
     pageDesc,
     byteName,
     byteDesc,
-    hex: b !== null ? `0x${b.toString(16).toUpperCase().padStart(2, '0')}` : (blk ? blk.hex : '—'),
+    hex: b !== null ? `0x${b.toString(16).toUpperCase().padStart(2, '0')}` : (blk ? blk.hex : '-'),
     bin: b !== null ? toBin8(b) : '',
     dec: b !== null ? b : null,
     bits,

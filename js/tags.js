@@ -97,7 +97,7 @@ export class TagManager {
         } catch {}
       }
     }
-    if (!targets.length) throw new PN532Error('No NFC tag detected — place a tag on the reader and try again');
+    if (!targets.length) throw new PN532Error('No NFC tag detected - place a tag on the reader and try again');
 
     const t = targets[0];
     const uid = t.uid || new Uint8Array(0);
@@ -138,7 +138,7 @@ export class TagManager {
 
     this.lastReadTag = result;
     this.drv.log.add(
-      `Read ${result.chip} (UID: ${result.uid}) — ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
+      `Read ${result.chip} (UID: ${result.uid}) - ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
       { level: 'tag', category: 'tag', details: { uid: result.uid, chip: result.chip } },
     );
     return result;
@@ -301,7 +301,7 @@ export class TagManager {
   async writeNdef(records, { passwordHex = '', verify = true, timeoutMs = 1500 } = {}) {
     const ndefBytes = encodeRecords(records);
     const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
-    if (!targets.length) throw new PN532Error('No NFC tag detected — tap a tag to write');
+    if (!targets.length) throw new PN532Error('No NFC tag detected - tap a tag to write');
     const t = targets[0];
     const sak = t.sak ?? 0;
 
@@ -369,7 +369,7 @@ export class TagManager {
       verified = true;
     }
 
-    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B) to ${chip} (UID: ${fmtHex(t.uid)}) — verified=${verified}`, {
+    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B) to ${chip} (UID: ${fmtHex(t.uid)}) - verified=${verified}`, {
       level: 'tag', category: 'ndef', tx: tlv,
     });
     return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, pages_written: numPages, verified };
@@ -612,8 +612,8 @@ export function diffTags(tagA, tagB) {
   const mapB = new Map((tagB.pages || []).map((p) => [p.page, p.hex]));
   const allPages = new Set([...mapA.keys(), ...mapB.keys()]);
   for (const p of Array.from(allPages).sort((a, b) => a - b)) {
-    const a = mapA.get(p) || '—';
-    const b = mapB.get(p) || '—';
+    const a = mapA.get(p) || '-';
+    const b = mapB.get(p) || '-';
     if (a !== b) diffs.push({ page: p, a, b });
   }
   return {

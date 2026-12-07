@@ -67,7 +67,7 @@ class BufferedTransport {
 }
 
 // =============================================================================
-// 1. WEB SERIAL TRANSPORT (Chrome / Edge / Brave — Zero Install!)
+// 1. WEB SERIAL TRANSPORT (Chrome / Edge / Brave - Zero Install!)
 // =============================================================================
 
 export class WebSerialTransport extends BufferedTransport {

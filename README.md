@@ -38,9 +38,9 @@ Unlike many NFC utilities that depend on `libnfc` or platform-specific C drivers
 
 Only the lowest-level byte pipe is abstracted behind a pluggable transport:
 
-1. **Chrome Web Serial (`WebSerialTransport`)** — Talks straight from Chrome, Edge, Brave, Opera, or Arc to your USB PN532 via `navigator.serial`. Once you grant USB permission the first time, future visits **reconnect automatically**.
-2. **Local Python Bridge (`PythonBridgeTransport`)** — A lightweight local HTTP + Server-Sent Events serial bridge (`pn532_bridge.py`) that serves the web app and forwards raw serial bytes via `pyserial`. Works in **Safari, Firefox, and Chromium**, and auto-detects your PN532 port.
-3. **Simulator Mode (`MockPN532Transport`)** — A built-in virtual PN532 + NTAG215 tag right inside the browser so you can explore every feature, test NDEF layouts, or demo the app with no hardware plugged in.
+1. **Chrome Web Serial (`WebSerialTransport`)** - Talks straight from Chrome, Edge, Brave, Opera, or Arc to your USB PN532 via `navigator.serial`. Once you grant USB permission the first time, future visits **reconnect automatically**.
+2. **Local Python Bridge (`PythonBridgeTransport`)** - A lightweight local HTTP + Server-Sent Events serial bridge (`pn532_bridge.py`) that serves the web app and forwards raw serial bytes via `pyserial`. Works in **Safari, Firefox, and Chromium**, and auto-detects your PN532 port.
+3. **Simulator Mode (`MockPN532Transport`)** - A built-in virtual PN532 + NTAG215 tag right inside the browser so you can explore every feature, test NDEF layouts, or demo the app with no hardware plugged in.
 
 ---
 
@@ -62,9 +62,9 @@ Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART s
 
 ### Option A: Hosted HTTPS Web App / Installable PWA (Zero Install)
 1. Open the hosted HTTPS URL in **Chrome, Edge, or Brave**.
-2. Click **🔌 Connect USB PN532 (Chrome Web Serial)** in the startup prompt and pick your USB serial device.
-3. **Auto-Scan** is enabled by default — just tap an NFC tag to your reader!
-4. Click **⬇ Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
+2. Click **Connect USB PN532 (Chrome Web Serial)** in the startup prompt and pick your USB serial device.
+3. **Auto-Scan** is enabled by default - just tap an NFC tag to your reader!
+4. Click **Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
 
 ### Option B: Standalone Single-File Binary (No Python Required)
 Download (or build) the single-file executable for your OS from `dist/`:
@@ -80,12 +80,12 @@ pip install pyserial
 python3 pn532_bridge.py
 ```
 Optional flags:
-* `--port 8765` — Choose HTTP port (automatically falls back to a free port if 8765 is busy).
-* `--no-browser` — Start the server without opening a browser tab.
-* `--no-auto-connect` — Let you pick the transport manually on load.
+* `--port 8765` - Choose HTTP port (automatically falls back to a free port if 8765 is busy).
+* `--no-browser` - Start the server without opening a browser tab.
+* `--no-auto-connect` - Let you pick the transport manually on load.
 
 ### Option D: Simulator Mode (No Hardware)
-Select **🧪 Simulator Mode (No Hardware)** in the top bar (or startup modal) and click **Connect**. A virtual NTAG215 tag is ready for reading, writing, cloning, password testing, lock-guard testing, and emulation.
+Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and click **Connect**. A virtual NTAG215 tag is ready for reading, writing, cloning, password testing, lock-guard testing, and emulation.
 
 ---
 
@@ -95,10 +95,10 @@ Select **🧪 Simulator Mode (No Hardware)** in the top bar (or startup modal) a
 |---|---|---|---|---|---|---|---|
 | **NTAG213 / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified) | NDEF & Full | `PWD` / `PACK` / `AUTH0` / `AUTHLIM` | Guarded OTP | Every byte & bit |
 | **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD`/`AUTH0` | Guarded OTP | Every byte & bit |
-| **MIFARE Classic 1K / 4K** | ATQA + SAK | Sector scan (default + custom keys) | — | NDEF | Key A/B scan | — | Block 0 + C1/C2/C3 access bits |
-| **ISO 14443-4 (Type 4 Tag)** | SAK `0x20` + AID | CC (`E103`) + NDEF (`E104`) | `UPDATE BINARY` | NDEF | — | — | CC & NDEF |
-| **FeliCa 212k / 424k** | `InListPassiveTarget` | IDm / PMm | — | — | — | — | Raw |
-| **ISO 14443-B / Jewel-Topaz** | `InListPassiveTarget` | ATQB / UID | — | — | — | — | Raw |
+| **MIFARE Classic 1K / 4K** | ATQA + SAK | Sector scan (default + custom keys) | - | NDEF | Key A/B scan | - | Block 0 + C1/C2/C3 access bits |
+| **ISO 14443-4 (Type 4 Tag)** | SAK `0x20` + AID | CC (`E103`) + NDEF (`E104`) | `UPDATE BINARY` | NDEF | - | - | CC & NDEF |
+| **FeliCa 212k / 424k** | `InListPassiveTarget` | IDm / PMm | - | - | - | - | Raw |
+| **ISO 14443-B / Jewel-Topaz** | `InListPassiveTarget` | ATQB / UID | - | - | - | - | Raw |
 
 ---
 
@@ -106,60 +106,60 @@ Select **🧪 Simulator Mode (No Hardware)** in the top bar (or startup modal) a
 
 Field532 encodes and decodes all 15 NFC Forum / NFC Tools Pro record types with optional **NDEF Record IDs**:
 
-1. **Text** (`RTD 'T'`) — UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
-2. **URL / URI** (`RTD 'U'`) — All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
-3. **Wi-Fi Network** (`application/vnd.wfa.wsc`) — Full WSC TLV credentials (SSID, Password, Open/WPA/WPA2/Enterprise auth, None/WEP/TKIP/AES encryption, MAC).
-4. **Contact / vCard** (`text/vcard`) — vCard 3.0 with Name, Org, Title, multiple Phones & Emails, Website, Address, Note, plus full raw vCard text view.
-5. **Calendar Event** (`text/calendar`) — `VEVENT` with Title, Start/End UTC timestamps, Location, Description.
-6. **Smart Poster** (`RTD 'Sp'`) — Nested URL, Title + Language, Action (`Do`, `Save`, `Open`), and optional MIME type.
-7. **Email** (`mailto:`) — Recipient, Subject, and Body.
-8. **Phone Number** (`tel:`) — Tap to dial.
-9. **SMS** (`sms:`) — Recipient phone number + pre-filled message body.
-10. **Location / Geo** (`geo:`) — GPS Latitude, Longitude, and optional map query label.
-11. **Bluetooth OOB Pairing** (`application/vnd.bluetooth.ep.oob`) — 6-byte MAC address (little-endian encoded), Local Name, and optional Class of Device.
-12. **Launch App (Android AAR)** (`android.com:pkg`) — With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
-13. **Custom MIME / File Attachment** (`TNF 0x02`) — Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
-14. **External Type** (`TNF 0x04`) — `domain:type` with UTF-8 or hex payload.
-15. **Raw / Empty** (`TNF 0x00–0x06`) — Full control over TNF, Type string, Record ID, and raw hex payload.
+1. **Text** (`RTD 'T'`) - UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
+2. **URL / URI** (`RTD 'U'`) - All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
+3. **Wi-Fi Network** (`application/vnd.wfa.wsc`) - Full WSC TLV credentials (SSID, Password, Open/WPA/WPA2/Enterprise auth, None/WEP/TKIP/AES encryption, MAC).
+4. **Contact / vCard** (`text/vcard`) - vCard 3.0 with Name, Org, Title, multiple Phones & Emails, Website, Address, Note, plus full raw vCard text view.
+5. **Calendar Event** (`text/calendar`) - `VEVENT` with Title, Start/End UTC timestamps, Location, Description.
+6. **Smart Poster** (`RTD 'Sp'`) - Nested URL, Title + Language, Action (`Do`, `Save`, `Open`), and optional MIME type.
+7. **Email** (`mailto:`) - Recipient, Subject, and Body.
+8. **Phone Number** (`tel:`) - Tap to dial.
+9. **SMS** (`sms:`) - Recipient phone number + pre-filled message body.
+10. **Location / Geo** (`geo:`) - GPS Latitude, Longitude, and optional map query label.
+11. **Bluetooth OOB Pairing** (`application/vnd.bluetooth.ep.oob`) - 6-byte MAC address (little-endian encoded), Local Name, and optional Class of Device.
+12. **Launch App (Android AAR)** (`android.com:pkg`) - With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
+13. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
+14. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
+15. **Raw / Empty** (`TNF 0x00–0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
 
 ---
 
 ## 6. Using the Interface
 
-### 📖 Read Tab
+### Read Tab
 * **Auto-Scan (on by default):** Tap any tag to read it automatically, or click **Tap & Read Tag** manually.
-* **Expandable NDEF Record Cards:** Click any decoded record card to expand its full structured fields, clickable un-truncated URLs, raw vCard/Calendar text, TNF/Type metadata, and raw payload hex — all with one-click **Copy** buttons.
+* **Expandable NDEF Record Cards:** Click any decoded record card to expand its full structured fields, clickable un-truncated URLs, raw vCard/Calendar text, TNF/Type metadata, and raw payload hex - all with one-click **Copy** buttons.
 * **Self-Documenting Memory Explorer:** Hover over any page/block or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it).
   * Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0` (`MIRROR_CONF`, `AUTH0`), `CFG1` (`PROT`, `CFGLCK`, `NFC_CNT_EN`, `AUTHLIM`), and MIFARE Classic `C1/C2/C3` sector trailer access bits.
 * **Safe Single-Page Edit:** Edit user-memory pages directly; UID, lock, CC, and config pages are protected from accidental overwrites.
 * **Tag Diff & Flipper `.nfc`:** Pin any tag to diff against another tag page-by-page, or import/export **Flipper Zero `.nfc`** and **JSON** dumps.
 
-### ✏️ Write Tab
+### Write Tab
 * Click any of the 15 record types to add it via a tailored form.
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar against NTAG213/215/216/Ultralight sizes.
 * **Write to Tag** writes and automatically reads back to verify every byte.
 * **Batch Write:** Toggle Batch Write to program stacks of tags back-to-back automatically.
 * **Saved Profiles:** Store reusable layouts in your browser's library (`localStorage`) or export/import JSON and raw `.ndef` files.
 
-### 🧬 Clone & Other Tab
+### Clone & Other Tab
 * **Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
 * **Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
 * **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
 * **Permanent Write Lock (Danger Zone):** Disabled by default behind an explicit arming checkbox, a dry-run preview of the exact lock bytes to be burned, and a typed `LOCK` confirmation.
 
-### 📡 Emulate Tab (Read → Emulate)
-* Click **📡 Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder).
-* Tap an **iPhone or Android phone** to the PN532 antenna — the phone opens the emulated URL/vCard/Wi-Fi record natively, while the app counts taps and logs every `SELECT` / `READ BINARY` / `UPDATE BINARY` APDU live.
+### Emulate Tab (Read → Emulate)
+* Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder).
+* Tap an **iPhone or Android phone** to the PN532 antenna - the phone opens the emulated URL/vCard/Wi-Fi record natively, while the app counts taps and logs every `SELECT` / `READ BINARY` / `UPDATE BINARY` APDU live.
 
-### ⌨️ Terminal Tab
+### ⌨Terminal Tab
 * Send any PN532 command manually using the **Preset Dropdown** or raw hex input.
 * **Payload Mode (default):** Type just the command + parameters (e.g., `02` or `4A 01 00`) and the app automatically wraps `00 00 FF LEN LCS D4 <payload> DCS 00` and validates ACK + response checksums.
 * **Raw Mode:** Send arbitrary raw bytes over serial.
 
-### 📜 Activity & Byte Log Tab
+### Activity & Byte Log Tab
 * Real-time chronological log of every interaction in plain English, paired with exact `TX →` and `RX ←` hex bytes, byte counts, and round-trip latency (`ms`). Filter by category, search by text or hex, toggle raw byte visibility, or export to JSON.
 
-### ⚙️ Hardware Tab
+### Hardware Tab
 * Run PN532 `Diagnose` self-tests (Comm Line, ROM, RAM, Poll Target, Antenna), `InAutoPoll` multi-protocol scanner, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
 
 ---
