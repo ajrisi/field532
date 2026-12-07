@@ -115,3 +115,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
 .md-table th { background: var(--card2); font-weight: 700; }
 .md-body a { color: var(--blue); text-decoration: none; }
 .md-body a:hover { text-decoration: underline; }
+
+/* NDEF Record Modal Description & Hover Field Tooltips */
+.modal-doc-box { background: var(--card2); border-left: 3px solid var(--accent); border-radius: 6px; padding: 9px 11px; margin: 0 0 14px; font-size: 12.5px; line-height: 1.5; color: var(--text); }
+.tip-label { cursor: help; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; width: fit-content; }

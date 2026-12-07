@@ -15,6 +15,7 @@ MODULES = [
     "js/emulator.js",
     "js/memdocs.js",
     "js/markdown.js",
+    "js/ndefdocs.js",
     "js/app.js",
 ]
 

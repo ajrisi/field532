@@ -730,47 +730,48 @@
 <!-- ==================== RECORD EDITOR MODAL ==================== -->
 <div class="modal-bg" x-show="modalOpen" @click.self="modalOpen=false" style="display:none">
   <div class="modal">
-    <h3 style="margin-top:0">
+    <h3 style="margin-top:0;margin-bottom:8px">
       <span x-text="(editIdx === -1 ? 'Add ' : 'Edit ') + recordMeta(draft.kind).label + ' Record'"></span>
       <button class="btn-sm" @click="modalOpen=false" title="Close">&times;</button>
     </h3>
+    <div class="modal-doc-box" x-show="recordDoc(draft.kind)" x-text="recordDoc(draft.kind)"></div>
 
     <template x-if="draft.kind === 'text'">
       <div>
-        <div class="field"><label>Text</label><textarea rows="3" x-model="draft.text" placeholder="Hello NFC!"></textarea></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('text','text')">Text</label><textarea rows="3" x-model="draft.text" :title="fieldTip('text','text')" placeholder="Hello NFC!"></textarea></div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Language</label><input type="text" x-model="draft.lang" placeholder="en"></div>
-          <div class="field" style="flex:1"><label>Encoding</label><select x-model="draft.encoding"><option value="utf-8">UTF-8</option><option value="utf-16">UTF-16</option></select></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('text','lang')">Language</label><input type="text" x-model="draft.lang" :title="fieldTip('text','lang')" placeholder="en"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('text','encoding')">Encoding</label><select x-model="draft.encoding" :title="fieldTip('text','encoding')"><option value="utf-8">UTF-8</option><option value="utf-16">UTF-16</option></select></div>
         </div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'uri'">
       <div>
-        <div class="field"><label>Prefix</label>
-          <select x-model="draft.prefix">
+        <div class="field"><label class="tip-label" :title="fieldTip('uri','prefix')">Prefix</label>
+          <select x-model="draft.prefix" :title="fieldTip('uri','prefix')">
             <template x-for="p in uriPrefixes" :key="p"><option :value="p" x-text="p || '(none / custom scheme)'"></option></template>
           </select>
         </div>
-        <div class="field"><label>URL / URI</label><input type="text" x-model="draft.uri" placeholder="example.com"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('uri','uri')">URL / URI</label><input type="text" x-model="draft.uri" :title="fieldTip('uri','uri')" placeholder="example.com"></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'smart_poster'">
       <div>
-        <div class="field"><label>Full URL</label><input type="text" x-model="draft.uri" placeholder="https://example.com"></div>
-        <div class="field"><label>Title</label><input type="text" x-model="draft.title" placeholder="Visit Example"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('smart_poster','uri')">Full URL</label><input type="text" x-model="draft.uri" :title="fieldTip('smart_poster','uri')" placeholder="https://example.com"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('smart_poster','title')">Title</label><input type="text" x-model="draft.title" :title="fieldTip('smart_poster','title')" placeholder="Visit Example"></div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Language</label><input type="text" x-model="draft.lang" placeholder="en"></div>
-          <div class="field" style="flex:1"><label>Action</label><select x-model="draft.action"><option value="">Default</option><option value="0">0 - Do action</option><option value="1">1 - Save</option><option value="2">2 - Open</option></select></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('smart_poster','lang')">Language</label><input type="text" x-model="draft.lang" :title="fieldTip('smart_poster','lang')" placeholder="en"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('smart_poster','action')">Action</label><select x-model="draft.action" :title="fieldTip('smart_poster','action')"><option value="">Default</option><option value="0">0 - Do action</option><option value="1">1 - Save</option><option value="2">2 - Open</option></select></div>
         </div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Optional Size (bytes)</label><input type="number" x-model="draft.size" min="0" placeholder="e.g. 4096"></div>
-          <div class="field" style="flex:1"><label>Optional MIME Type</label><input type="text" x-model="draft.mime_type" placeholder="text/html"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('smart_poster','size')">Optional Size (bytes)</label><input type="number" x-model="draft.size" :title="fieldTip('smart_poster','size')" min="0" placeholder="e.g. 4096"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('smart_poster','mime_type')">Optional MIME Type</label><input type="text" x-model="draft.mime_type" :title="fieldTip('smart_poster','mime_type')" placeholder="text/html"></div>
         </div>
         <div class="field">
-          <label>Optional Icon Record (small image, e.g. PNG/GIF/SVG)</label>
-          <div class="row">
+          <label class="tip-label" :title="fieldTip('smart_poster','icon')">Optional Icon Record (small image, e.g. PNG/GIF/SVG)</label>
+          <div class="row" :title="fieldTip('smart_poster','icon')">
             <label class="btn btn-sm" style="margin:0">Upload Icon<input type="file" accept="image/*" @change="loadFileIntoSmartPosterIcon($event)" style="display:none"></label>
             <img x-show="draft.icon_data_url" :src="draft.icon_data_url" alt="Icon" style="width:28px;height:28px;border-radius:4px;border:1px solid var(--border)">
             <span class="mono muted" style="font-size:11px" x-show="draft.icon_mime" x-text="draft.icon_mime"></span>
@@ -782,94 +783,94 @@
 
     <template x-if="draft.kind === 'wifi'">
       <div>
-        <div class="field"><label>SSID</label><input type="text" x-model="draft.ssid" placeholder="MyWiFi"></div>
-        <div class="field"><label>Password / Key</label><input type="text" x-model="draft.password" placeholder="secretpassword"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('wifi','ssid')">SSID</label><input type="text" x-model="draft.ssid" :title="fieldTip('wifi','ssid')" placeholder="MyWiFi"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('wifi','password')">Password / Key</label><input type="text" x-model="draft.password" :title="fieldTip('wifi','password')" placeholder="secretpassword"></div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Auth</label>
-            <select x-model="draft.auth">
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('wifi','auth')">Auth</label>
+            <select x-model="draft.auth" :title="fieldTip('wifi','auth')">
               <option value="wpa2_personal">WPA2-Personal</option><option value="wpa_wpa2_personal">WPA/WPA2-Personal</option>
               <option value="wpa_personal">WPA-Personal</option><option value="open">Open</option><option value="wpa2_enterprise">WPA2-Enterprise</option>
             </select>
           </div>
-          <div class="field" style="flex:1"><label>Encryption</label>
-            <select x-model="draft.encryption">
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('wifi','encryption')">Encryption</label>
+            <select x-model="draft.encryption" :title="fieldTip('wifi','encryption')">
               <option value="aes">AES</option><option value="aes_tkip">AES / TKIP</option><option value="tkip">TKIP</option><option value="wep">WEP</option><option value="none">None</option>
             </select>
           </div>
         </div>
-        <div class="field"><label>MAC (optional)</label><input type="text" x-model="draft.mac" placeholder="FF:FF:FF:FF:FF:FF" class="mono"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('wifi','mac')">MAC (optional)</label><input type="text" x-model="draft.mac" :title="fieldTip('wifi','mac')" placeholder="FF:FF:FF:FF:FF:FF" class="mono"></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'vcard'">
       <div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Full Name</label><input type="text" x-model="draft.name"></div>
-          <div class="field" style="flex:1"><label>Organization</label><input type="text" x-model="draft.org"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('vcard','name')">Full Name</label><input type="text" x-model="draft.name" :title="fieldTip('vcard','name')"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('vcard','org')">Organization</label><input type="text" x-model="draft.org" :title="fieldTip('vcard','org')"></div>
         </div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Title</label><input type="text" x-model="draft.title"></div>
-          <div class="field" style="flex:1"><label>Phone</label><input type="text" x-model="draft.phone"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('vcard','title')">Title</label><input type="text" x-model="draft.title" :title="fieldTip('vcard','title')"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('vcard','phone')">Phone</label><input type="text" x-model="draft.phone" :title="fieldTip('vcard','phone')"></div>
         </div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Email</label><input type="text" x-model="draft.email"></div>
-          <div class="field" style="flex:1"><label>Website</label><input type="text" x-model="draft.url"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('vcard','email')">Email</label><input type="text" x-model="draft.email" :title="fieldTip('vcard','email')"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('vcard','url')">Website</label><input type="text" x-model="draft.url" :title="fieldTip('vcard','url')"></div>
         </div>
-        <div class="field"><label>Address</label><input type="text" x-model="draft.address"></div>
-        <div class="field"><label>Note</label><input type="text" x-model="draft.note"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('vcard','address')">Address</label><input type="text" x-model="draft.address" :title="fieldTip('vcard','address')"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('vcard','note')">Note</label><input type="text" x-model="draft.note" :title="fieldTip('vcard','note')"></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'calendar'">
       <div>
-        <div class="field"><label>Event Title</label><input type="text" x-model="draft.title" placeholder="Team Sync"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('calendar','title')">Event Title</label><input type="text" x-model="draft.title" :title="fieldTip('calendar','title')" placeholder="Team Sync"></div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Start (UTC)</label><input type="text" x-model="draft.start" class="mono"></div>
-          <div class="field" style="flex:1"><label>End (UTC)</label><input type="text" x-model="draft.end" class="mono"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('calendar','start')">Start (UTC)</label><input type="text" x-model="draft.start" :title="fieldTip('calendar','start')" class="mono"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('calendar','end')">End (UTC)</label><input type="text" x-model="draft.end" :title="fieldTip('calendar','end')" class="mono"></div>
         </div>
-        <div class="field"><label>Location</label><input type="text" x-model="draft.location"></div>
-        <div class="field"><label>Description</label><textarea rows="2" x-model="draft.description"></textarea></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('calendar','location')">Location</label><input type="text" x-model="draft.location" :title="fieldTip('calendar','location')"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('calendar','description')">Description</label><textarea rows="2" x-model="draft.description" :title="fieldTip('calendar','description')"></textarea></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'email'">
       <div>
-        <div class="field"><label>To</label><input type="email" x-model="draft.to"></div>
-        <div class="field"><label>Subject</label><input type="text" x-model="draft.subject"></div>
-        <div class="field"><label>Body</label><textarea rows="3" x-model="draft.body"></textarea></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('email','to')">To</label><input type="email" x-model="draft.to" :title="fieldTip('email','to')"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('email','subject')">Subject</label><input type="text" x-model="draft.subject" :title="fieldTip('email','subject')"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('email','body')">Body</label><textarea rows="3" x-model="draft.body" :title="fieldTip('email','body')"></textarea></div>
       </div>
     </template>
 
-    <template x-if="draft.kind === 'tel'"><div class="field"><label>Phone Number</label><input type="text" x-model="draft.number" placeholder="+15551234567"></div></template>
+    <template x-if="draft.kind === 'tel'"><div class="field"><label class="tip-label" :title="fieldTip('tel','number')">Phone Number</label><input type="text" x-model="draft.number" :title="fieldTip('tel','number')" placeholder="+15551234567"></div></template>
 
     <template x-if="draft.kind === 'sms'">
       <div>
-        <div class="field"><label>Phone Number</label><input type="text" x-model="draft.number"></div>
-        <div class="field"><label>Message</label><textarea rows="3" x-model="draft.body"></textarea></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('sms','number')">Phone Number</label><input type="text" x-model="draft.number" :title="fieldTip('sms','number')"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('sms','body')">Message</label><textarea rows="3" x-model="draft.body" :title="fieldTip('sms','body')"></textarea></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'geo'">
       <div>
         <div class="row">
-          <div class="field" style="flex:1"><label>Latitude</label><input type="text" x-model="draft.lat"></div>
-          <div class="field" style="flex:1"><label>Longitude</label><input type="text" x-model="draft.lon"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('geo','lat')">Latitude</label><input type="text" x-model="draft.lat" :title="fieldTip('geo','lat')"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('geo','lon')">Longitude</label><input type="text" x-model="draft.lon" :title="fieldTip('geo','lon')"></div>
         </div>
-        <div class="field"><label>Label / Query</label><input type="text" x-model="draft.query"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('geo','query')">Label / Query</label><input type="text" x-model="draft.query" :title="fieldTip('geo','query')"></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'bluetooth'">
       <div>
-        <div class="field"><label>Bluetooth MAC</label><input type="text" x-model="draft.mac" placeholder="AA:BB:CC:DD:EE:FF" class="mono"></div>
-        <div class="field"><label>Device Name</label><input type="text" x-model="draft.name"></div>
-        <div class="field"><label>Class of Device (3B hex, optional)</label><input type="text" x-model="draft.cod" class="mono"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('bluetooth','mac')">Bluetooth MAC</label><input type="text" x-model="draft.mac" :title="fieldTip('bluetooth','mac')" placeholder="AA:BB:CC:DD:EE:FF" class="mono"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('bluetooth','name')">Device Name</label><input type="text" x-model="draft.name" :title="fieldTip('bluetooth','name')"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('bluetooth','cod')">Class of Device (3B hex, optional)</label><input type="text" x-model="draft.cod" :title="fieldTip('bluetooth','cod')" class="mono"></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'aar'">
       <div>
-        <div class="field"><label>Android Package Name</label><input type="text" x-model="draft.package" placeholder="com.spotify.music" class="mono"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('aar','package')">Android Package Name</label><input type="text" x-model="draft.package" :title="fieldTip('aar','package')" placeholder="com.spotify.music" class="mono"></div>
         <div class="row" style="margin-bottom:8px">
           <button class="btn-sm" @click="draft.package='com.spotify.music'">Spotify</button>
           <button class="btn-sm" @click="draft.package='com.android.chrome'">Chrome</button>
@@ -881,41 +882,41 @@
 
     <template x-if="draft.kind === 'mime'">
       <div>
-        <div class="field"><label>MIME Type</label><input type="text" x-model="draft.mime_type" class="mono"></div>
-        <div class="field"><label>Payload (or load small file)</label><textarea rows="3" x-model="draft.payload" class="mono"></textarea></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('mime','mime_type')">MIME Type</label><input type="text" x-model="draft.mime_type" :title="fieldTip('mime','mime_type')" class="mono"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('mime','payload')">Payload (or load small file)</label><textarea rows="3" x-model="draft.payload" :title="fieldTip('mime','payload')" class="mono"></textarea></div>
         <div class="row" style="justify-content:space-between">
-          <label class="row"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
-          <label class="btn btn-sm" style="margin:0">Load File<input type="file" @change="loadFileIntoMime($event)" style="display:none"></label>
+          <label class="row tip-label" :title="fieldTip('mime','as_hex')"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
+          <label class="btn btn-sm" style="margin:0" :title="fieldTip('mime','payload')">Load File<input type="file" @change="loadFileIntoMime($event)" style="display:none"></label>
         </div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'external'">
       <div>
-        <div class="field"><label>External Type (domain:type)</label><input type="text" x-model="draft.ext_type" class="mono"></div>
-        <div class="field"><label>Payload</label><textarea rows="3" x-model="draft.payload" class="mono"></textarea></div>
-        <label class="row"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
+        <div class="field"><label class="tip-label" :title="fieldTip('external','ext_type')">External Type (domain:type)</label><input type="text" x-model="draft.ext_type" :title="fieldTip('external','ext_type')" class="mono"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('external','payload')">Payload</label><textarea rows="3" x-model="draft.payload" :title="fieldTip('external','payload')" class="mono"></textarea></div>
+        <label class="row tip-label" :title="fieldTip('external','as_hex')"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
       </div>
     </template>
 
     <template x-if="draft.kind === 'absolute_uri'">
       <div>
-        <div class="field"><label>Absolute URI (TNF 0x03)</label><input type="text" x-model="draft.uri" placeholder="https://example.com/resource"></div>
-        <div class="field"><label>Optional Payload Hex</label><input type="text" x-model="draft.payload_hex" class="mono" placeholder="Leave blank if none"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('absolute_uri','uri')">Absolute URI (TNF 0x03)</label><input type="text" x-model="draft.uri" :title="fieldTip('absolute_uri','uri')" placeholder="https://example.com/resource"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('absolute_uri','payload_hex')">Optional Payload Hex</label><input type="text" x-model="draft.payload_hex" :title="fieldTip('absolute_uri','payload_hex')" class="mono" placeholder="Leave blank if none"></div>
       </div>
     </template>
 
     <template x-if="draft.kind === 'raw'">
       <div>
         <div class="row">
-          <div class="field" style="flex:1"><label>TNF (0-6)</label><input type="number" x-model.number="draft.tnf" min="0" max="6"></div>
-          <div class="field" style="flex:2"><label>Type String</label><input type="text" x-model="draft.type_str" class="mono"></div>
+          <div class="field" style="flex:1"><label class="tip-label" :title="fieldTip('raw','tnf')">TNF (0-6)</label><input type="number" x-model.number="draft.tnf" :title="fieldTip('raw','tnf')" min="0" max="6"></div>
+          <div class="field" style="flex:2"><label class="tip-label" :title="fieldTip('raw','type_str')">Type String</label><input type="text" x-model="draft.type_str" :title="fieldTip('raw','type_str')" class="mono"></div>
         </div>
-        <div class="field"><label>Payload Hex</label><textarea rows="3" x-model="draft.payload_hex" class="mono"></textarea></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('raw','payload_hex')">Payload Hex</label><textarea rows="3" x-model="draft.payload_hex" :title="fieldTip('raw','payload_hex')" class="mono" placeholder="DE AD BE EF"></textarea></div>
       </div>
     </template>
 
-    <div class="field" style="margin-top:8px"><label>Optional NDEF Record ID</label><input type="text" x-model="draft.id" placeholder="Leave blank unless needed" class="mono"></div>
+    <div class="field" style="margin-top:8px"><label class="tip-label" :title="fieldTip(draft.kind,'id')">Optional NDEF Record ID</label><input type="text" x-model="draft.id" :title="fieldTip(draft.kind,'id')" placeholder="Leave blank unless needed" class="mono"></div>
 
     <div class="row" style="justify-content:flex-end;margin-top:14px">
       <button @click="modalOpen=false">Cancel</button>

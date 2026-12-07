@@ -14,6 +14,7 @@ import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from './tags
 import { CardEmulator } from './emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
+import { RECORD_DOCS, COMMON_FIELD_DOCS } from './ndefdocs.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -431,6 +432,15 @@ window.pn532App = function () {
 
     recordMeta(kind) {
       return this.recordTypes.find((t) => t.kind === kind) || { icon: '🧱', label: kind || 'Raw', hint: '' };
+    },
+
+    recordDoc(kind) {
+      return (RECORD_DOCS[kind] && RECORD_DOCS[kind].summary) || '';
+    },
+
+    fieldTip(kind, field) {
+      if (field === 'id') return COMMON_FIELD_DOCS.id;
+      return (RECORD_DOCS[kind] && RECORD_DOCS[kind].fields && RECORD_DOCS[kind].fields[field]) || '';
     },
 
     recordPreview(r) {

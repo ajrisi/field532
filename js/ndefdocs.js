@@ -1,0 +1,143 @@
+// Complete User-Facing NDEF Record & Field Documentation (All 16 Record Types)
+// Used for modal descriptions and per-field hover tooltips in Field532.
+
+export const COMMON_FIELD_DOCS = {
+  id: 'Optional NDEF Record ID (sets the IL flag in the NDEF header). Accepts any short ASCII/UTF-8 string (up to 255 bytes). Used to reference this record from another record such as Connection Handover (ac) or URI cross-references. Leave blank for normal tags.',
+};
+
+export const RECORD_DOCS = {
+  text: {
+    summary: 'Stores human-readable plain text with a language tag (NFC Forum Well-Known RTD "T"). Use for labels, asset IDs, instructions, serial notes, or multi-language messages.',
+    fields: {
+      text: 'The plain text message stored on the tag. Accepts any Unicode characters (UTF-8 or UTF-16). Keep concise on smaller tags like NTAG213 (144 bytes total).',
+      lang: 'IANA / ISO 639-1 language code (e.g. "en", "en-US", "fr", "de", "es", "ja"). Up to 63 ASCII characters. Tells the reader which language this text is written in.',
+      encoding: 'Character encoding flag stored in bit 7 of the Text status byte. UTF-8 (0) is compact and recommended for Latin text; UTF-16 (1) uses 2 bytes per character and can be smaller for CJK scripts.',
+    },
+  },
+  uri: {
+    summary: 'Stores a clickable link or action URI using compact prefix compression (NFC Forum Well-Known RTD "U"). Use for websites, deep links, app shortcuts, or custom URI schemes.',
+    fields: {
+      prefix: 'One of the 36 standard NFC Forum URI prefix codes (0x00 to 0x23) compressed into a single byte to save tag space. Choose "(none / custom scheme)" (0x00) for schemes not in the list such as shortcuts:// or homeassistant://.',
+      uri: 'The remainder of the URI after the selected prefix (e.g. "example.com/page" when prefix is "https://"). If you paste a full URL that already starts with the selected prefix, Field532 avoids duplicating it.',
+    },
+  },
+  smart_poster: {
+    summary: 'Bundles a URL with a display title, optional action hint, linked resource size, MIME type, and an embedded icon image (NFC Forum Well-Known RTD "Sp"). Use for rich posters, kiosk signage, or branded links.',
+    fields: {
+      uri: 'Required target URL (nested RTD "U" record), e.g. "https://example.com". Opens when the user taps the Smart Poster.',
+      title: 'Human-readable display title shown alongside the link (nested RTD "T" record), e.g. "Visit Museum Guide".',
+      lang: 'ISO 639-1 language code for the title (e.g. "en", "fr", "es"). Up to 63 ASCII characters.',
+      action: 'Optional recommended action (nested "act" record): 0 = Do the action (open URL/call/SMS), 1 = Save for later (bookmark), 2 = Open for editing. Leave Default to omit the action record.',
+      size: 'Optional 32-bit unsigned integer (nested "s" record) stating the size in bytes of the linked object (e.g. a file download). Helps a phone warn the user before downloading over cellular.',
+      mime_type: 'Optional MIME type of the linked resource (nested "t" record), e.g. "text/html", "application/pdf", or "audio/mpeg". Tells the reader what kind of content the URL points to.',
+      icon: 'Optional embedded image icon (nested MIME record such as image/png, image/gif, or image/svg+xml). Keep icons very small (under 300-700 bytes) so they fit inside NTAG215/216 capacity.',
+    },
+  },
+  wifi: {
+    summary: 'Stores Wi-Fi credentials in Wi-Fi Simple Configuration (WSC) format (MIME "application/vnd.wfa.wsc"). Tap an Android phone (or compatible reader) to join a Wi-Fi network without typing the password.',
+    fields: {
+      ssid: 'Exact Wi-Fi network name (SSID), case-sensitive (1 to 32 UTF-8 bytes, WSC attribute 0x1045).',
+      password: 'Wi-Fi passphrase / network key (WSC attribute 0x1027). Leave empty for Open networks. Note: stored unencrypted on the NFC tag.',
+      auth: 'Authentication type (WSC attribute 0x1003): WPA2-Personal (0x0020, most common), WPA/WPA2-Personal (0x0022), WPA-Personal (0x0002), Open (0x0001), or WPA2-Enterprise (0x0010).',
+      encryption: 'Cipher suite (WSC attribute 0x100F): AES (0x0008, recommended for WPA2), AES/TKIP (0x000C), TKIP (0x0004), WEP (0x0002), or None (0x0001 for Open networks).',
+      mac: 'Optional 6-byte access point MAC address (WSC attribute 0x1020), formatted as AA:BB:CC:DD:EE:FF. Leave blank to default to wildcard FF:FF:FF:FF:FF:FF.',
+    },
+  },
+  vcard: {
+    summary: 'Stores a digital business card in vCard 3.0 format (MIME "text/vcard"). Tap a phone to save contact details directly into the address book.',
+    fields: {
+      name: 'Full formatted contact name (vCard FN and N fields), e.g. "Ada Lovelace".',
+      org: 'Company or organization name (vCard ORG field), e.g. "Acme Labs".',
+      title: 'Job title or role (vCard TITLE field), e.g. "Hardware Engineer".',
+      phone: 'Primary telephone number (vCard TEL field). International E.164 format like "+15551234567" works best across regions.',
+      email: 'Primary email address (vCard EMAIL field), e.g. "ada@example.com".',
+      url: 'Website or profile URL (vCard URL field), including scheme like "https://example.com".',
+      address: 'Street/mailing address (vCard ADR field), e.g. "123 Main St, San Francisco, CA".',
+      note: 'Free-form note attached to the contact (vCard NOTE field). Keep short to save tag memory.',
+    },
+  },
+  calendar: {
+    summary: 'Stores a calendar event in iCalendar VEVENT format (MIME "text/calendar"). Use on event badges, posters, or handouts so tapping adds the event to a calendar.',
+    fields: {
+      title: 'Event title / summary (iCalendar SUMMARY field), e.g. "Hardware Meetup".',
+      start: 'Event start timestamp in basic ISO 8601 UTC format (DTSTART): YYYYMMDDTHHMMSSZ (e.g. "20261207T180000Z"). Hyphens and colons are stripped automatically.',
+      end: 'Event end timestamp in basic ISO 8601 UTC format (DTEND): YYYYMMDDTHHMMSSZ (e.g. "20261207T193000Z").',
+      location: 'Venue, room name, or address (iCalendar LOCATION field).',
+      description: 'Short event notes or agenda (iCalendar DESCRIPTION field).',
+    },
+  },
+  email: {
+    summary: 'Creates a mailto: URI record (RTD "U" prefix 0x06) that opens the user\'s email composer pre-filled with recipient, subject, and body.',
+    fields: {
+      to: 'Recipient email address, e.g. "support@example.com". Multiple addresses can be comma-separated.',
+      subject: 'Optional pre-filled email subject line (URL-encoded into ?subject=).',
+      body: 'Optional pre-filled email message body (URL-encoded into &body=).',
+    },
+  },
+  tel: {
+    summary: 'Creates a tel: URI record (RTD "U" prefix 0x05) that prompts the phone to dial a phone number on tap. Use for emergency contacts, business cards, or signage.',
+    fields: {
+      number: 'Phone number to dial. International format with leading "+" (e.g. "+15551234567") is recommended so it works from any country.',
+    },
+  },
+  sms: {
+    summary: 'Creates an sms: URI record (RTD "U") that opens the SMS/Messages app with a recipient number and optional pre-filled text.',
+    fields: {
+      number: 'Recipient mobile number (e.g. "+15551234567").',
+      body: 'Optional pre-filled SMS text message (URL-encoded as ?body=).',
+    },
+  },
+  geo: {
+    summary: 'Creates a geo: URI record (RTD "U") containing GPS coordinates that opens a maps app to that location. Use for trail markers, venues, or asset locations.',
+    fields: {
+      lat: 'Decimal latitude in degrees (-90.0 to +90.0), e.g. "37.7749". Positive = North, negative = South.',
+      lon: 'Decimal longitude in degrees (-180.0 to +180.0), e.g. "-122.4194". Positive = East, negative = West.',
+      query: 'Optional place name or search label (URL-encoded as ?q=), e.g. "Golden Gate Bridge".',
+    },
+  },
+  bluetooth: {
+    summary: 'Stores Bluetooth Out-of-Band (OOB) pairing data (MIME "application/vnd.bluetooth.ep.oob"). Tap a compatible device to pair with a Bluetooth speaker, headset, or sensor.',
+    fields: {
+      mac: '6-byte Bluetooth device MAC address (e.g. "AA:BB:CC:DD:EE:FF"). Automatically byte-reversed to little-endian as required by the Bluetooth OOB specification.',
+      name: 'Optional human-readable Bluetooth Complete Local Name (EIR type 0x09), e.g. "Lab Speaker".',
+      cod: 'Optional 3-byte (6 hex char) Bluetooth Class of Device (EIR type 0x0D), e.g. "240404" for a wearable headset or "200414" for a loudspeaker.',
+    },
+  },
+  aar: {
+    summary: 'Android Application Record (External Type "android.com:pkg"). Forces Android to launch a specific installed app (or open its Play Store page if not installed) when the tag is tapped.',
+    fields: {
+      package: 'Exact Android application package ID in reverse-domain notation (e.g. "com.spotify.music", "io.homeassistant.companion.android"). Ignored by iOS.',
+    },
+  },
+  mime: {
+    summary: 'Stores arbitrary typed data using an RFC 2046 MIME media type (NDEF TNF 0x02). Use for custom JSON configs, binary blobs, certificates, or small files read by your own app.',
+    fields: {
+      mime_type: 'Standard MIME type string in type/subtype format (e.g. "application/json", "text/plain", "application/octet-stream").',
+      payload: 'The record body, either as UTF-8 text or as hex bytes (when "Interpret as hex bytes" is checked). You can also load a small file directly from disk.',
+      as_hex: 'When checked, parses the Payload box as hexadecimal byte pairs (e.g. "DE AD BE EF") instead of UTF-8 text.',
+    },
+  },
+  external: {
+    summary: 'Stores application-specific data under a custom NFC Forum External Type name (NDEF TNF 0x04). Use when defining your own proprietary protocol or app-scoped payload.',
+    fields: {
+      ext_type: 'Reverse-domain external type in "domain:typename" format (e.g. "example.com:sensor" or "myorg.io:badge"). Must be lowercase ASCII with a colon.',
+      payload: 'Application-defined payload as UTF-8 text or raw hex bytes.',
+      as_hex: 'When checked, interprets the Payload box as hexadecimal bytes rather than UTF-8 text.',
+    },
+  },
+  absolute_uri: {
+    summary: 'Stores a full URI directly in the NDEF Type field (NDEF TNF 0x03) without prefix compression. Use when a protocol identifies a resource schema by URI (e.g. XML namespaces or URN schemas) with optional payload data.',
+    fields: {
+      uri: 'Full RFC 3986 URI stored verbatim as the record Type (e.g. "https://example.com/schema/v1" or "urn:example:item"). Unlike RTD "U", this is not prefix-compressed.',
+      payload_hex: 'Optional raw hex payload bytes associated with this Absolute URI record (leave empty if the URI itself is the entire record).',
+    },
+  },
+  raw: {
+    summary: 'Low-level NDEF record builder for arbitrary TNF values (0x00 Empty through 0x06 Unchanged), custom Type bytes, and raw hex payloads. Use for protocol testing or non-standard records.',
+    fields: {
+      tnf: '3-bit Type Name Format (0-6): 0 = Empty, 1 = Well-Known RTD, 2 = MIME Media, 3 = Absolute URI, 4 = External, 5 = Unknown, 6 = Unchanged (chunked continuation).',
+      type_str: 'Raw Type field string (leave blank for TNF 0 Empty, TNF 5 Unknown, or TNF 6 Unchanged).',
+      payload_hex: 'Exact payload bytes in hexadecimal (spaces optional, even number of hex digits, e.g. "DE AD BE EF").',
+    },
+  },
+};

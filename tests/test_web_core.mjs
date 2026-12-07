@@ -12,6 +12,7 @@ import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from '../js/
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
+import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
 
 describe('PN532 HSU Framing', () => {
   it('builds and parses normal frames', () => {
@@ -336,5 +337,18 @@ describe('Self-Documenting Memory Byte & Bit Inspector', () => {
     assert.ok(html.includes('<code>PN532</code>'));
     assert.ok(html.includes('<table class="md-table">'));
     assert.ok(html.includes('<pre class="md-pre">'));
+  });
+
+  it('provides complete modal descriptions and field tooltips for all 16 NDEF record types', () => {
+    const expected = [
+      'text', 'uri', 'smart_poster', 'wifi', 'vcard', 'calendar', 'email', 'tel',
+      'sms', 'geo', 'bluetooth', 'aar', 'mime', 'external', 'absolute_uri', 'raw',
+    ];
+    for (const kind of expected) {
+      assert.ok(RECORD_DOCS[kind], `Missing RECORD_DOCS for ${kind}`);
+      assert.ok(RECORD_DOCS[kind].summary.length > 20, `Short summary for ${kind}`);
+      assert.ok(Object.keys(RECORD_DOCS[kind].fields).length >= 1, `Missing field docs for ${kind}`);
+    }
+    assert.ok(COMMON_FIELD_DOCS.id.length > 20);
   });
 });
