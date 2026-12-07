@@ -1371,6 +1371,7 @@
         <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab6']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive <code>P30–P35</code> automatically when the Presence Watchdog or Dual-Key Unlock sees a matching UID — turning a USB PN532 into a zero-microcontroller hardware trigger for LEDs, buzzers, or transistor-driven relays.</p>
         <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
           <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
         </div>
@@ -1629,6 +1630,7 @@
         <span class="lab-toggle" x-text="labsOpen['lab16'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab16']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Keys the 13.56 MHz ISM carrier ON/OFF via <code>RFConfiguration (0x01)</code> to radiate short-range harmonics (including <b>94.92 MHz</b> in the FM broadcast band) as audible ITU Morse code or CRC-8 framed data packets — ideal for SDR demos, pocket-radio experiments, or 2-PN532 links.</p>
         <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
           <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF, producing near-field harmonics (e.g., <b>94.92 MHz</b> in the FM broadcast band). For ultra-short-range bench/SDR experiments only.
         </div>
