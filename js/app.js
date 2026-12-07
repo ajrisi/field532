@@ -14,7 +14,7 @@ import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBin
 import { CardEmulator } from './emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
-import { RECORD_DOCS, COMMON_FIELD_DOCS } from './ndefdocs.js';
+import { RECORD_DOCS, COMMON_FIELD_DOCS, TNF_DOCS, TAG_FAMILY_DOCS } from './ndefdocs.js';
 import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
@@ -490,6 +490,16 @@ window.pn532App = function () {
     fieldTip(kind, field) {
       if (field === 'id') return COMMON_FIELD_DOCS.id;
       return (RECORD_DOCS[kind] && RECORD_DOCS[kind].fields && RECORD_DOCS[kind].fields[field]) || '';
+    },
+
+    tnfDoc(tnf) {
+      return TNF_DOCS[Number(tnf)] || `TNF 0x0${tnf}`;
+    },
+
+    chipDoc(tag) {
+      if (!tag) return '';
+      if (tag.desfire) return TAG_FAMILY_DOCS.desfire;
+      return TAG_FAMILY_DOCS[tag.family] || TAG_FAMILY_DOCS.type4;
     },
 
     recordPreview(r) {

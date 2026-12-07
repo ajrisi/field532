@@ -106,7 +106,7 @@
       <template x-if="lastTag">
         <div>
           <div class="row" style="margin-bottom:12px">
-            <span class="pill pill-blue" x-text="lastTag.chip"></span>
+            <span class="pill pill-blue" x-text="lastTag.chip" :title="chipDoc(lastTag)" style="cursor:help"></span>
             <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? 'Read-Only (Locked)' : 'Writable'"></span>
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
             <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
@@ -123,12 +123,12 @@
           </div>
 
           <div class="grid-kv">
-            <div class="kv"><div class="kv-label">UID / Serial</div><div class="kv-val" x-text="lastTag.uid || '-'"></div></div>
-            <div class="kv"><div class="kv-label">Protocol</div><div class="kv-val" x-text="lastTag.protocol"></div></div>
-            <div class="kv"><div class="kv-label">ATQA / SAK</div><div class="kv-val" x-text="(lastTag.atqa || '-') + ' / ' + (lastTag.sak || '-')"></div></div>
-            <div class="kv"><div class="kv-label">Memory Used</div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
-            <div class="kv"><div class="kv-label">Capability Container</div><div class="kv-val" x-text="lastTag.cc_hex || '-'"></div></div>
-            <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label">NFC Tap Counter</div><div class="kv-val" x-text="lastTag.counter"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Unique Identifier (4B single-size, 7B double-size, or 8B FeliCa IDm) burned into the chip at the factory (except Magic Cards).">UID / Serial</span></div><div class="kv-val" x-text="lastTag.uid || '-'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Contactless RF modulation & framing standard (ISO 14443-A 106k, ISO 14443-B 106k, FeliCa 212/424k, or Jewel/Topaz).">Protocol</span></div><div class="kv-val" x-text="lastTag.protocol"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="ATQA (Answer To Request A, 2B) encodes UID size & anti-collision; SAK (Select Acknowledge, 1B) identifies the chip family (0x00=Type 2, 0x08/0x18=MIFARE Classic 1K/4K, bit 5 0x20=ISO 14443-4).">ATQA / SAK</span></div><div class="kv-val" x-text="(lastTag.atqa || '-') + ' / ' + (lastTag.sak || '-')"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Decoded NDEF payload bytes currently stored vs total writable user memory capacity on this chip.">Memory Used</span></div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="NFC Forum Capability Container (Page 3 on Type 2): Byte 0 = 0xE1 (NDEF magic), Byte 1 = version (0x10 = v1.0), Byte 2 = size/8 bytes, Byte 3 = R/W access (0x00 = R/W, 0x0F = Read-Only).">Capability Container</span></div><div class="kv-val" x-text="lastTag.cc_hex || '-'"></div></div>
+            <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label"><span class="tip-label" title="Hardware 24-bit one-way NFC tap counter (NTAG21x READ_CNT 0x39). Automatically increments by +1 on each RF field tap when enabled.">NFC Tap Counter</span></div><div class="kv-val" x-text="lastTag.counter"></div></div>
           </div>
 
           <!-- Multi-Tag Anti-Collision Results -->
@@ -243,7 +243,7 @@
             <div class="rec-body">
               <div class="rec-title">
                 <span x-text="recordMeta(r.kind).label"></span>
-                <span class="pill pill-blue" style="margin-left:6px" x-text="r.type_str || ('TNF ' + r.tnf)"></span>
+                <span class="pill pill-blue" style="margin-left:6px;cursor:help" :title="tnfDoc(r.tnf)" x-text="r.type_str || ('TNF ' + r.tnf)"></span>
                 <span class="muted" style="font-size:11px;margin-left:6px" x-text="r.byte_len + 'B'"></span>
               </div>
               <div class="rec-sub" x-text="r.summary"></div>
@@ -277,7 +277,7 @@
             </template>
 
             <div class="row" style="font-size:11.5px;color:var(--muted);margin-bottom:4px">
-              <span x-text="'TNF: 0x0' + r.tnf + ' (' + (r.tnf_name || '') + ')'"></span>
+              <span class="tip-label" :title="tnfDoc(r.tnf)" x-text="'TNF: 0x0' + r.tnf + ' (' + (r.tnf_name || '') + ')'"></span>
               <span>·</span>
               <span class="mono" x-text="'Type: ' + (r.type_str || '(none)')"></span>
               <span>·</span>
@@ -554,13 +554,13 @@
           <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None - read a tag on the Read tab first'"></div>
         </div>
         <div class="field">
-          <label>Clone Mode</label>
+          <label class="tip-label" title="NDEF Mode copies decoded NDEF records onto any tag family/size. Full User Memory Mode copies every Type 2 user page byte-for-byte onto a matching chip.">Clone Mode</label>
           <select x-model="cloneMode">
             <option value="ndef">NDEF Records Clone (works across different tag sizes)</option>
             <option value="full">Full User Memory Clone (page-for-page, matching Type 2 chip)</option>
           </select>
         </div>
-        <div class="field"><label>Target Tag Password (optional, 8 hex)</label><input type="text" x-model="clonePassword" class="mono" placeholder="Leave empty if unprotected"></div>
+        <div class="field"><label class="tip-label" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password if the destination tag is already password-protected.">Target Tag Password (optional, 8 hex)</label><input type="text" x-model="clonePassword" class="mono" placeholder="Leave empty if unprotected"></div>
         <div class="row">
           <button class="btn-primary" @click="cloneTag()" :disabled="!connected || !lastTag || busy">Tap Target &amp; Clone</button>
           <button :class="batchCloneRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchClone()" :disabled="!connected || !lastTag">
@@ -572,7 +572,7 @@
       <div class="card">
         <h3>Erase / Format Tag</h3>
         <p class="muted" style="margin-top:0">Clears all user memory pages and optionally writes a clean NFC Forum NDEF Capability Container + empty NDEF TLV.</p>
-        <div class="field"><label>Tag Password (optional, 8 hex)</label><input type="text" x-model="erasePassword" class="mono" placeholder="Leave empty if unprotected"></div>
+        <div class="field"><label class="tip-label" title="Optional 4-byte (8 hex char) NTAG21x password required to unlock writes before erasing a protected tag.">Tag Password (optional, 8 hex)</label><input type="text" x-model="erasePassword" class="mono" placeholder="Leave empty if unprotected"></div>
         <label class="row" style="margin-bottom:12px"><input type="checkbox" x-model="eraseFormat"> Format as clean NDEF tag after erasing</label>
         <button class="btn-blue" @click="eraseTag()" :disabled="!connected || busy">Erase &amp; Format Tag</button>
       </div>
@@ -585,12 +585,12 @@
           <b>Safety Warning:</b> Record your password and PACK before applying. If you forget the password (or exceed a non-zero <code>AUTHLIM</code>), protected pages can be permanently locked out.
         </div>
         <div class="grid2" style="gap:10px">
-          <div class="field"><label>New Password (4B / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="12345678" class="mono"></div>
-          <div class="field"><label>PACK (2B / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="AABB" class="mono"></div>
-          <div class="field"><label>AUTH0 Start Page (4 = all user)</label><input type="number" x-model.number="pwdForm.auth0" min="0" max="255"></div>
-          <div class="field"><label>Auth Failure Limit (0 = unlimited, 1-7)</label><input type="number" x-model.number="pwdForm.authLimit" min="0" max="7"></div>
+          <div class="field"><label class="tip-label" title="4-byte (8 hex char) password written to the NTAG21x PWD page. Required for PWD_AUTH (0x1B) before modifying protected pages.">New Password (4B / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="12345678" class="mono"></div>
+          <div class="field"><label class="tip-label" title="2-byte (4 hex char) Password Acknowledge value returned by the tag when PWD_AUTH succeeds, allowing the reader to verify tag authenticity.">PACK (2B / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="AABB" class="mono"></div>
+          <div class="field"><label class="tip-label" title="First page address requiring password authentication (4 = all user memory + config; 0xFF = password disabled).">AUTH0 Start Page (4 = all user)</label><input type="number" x-model.number="pwdForm.auth0" min="0" max="255"></div>
+          <div class="field"><label class="tip-label" title="Maximum consecutive failed PWD_AUTH attempts (AUTHLIM, bits 2..0 of ACCESS). 0 = unlimited retries (safest); 1-7 = permanently locks out the tag after N wrong attempts.">Auth Failure Limit (0 = unlimited, 1-7)</label><input type="number" x-model.number="pwdForm.authLimit" min="0" max="7"></div>
         </div>
-        <div class="field"><label>Current Password (if already protected)</label><input type="text" x-model="pwdForm.currentPassword" placeholder="Optional 8 hex" class="mono"></div>
+        <div class="field"><label class="tip-label" title="Existing 4-byte password (8 hex chars) needed to authenticate before changing or removing protection on an already-protected tag.">Current Password (if already protected)</label><input type="text" x-model="pwdForm.currentPassword" placeholder="Optional 8 hex" class="mono"></div>
         <label class="row" style="margin-bottom:12px"><input type="checkbox" x-model="pwdForm.protectRead"> Protect reads as well as writes</label>
         <div class="row">
           <button class="btn-primary" @click="setPassword()" :disabled="!connected || busy">Set Password</button>
@@ -622,7 +622,7 @@
     <div class="card">
       <h3>NTAG21x ASCII Mirroring &amp; Tap Counter</h3>
       <div class="grid2" style="gap:10px">
-        <div class="field"><label>Mirror Mode (MIRROR_CONF)</label>
+        <div class="field"><label class="tip-label" title="CFG0 MIRROR_CONF (bits 7..6): Dynamically injects the tag's 14-char ASCII UID and/or 6-char ASCII tap counter into user memory (e.g. inside a URL query string) on every read.">Mirror Mode (MIRROR_CONF)</label>
           <select x-model.number="mirrorForm.mirrorConf">
             <option value="0">0 - Disabled</option>
             <option value="1">1 - UID ASCII Mirror</option>
@@ -630,9 +630,9 @@
             <option value="3">3 - UID + NFC Counter Mirror</option>
           </select>
         </div>
-        <div class="field"><label>Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
-        <div class="field"><label>Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
-        <div class="field"><label>Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
+        <div class="field"><label class="tip-label" title="CFG0 Byte 2 (MIRROR_PAGE): User memory page (4..225) where the mirrored ASCII string begins.">Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
+        <div class="field"><label class="tip-label" title="CFG0 MIRROR_BYTE (bits 5..4): Starting byte offset (0-3) within MIRROR_PAGE for the mirrored ASCII string.">Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
+        <div class="field"><label class="tip-label" title="Optional 4-byte NTAG21x password (8 hex chars) if config pages are currently password-protected.">Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
       </div>
       <div class="row" style="margin-bottom:12px">
         <label class="row"><input type="checkbox" x-model="mirrorForm.counterEn"> Enable 24-bit NFC Tap Counter</label>
@@ -845,7 +845,7 @@
             </select>
           </div>
           <div class="field" x-show="emuProtocol === 'type4'">
-            <label>Emulation Source</label>
+            <label class="tip-label" title="Choose whether to emulate the NDEF message from the last scanned tag, the Write tab record list, or raw hex bytes.">Emulation Source</label>
             <select x-model="emuSource">
               <option value="last_tag">Last Read Tag</option>
               <option value="write_tab">Write Tab Layout</option>
@@ -853,7 +853,7 @@
             </select>
           </div>
           <div class="field" x-show="emuProtocol === 'type4' && emuSource === 'custom_hex'">
-            <label>Raw NDEF Message Hex</label>
+            <label class="tip-label" title="Complete raw NDEF message bytes in hex (without the 2-byte Type 4 NLEN prefix; Field532 prepends NLEN automatically).">Raw NDEF Message Hex</label>
             <textarea rows="3" x-model="emuCustomHex" class="mono" placeholder="D1 01 0B 55 04 65 78 61 6D 70 6C 65 2E 63 6F 6D"></textarea>
           </div>
           <div class="row" x-show="emuProtocol === 'type4'">
@@ -1032,9 +1032,9 @@
           <button class="btn-danger" @click="writeReg()" :disabled="!connected || busy" title="Caution: writing invalid CIU/SFR registers can hang the PN532 until power-cycled.">Write Reg</button>
         </div>
         <div class="row">
-          <label style="font-size:12px">MaxRetries:</label><input type="number" x-model.number="rfRetries" min="0" max="255" style="width:75px">
+          <label class="tip-label" style="font-size:12px" title="RFConfiguration Item 0x05 (MxRtyPassiveActivation): Number of retries for InListPassiveTarget (0x00 = single attempt, 0x20 = ~32 retries, 0xFF = retry forever until a tag appears).">MaxRetries:</label><input type="number" x-model.number="rfRetries" min="0" max="255" style="width:75px">
           <button class="btn-sm" @click="applyRetries()" :disabled="!connected">Apply</button>
-          <label style="font-size:12px">SetParameters:</label><input type="number" x-model.number="paramFlags" min="0" max="255" style="width:75px">
+          <label class="tip-label" style="font-size:12px" title="SetParameters (0x12) bitmask: Bit 0=fNADUsed, Bit 1=fDIDUsed, Bit 2=fAutomaticATR_RES (0x04), Bit 4=fAutomaticRATS (0x10), Bit 5=fPICC (0x20), Bit 6=fRemovePrePostamble (0x40). Default is 0x14 (20).">SetParameters:</label><input type="number" x-model.number="paramFlags" min="0" max="255" style="width:75px">
           <button class="btn-sm" @click="applyParameters()" :disabled="!connected">Apply</button>
         </div>
       </div>

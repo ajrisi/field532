@@ -141,3 +141,23 @@ export const RECORD_DOCS = {
     },
   },
 };
+
+export const TNF_DOCS = {
+  0: 'TNF 0x00 (Empty): Empty NDEF record with no type, ID, or payload. Used as a placeholder on formatted blank tags.',
+  1: 'TNF 0x01 (NFC Forum Well-Known Type): Standardized short RTD type names defined by the NFC Forum ("T" Text, "U" URI, "Sp" Smart Poster, "Hs"/"Hr"/"Hc" Handover, "Sig" Signature).',
+  2: 'TNF 0x02 (Media Type / MIME): RFC 2046 MIME type string (e.g. text/vcard, application/vnd.wfa.wsc, application/json).',
+  3: 'TNF 0x03 (Absolute URI): RFC 3986 URI stored directly in the Type field; payload is application-defined.',
+  4: 'TNF 0x04 (NFC Forum External Type): Reverse-domain custom type name ("domain.com:typename", e.g. "android.com:pkg" for Android AAR).',
+  5: 'TNF 0x05 (Unknown): Payload with unspecified type; Type Length must be 0.',
+  6: 'TNF 0x06 (Unchanged / Chunk): Middle or final chunk of a multi-record chunked NDEF payload.',
+};
+
+export const TAG_FAMILY_DOCS = {
+  type2: 'NFC Forum Type 2 (ISO 14443-A, 106 kbps, 4-byte pages): NTAG21x, NTAG I2C Plus, and MIFARE Ultralight / EV1 / C. Supports NDEF R/W, single-page edit, PWD/PACK or 3DES auth, ASCII mirroring, counters, NXP ECDSA originality check, and OTP write lock.',
+  mifare_classic: 'MIFARE Classic 1K/4K (ISO 14443-A, 16-byte blocks, Crypto1): 16 or 40 sectors with Key A/B and C1/C2/C3 access bits. Supports custom key dictionaries, MAD1 NDEF formatting, Value Blocks, raw block writes, and Gen1a/Gen2 Magic Block 0 cloning.',
+  desfire: 'MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA (ISO 14443-4A): Multi-application smart card with 3-byte AIDs, standard/backup/value/record files, AES-128/3DES mutual auth, and (on 424 DNA) dynamic SUN AES-CMAC URL mirroring.',
+  type4: 'NFC Forum Type 4A/4B (ISO 14443-4 / ISO 7816-4 APDUs): File-based smart card architecture using SELECT (0xA4), READ BINARY (0xB0), and UPDATE BINARY (0xD6). Also covers contactless EMV payment cards (PPSE).',
+  type1: 'NFC Forum Type 1 (Jewel / Topaz, ISO 14443-A): 96-byte or 512-byte memory accessed via RALL (0x00) and WRITE-E (0x53) byte writes with 4-byte Capability Container at bytes 10-13.',
+  type3: 'NFC Forum Type 3 (Sony FeliCa, JIS X 6319-4, 212/424 kbps): 16-byte blocks addressed by 8-byte IDm and 2-byte Service Codes (0x000B/0x0009 for NDEF, 0x090F for transit history). Supports RequestSystemCode (0x0C) and full IDm/PMm emulation.',
+  ndef: 'Imported Raw NDEF File: Standalone NDEF message bytes without tag-specific memory pages; ready to inspect, edit in Write tab, or emulate as a Type 4 Tag.',
+};
