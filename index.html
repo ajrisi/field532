@@ -182,6 +182,12 @@
               </template>
             </div>
 
+            <template x-if="r.icon_data_url">
+              <div style="margin:6px 0">
+                <img :src="r.icon_data_url" alt="Smart Poster Icon" style="max-width:64px;max-height:64px;border-radius:6px;border:1px solid var(--border)">
+              </div>
+            </template>
+
             <div class="row" style="font-size:11.5px;color:var(--muted);margin-bottom:4px">
               <span x-text="'TNF: 0x0' + r.tnf + ' (' + (r.tnf_name || '') + ')'"></span>
               <span>·</span>
@@ -517,6 +523,30 @@
         </div>
       </div>
     </div>
+
+    <!-- NTAG21x Mirroring & Tap Counter -->
+    <div class="card">
+      <h3>NTAG21x ASCII Mirroring &amp; Tap Counter</h3>
+      <div class="grid2" style="gap:10px">
+        <div class="field"><label>Mirror Mode (MIRROR_CONF)</label>
+          <select x-model.number="mirrorForm.mirrorConf">
+            <option value="0">0 - Disabled</option>
+            <option value="1">1 - UID ASCII Mirror</option>
+            <option value="2">2 - NFC Counter ASCII Mirror</option>
+            <option value="3">3 - UID + NFC Counter Mirror</option>
+          </select>
+        </div>
+        <div class="field"><label>Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
+        <div class="field"><label>Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
+        <div class="field"><label>Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <label class="row"><input type="checkbox" x-model="mirrorForm.counterEn"> Enable 24-bit NFC Tap Counter</label>
+        <label class="row"><input type="checkbox" x-model="mirrorForm.counterPwdProt"> Password-protect Counter Reads</label>
+        <label class="row"><input type="checkbox" x-model="mirrorForm.strongMod"> Strong Load Modulation</label>
+      </div>
+      <button class="btn-primary" @click="applyMirrorAndCounter()" :disabled="!connected || busy">Apply Mirror &amp; Counter Config</button>
+    </div>
   </div>
 
   <!-- ==================== EMULATE TAB ==================== -->
@@ -734,7 +764,19 @@
           <div class="field" style="flex:1"><label>Language</label><input type="text" x-model="draft.lang" placeholder="en"></div>
           <div class="field" style="flex:1"><label>Action</label><select x-model="draft.action"><option value="">Default</option><option value="0">0 - Do action</option><option value="1">1 - Save</option><option value="2">2 - Open</option></select></div>
         </div>
-        <div class="field"><label>Optional MIME Type</label><input type="text" x-model="draft.mime_type" placeholder="text/html"></div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Optional Size (bytes)</label><input type="number" x-model="draft.size" min="0" placeholder="e.g. 4096"></div>
+          <div class="field" style="flex:1"><label>Optional MIME Type</label><input type="text" x-model="draft.mime_type" placeholder="text/html"></div>
+        </div>
+        <div class="field">
+          <label>Optional Icon Record (small image, e.g. PNG/GIF/SVG)</label>
+          <div class="row">
+            <label class="btn btn-sm" style="margin:0">Upload Icon<input type="file" accept="image/*" @change="loadFileIntoSmartPosterIcon($event)" style="display:none"></label>
+            <img x-show="draft.icon_data_url" :src="draft.icon_data_url" alt="Icon" style="width:28px;height:28px;border-radius:4px;border:1px solid var(--border)">
+            <span class="mono muted" style="font-size:11px" x-show="draft.icon_mime" x-text="draft.icon_mime"></span>
+            <button class="btn-sm" x-show="draft.icon_hex" @click="draft.icon_hex=''; draft.icon_mime=''; draft.icon_data_url=''">Clear</button>
+          </div>
+        </div>
       </div>
     </template>
 
@@ -853,6 +895,13 @@
         <div class="field"><label>External Type (domain:type)</label><input type="text" x-model="draft.ext_type" class="mono"></div>
         <div class="field"><label>Payload</label><textarea rows="3" x-model="draft.payload" class="mono"></textarea></div>
         <label class="row"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'absolute_uri'">
+      <div>
+        <div class="field"><label>Absolute URI (TNF 0x03)</label><input type="text" x-model="draft.uri" placeholder="https://example.com/resource"></div>
+        <div class="field"><label>Optional Payload Hex</label><input type="text" x-model="draft.payload_hex" class="mono" placeholder="Leave blank if none"></div>
       </div>
     </template>
 

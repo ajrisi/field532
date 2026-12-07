@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
-import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from '../js/ndef.js';
+import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
 import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from '../js/tags.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
@@ -96,6 +96,50 @@ describe('NDEF Codec (All 15 NDEF Record Types)', () => {
     const unwrapped = unwrapNdefTlv(tlv);
     assert.equal(decodeRecords(unwrapped)[0].text, big);
   });
+
+  it('supports Smart Poster icon, size, multi-titles, chunked NDEF, Absolute URI, Handover, and Signature', () => {
+    // Smart Poster with icon + size + localized titles
+    const spEnc = encodeRecords([{
+      kind: 'smart_poster',
+      uri: 'https://example.com/poster',
+      titles: [{ lang: 'en', text: 'Hello' }, { lang: 'fr', text: 'Bonjour' }],
+      action: '0',
+      size: 4096,
+      mime_type: 'text/html',
+      icon_mime: 'image/png',
+      icon_hex: '89 50 4E 47 0D 0A 1A 0A',
+    }, {
+      kind: 'absolute_uri',
+      uri: 'https://example.org/abs',
+    }]);
+    const dec = decodeRecords(spEnc);
+    assert.equal(dec[0].titles.length, 2);
+    assert.equal(dec[0].titles[1].text, 'Bonjour');
+    assert.equal(dec[0].size, '4096');
+    assert.equal(dec[0].icon_mime, 'image/png');
+    assert.equal(dec[0].icon_hex, '89 50 4E 47 0D 0A 1A 0A');
+    assert.equal(dec[1].kind, 'absolute_uri');
+    assert.equal(dec[1].full_uri, 'https://example.org/abs');
+
+    // Chunked NDEF record (MB|CF|SR|TNF=1 'T' + ME|SR|TNF=6 unchanged)
+    const chunk1 = new Uint8Array([0xB1, 0x01, 0x05, 0x54, 0x02, 0x65, 0x6E, 0x48, 0x69]); // "Hi"
+    const chunk2 = new Uint8Array([0x56, 0x00, 0x01, 0x21]); // "!"
+    const chunkedRecs = decodeRecords(new Uint8Array([...chunk1, ...chunk2]));
+    assert.equal(chunkedRecs.length, 1);
+    assert.equal(chunkedRecs[0].text, 'Hi!');
+
+    // Handover Select (Hs) & Signature (Sig)
+    const ac = encodeRawNdefMessage([{ tnf: TNF_WELL_KNOWN, typeBytes: new TextEncoder().encode('ac'), payload: new Uint8Array([0x01, 0x02, 0x30, 0x31]) }]);
+    const hsAndSig = encodeRawNdefMessage([
+      { tnf: TNF_WELL_KNOWN, typeBytes: new TextEncoder().encode('Hs'), payload: new Uint8Array([0x12, ...ac]) },
+      { tnf: TNF_WELL_KNOWN, typeBytes: new TextEncoder().encode('Sig'), payload: new Uint8Array([0x01, 0x0A, 0x00, 0x00]) },
+    ]);
+    const special = decodeRecords(hsAndSig);
+    assert.equal(special[0].kind, 'handover');
+    assert.equal(special[0].version, '1.2');
+    assert.equal(special[1].kind, 'signature');
+    assert.equal(special[1].sig_type, 'ECDSA-P256');
+  });
 });
 
 describe('Tag Operations, Cloning, Password, Lock Safety & Flipper .nfc', () => {
@@ -165,6 +209,14 @@ describe('Tag Operations, Cloning, Password, Lock Safety & Flipper .nfc', () => 
 
     await mgr.removePassword('12345678');
     assert.equal((await mgr.readTag()).password_protected, false);
+
+    // NTAG21x Mirroring & Tap Counter config
+    await mgr.configureNtagMirrorAndCounter({ mirrorConf: 3, mirrorByte: 1, mirrorPage: 8, counterEn: true, counterPwdProt: false, strongMod: true });
+    const afterMirror = await mgr.readTag();
+    const cfg0b0 = describeType2Byte(afterMirror, 131, 0);
+    assert.ok(cfg0b0.bits.some((b) => b.name === 'MIRROR_CONF' && b.val === '11'));
+    const cfg1b0 = describeType2Byte(afterMirror, 132, 0);
+    assert.ok(cfg1b0.bits.some((b) => b.name === 'NFC_CNT_EN' && b.val === '1'));
 
     // Lock safety guards
     await assert.rejects(() => mgr.lockTag({ confirmIrreversible: false, confirmPhrase: 'LOCK' }), PN532Error);

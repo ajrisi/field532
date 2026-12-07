@@ -155,6 +155,21 @@ export const DEFAULT_MIFARE_KEYS = [
 ];
 
 export const NTAG_PROFILES = {
+  NTAG203: {
+    totalPages: 42, userStart: 4, userEnd: 39, userBytes: 144,
+    dynLockPage: 40, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,
+    ccSize: 0x12, supportsPwd: false,
+  },
+  NTAG210: {
+    totalPages: 20, userStart: 4, userEnd: 15, userBytes: 48,
+    dynLockPage: null, cfg0Page: 16, cfg1Page: 17, pwdPage: 18, packPage: 19,
+    ccSize: 0x06, supportsPwd: true,
+  },
+  NTAG212: {
+    totalPages: 41, userStart: 4, userEnd: 35, userBytes: 128,
+    dynLockPage: 36, cfg0Page: 37, cfg1Page: 38, pwdPage: 39, packPage: 40,
+    ccSize: 0x10, supportsPwd: true,
+  },
   NTAG213: {
     totalPages: 45, userStart: 4, userEnd: 39, userBytes: 144,
     dynLockPage: 40, cfg0Page: 41, cfg1Page: 42, pwdPage: 43, packPage: 44,

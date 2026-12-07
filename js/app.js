@@ -85,6 +85,7 @@ window.pn532App = function () {
     erasePassword: '',
     eraseFormat: true,
     pwdForm: { password: '', pack: '0000', auth0: 4, authLimit: 0, protectRead: false, currentPassword: '' },
+    mirrorForm: { mirrorConf: 0, mirrorByte: 0, mirrorPage: 4, counterEn: false, counterPwdProt: false, strongMod: false, passwordHex: '' },
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
@@ -135,6 +136,7 @@ window.pn532App = function () {
       { kind: 'aar', icon: '📱', label: 'Launch App', hint: 'Android AAR' },
       { kind: 'mime', icon: '📄', label: 'MIME / File', hint: 'JSON, binary, file' },
       { kind: 'external', icon: '🧩', label: 'External', hint: 'domain:type' },
+      { kind: 'absolute_uri', icon: '🌐', label: 'Absolute URI', hint: 'TNF 0x03 URI' },
       { kind: 'raw', icon: '🧱', label: 'Raw / Empty', hint: 'Any TNF & hex' },
     ],
 
@@ -330,7 +332,14 @@ window.pn532App = function () {
       const add = (k, v) => { if (v !== undefined && v !== null && String(v).trim() !== '') rows.push([k, String(v)]); };
       if (r.kind === 'text') { add('Text', r.text); add('Language', r.lang); add('Encoding', r.encoding); }
       else if (r.kind === 'uri') { add('Full URI', r.full_uri || ((r.prefix || '') + (r.uri || ''))); add('Prefix', r.prefix || '(none)'); }
-      else if (r.kind === 'smart_poster') { add('Title', r.title); add('URL', r.uri); add('Language', r.lang); add('Action', r.action); add('MIME', r.mime_type); }
+      else if (r.kind === 'smart_poster') {
+        add('Title', r.title);
+        if (r.titles && r.titles.length > 1) add('All Titles', r.titles.map((t) => `[${t.lang}] ${t.text}`).join(' | '));
+        add('URL', r.uri); add('Language', r.lang); add('Action', r.action); add('Size (B)', r.size); add('MIME', r.mime_type); add('Icon MIME', r.icon_mime);
+      }
+      else if (r.kind === 'absolute_uri') { add('Full URI', r.uri); add('Payload Hex', r.payload_hex); }
+      else if (r.kind === 'handover') { add('Handover Type', r.handover_type); add('Version', r.version); add('Carriers', (r.carriers || []).join(', ')); }
+      else if (r.kind === 'signature') { add('Version', r.version); add('Signature Type', r.sig_type); }
       else if (r.kind === 'wifi') { add('SSID', r.ssid); add('Password', r.password); add('Auth', r.auth); add('Encryption', r.encryption); add('MAC', r.mac); }
       else if (r.kind === 'vcard') { add('Name', r.name); add('Organization', r.org); add('Title', r.title); add('Phone(s)', (r.phones && r.phones.length ? r.phones.join(', ') : r.phone)); add('Email(s)', (r.emails && r.emails.length ? r.emails.join(', ') : r.email)); add('Website', r.url); add('Address', r.address); add('Note', r.note); }
       else if (r.kind === 'calendar') { add('Title', r.title); add('Start', r.start); add('End', r.end); add('Location', r.location); add('Description', r.description); }
@@ -439,6 +448,7 @@ window.pn532App = function () {
       if (r.kind === 'aar') return r.package || '';
       if (r.kind === 'mime') return `${r.mime_type || ''}: ${(r.payload || '').slice(0, 60)}`;
       if (r.kind === 'external') return `${r.ext_type || ''}: ${(r.payload || '').slice(0, 60)}`;
+      if (r.kind === 'absolute_uri') return r.uri || '';
       return `TNF=${r.tnf || 0} ${r.type_str || ''} ${r.payload_hex || ''}`;
     },
 
@@ -447,7 +457,7 @@ window.pn532App = function () {
       const defaults = {
         text: { kind: 'text', lang: 'en', encoding: 'utf-8', text: '', id: '' },
         uri: { kind: 'uri', prefix: 'https://', uri: '', id: '' },
-        smart_poster: { kind: 'smart_poster', uri: 'https://', title: '', lang: 'en', action: '0', mime_type: '', id: '' },
+        smart_poster: { kind: 'smart_poster', uri: 'https://', title: '', lang: 'en', action: '0', size: '', mime_type: '', icon_mime: '', icon_hex: '', icon_data_url: '', id: '' },
         wifi: { kind: 'wifi', ssid: '', password: '', auth: 'wpa2_personal', encryption: 'aes', mac: '', id: '' },
         vcard: { kind: 'vcard', name: '', org: '', title: '', phone: '', email: '', url: '', address: '', note: '', id: '' },
         calendar: { kind: 'calendar', title: '', start: '20261207T120000Z', end: '20261207T130000Z', location: '', description: '', id: '' },
@@ -459,6 +469,7 @@ window.pn532App = function () {
         aar: { kind: 'aar', package: '', id: '' },
         mime: { kind: 'mime', mime_type: 'application/json', payload: '', as_hex: false, id: '' },
         external: { kind: 'external', ext_type: 'example.com:custom', payload: '', as_hex: false, id: '' },
+        absolute_uri: { kind: 'absolute_uri', uri: 'https://example.com', payload_hex: '', id: '' },
         raw: { kind: 'raw', tnf: 5, type_str: '', payload_hex: '', id: '' },
       };
       this.draft = { ...(defaults[kind] || defaults.raw) };
@@ -480,6 +491,21 @@ window.pn532App = function () {
         this.draft.mime_type = f.type || 'application/octet-stream';
         this.draft.as_hex = true;
         this.draft.payload = fmtHex(bytes);
+      };
+      rd.readAsArrayBuffer(f);
+    },
+
+    loadFileIntoSmartPosterIcon(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        const bytes = new Uint8Array(rd.result);
+        this.draft.icon_mime = f.type || 'image/png';
+        this.draft.icon_hex = fmtHex(bytes);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        this.draft.icon_data_url = `data:${this.draft.icon_mime};base64,${btoa(bin)}`;
       };
       rd.readAsArrayBuffer(f);
     },
@@ -651,6 +677,16 @@ window.pn532App = function () {
       try {
         const res = await tags.removePassword(this.pwdForm.currentPassword || this.pwdForm.password);
         this.notify(`Password removed from ${res.chip}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    async applyMirrorAndCounter() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.configureNtagMirrorAndCounter(this.mirrorForm);
+        this.notify(`Updated ${res.chip} mirror/counter config`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },

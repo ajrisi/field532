@@ -97,9 +97,11 @@ export function decodeRawNdefMessage(data) {
   const records = [];
   let pos = 0;
   const n = data.length;
+  let chunked = null;
   while (pos < n) {
     const flags = data[pos++];
     const me = Boolean(flags & 0x40);
+    const cf = Boolean(flags & 0x20);
     const sr = Boolean(flags & 0x10);
     const il = Boolean(flags & 0x08);
     const tnf = flags & 0x07;
@@ -122,8 +124,33 @@ export function decodeRawNdefMessage(data) {
     const typeBytes = data.slice(pos, pos + typeLen); pos += typeLen;
     const recId = data.slice(pos, pos + idLen); pos += idLen;
     const payload = data.slice(pos, pos + payloadLen); pos += payloadLen;
-    records.push({ tnf, typeBytes, recId, payload });
+
+    // Reassemble NFC Forum NDEF Chunked Records (CF=1 ... TNF=0x06 ... CF=0)
+    if (chunked) {
+      chunked.chunks.push(payload);
+      if (!cf) {
+        records.push({
+          tnf: chunked.tnf,
+          typeBytes: chunked.typeBytes,
+          recId: chunked.recId,
+          payload: concatBytes(...chunked.chunks),
+        });
+        chunked = null;
+      }
+    } else if (cf) {
+      chunked = { tnf, typeBytes, recId, chunks: [payload] };
+    } else {
+      records.push({ tnf, typeBytes, recId, payload });
+    }
     if (me) break;
+  }
+  if (chunked) {
+    records.push({
+      tnf: chunked.tnf,
+      typeBytes: chunked.typeBytes,
+      recId: chunked.recId,
+      payload: concatBytes(...chunked.chunks),
+    });
   }
   return records;
 }
@@ -344,15 +371,36 @@ export function encodeRecordDict(rec) {
   if (kind === 'smart_poster') {
     const subs = [];
     if (rec.uri) subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(rec.uri) });
-    if (rec.title) {
+    if (Array.isArray(rec.titles) && rec.titles.length) {
+      for (const t of rec.titles) {
+        if (!t.text) continue;
+        const lang = textEnc.encode((t.lang || 'en').slice(0, 63));
+        subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('T'), payload: concatBytes(new Uint8Array([lang.length]), lang, textEnc.encode(t.text)) });
+      }
+    } else if (rec.title) {
       const lang = textEnc.encode((rec.lang || 'en').slice(0, 63));
       subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('T'), payload: concatBytes(new Uint8Array([lang.length]), lang, textEnc.encode(rec.title)) });
     }
     if (rec.action !== '' && rec.action !== undefined && rec.action !== null) {
       subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('act'), payload: new Uint8Array([Number(rec.action) & 0xFF]) });
     }
+    if (rec.size !== '' && rec.size !== undefined && rec.size !== null) {
+      const sz = Number(rec.size) >>> 0;
+      subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('s'), payload: new Uint8Array([(sz >>> 24) & 0xFF, (sz >>> 16) & 0xFF, (sz >>> 8) & 0xFF, sz & 0xFF]) });
+    }
     if (rec.mime_type) subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('t'), payload: textEnc.encode(rec.mime_type) });
+    if (rec.icon_hex) {
+      const iconBytes = parseHex(rec.icon_hex);
+      if (iconBytes.length) {
+        subs.push({ tnf: TNF_MIME, typeBytes: textEnc.encode(rec.icon_mime || 'image/png'), payload: iconBytes });
+      }
+    }
     return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('Sp'), payload: encodeRawNdefMessage(subs), recId };
+  }
+  if (kind === 'absolute_uri') {
+    const uriBytes = textEnc.encode((rec.uri || '').trim());
+    const payload = rec.payload_hex ? parseHex(rec.payload_hex) : new Uint8Array(0);
+    return { tnf: TNF_ABSOLUTE_URI, typeBytes: uriBytes, payload, recId };
   }
   if (kind === 'wifi') {
     return { tnf: TNF_MIME, typeBytes: textEnc.encode('application/vnd.wfa.wsc'), payload: encodeWifiWsc(rec), recId };
@@ -449,19 +497,75 @@ export function decodeRecordToDict(rec) {
 
   if (rec.tnf === TNF_WELL_KNOWN && typeStr === 'Sp') {
     const subs = decodeRawNdefMessage(rec.payload);
-    const sp = { ...base, kind: 'smart_poster', uri: '', title: '', lang: 'en', action: '', mime_type: '' };
+    const sp = {
+      ...base, kind: 'smart_poster', uri: '', title: '', lang: 'en', titles: [],
+      action: '', size: '', mime_type: '', icon_mime: '', icon_hex: '', icon_data_url: '',
+    };
     for (const s of subs) {
       const st = textDec.decode(s.typeBytes);
       if (s.tnf === TNF_WELL_KNOWN && st === 'U') sp.uri = decodeUriPayload(s.payload).full;
       else if (s.tnf === TNF_WELL_KNOWN && st === 'T' && s.payload.length) {
         const ll = s.payload[0] & 0x3F;
-        sp.lang = textDec.decode(s.payload.slice(1, 1 + ll));
-        sp.title = textDec.decode(s.payload.slice(1 + ll));
-      } else if (s.tnf === TNF_WELL_KNOWN && st === 'act' && s.payload.length) sp.action = String(s.payload[0]);
-      else if (s.tnf === TNF_WELL_KNOWN && st === 't') sp.mime_type = textDec.decode(s.payload);
+        const tLang = textDec.decode(s.payload.slice(1, 1 + ll));
+        const tText = textDec.decode(s.payload.slice(1 + ll));
+        sp.titles.push({ lang: tLang, text: tText });
+        if (!sp.title) { sp.lang = tLang; sp.title = tText; }
+      } else if (s.tnf === TNF_WELL_KNOWN && st === 'act' && s.payload.length) {
+        sp.action = String(s.payload[0]);
+      } else if (s.tnf === TNF_WELL_KNOWN && st === 's' && s.payload.length === 4) {
+        sp.size = String(((s.payload[0] << 24) | (s.payload[1] << 16) | (s.payload[2] << 8) | s.payload[3]) >>> 0);
+      } else if (s.tnf === TNF_WELL_KNOWN && st === 't') {
+        sp.mime_type = textDec.decode(s.payload);
+      } else if (s.tnf === TNF_MIME && st.toLowerCase().startsWith('image/')) {
+        sp.icon_mime = st;
+        sp.icon_hex = fmtHex(s.payload);
+        if (typeof btoa === 'function') {
+          let bin = '';
+          for (let i = 0; i < s.payload.length; i++) bin += String.fromCharCode(s.payload[i]);
+          sp.icon_data_url = `data:${st};base64,${btoa(bin)}`;
+        }
+      }
     }
-    sp.summary = [sp.title, sp.uri].filter(Boolean).join(' - ');
+    sp.summary = [sp.title, sp.uri, sp.icon_mime ? `[icon ${sp.icon_mime}]` : ''].filter(Boolean).join(' - ');
     return sp;
+  }
+
+  if (rec.tnf === TNF_WELL_KNOWN && (typeStr === 'Hs' || typeStr === 'Hr' || typeStr === 'Hc') && rec.payload.length) {
+    const ver = `${(rec.payload[0] >> 4) & 0x0F}.${rec.payload[0] & 0x0F}`;
+    const nested = decodeRawNdefMessage(rec.payload.slice(1));
+    const carriers = [];
+    const powerNames = ['Inactive', 'Active', 'Activating', 'Unknown'];
+    for (const nr of nested) {
+      const nt = textDec.decode(nr.typeBytes);
+      if (nt === 'ac' && nr.payload.length >= 2) {
+        const cps = powerNames[nr.payload[0] & 0x03] || 'Unknown';
+        const refLen = nr.payload[1];
+        const refId = textDec.decode(nr.payload.slice(2, 2 + refLen));
+        carriers.push(`${refId || 'carrier'} (${cps})`);
+      }
+    }
+    return {
+      ...base, kind: 'handover', handover_type: typeStr, version: ver,
+      carriers, summary: `Handover ${typeStr} v${ver}${carriers.length ? ': ' + carriers.join(', ') : ''}`,
+    };
+  }
+
+  if (rec.tnf === TNF_WELL_KNOWN && typeStr === 'Sig' && rec.payload.length >= 2) {
+    const sigVer = rec.payload[0];
+    const sigType = rec.payload[1] & 0x7F;
+    const sigTypes = { 0: 'Not present', 1: 'RSASSA-PSS-1024', 2: 'RSASSA-PKCS1-v1_5-1024', 3: 'DSA-1024', 4: 'ECDSA-P192', 5: 'RSASSA-PSS-2048', 6: 'RSASSA-PKCS1-v1_5-2048', 7: 'ECDSA-P224', 8: 'ECDSA-K233', 9: 'ECDSA-B233', 10: 'ECDSA-P256' };
+    return {
+      ...base, kind: 'signature', version: sigVer,
+      sig_type: sigTypes[sigType] || `0x${sigType.toString(16)}`,
+      summary: `Signature v${sigVer} (${sigTypes[sigType] || 'type ' + sigType}, ${rec.payload.length}B)`,
+    };
+  }
+
+  if (rec.tnf === TNF_ABSOLUTE_URI) {
+    return {
+      ...base, kind: 'absolute_uri', uri: typeStr, full_uri: typeStr,
+      payload_hex: fmtHex(rec.payload), summary: typeStr,
+    };
   }
 
   if (rec.tnf === TNF_MIME) {

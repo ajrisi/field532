@@ -24,6 +24,8 @@ export class TagManager {
         const prod = data[2];
         const storage = data[6];
         if (prod === 0x04) {
+          if (storage === 0x0B) return { chip: 'NTAG210', profile: NTAG_PROFILES.NTAG210, versionBytes };
+          if (storage === 0x0E) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
           if (storage === 0x0F) return { chip: 'NTAG213', profile: NTAG_PROFILES.NTAG213, versionBytes };
           if (storage === 0x11) return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
           if (storage === 0x13) return { chip: 'NTAG216', profile: NTAG_PROFILES.NTAG216, versionBytes };
@@ -35,7 +37,8 @@ export class TagManager {
     } catch {}
 
     if (cc.length >= 4 && cc[0] === 0xE1) {
-      if (cc[2] === 0x12) return { chip: 'NTAG213', profile: NTAG_PROFILES.NTAG213, versionBytes };
+      if (cc[2] === 0x10) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
+      if (cc[2] === 0x12) return { chip: 'NTAG203', profile: NTAG_PROFILES.NTAG203, versionBytes };
       if (cc[2] === 0x3E) return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
       if (cc[2] === 0x6D) return { chip: 'NTAG216', profile: NTAG_PROFILES.NTAG216, versionBytes };
     }
@@ -132,6 +135,10 @@ export class TagManager {
       await this._readType4(t.tg, result);
     } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
       await this._readMifareClassic(t.tg, uid, sak, result, customKeys);
+    } else if (result.protocol === 'Jewel/Topaz') {
+      await this._readType1Jewel(t.tg, uid, result);
+    } else if (result.protocol.startsWith('FeliCa')) {
+      await this._readType3FeliCa(t.tg, uid, result);
     } else {
       result.family = result.protocol;
     }
@@ -262,9 +269,11 @@ export class TagManager {
     const keys = [...customKeys, ...DEFAULT_MIFARE_KEYS].map((k) => parseHex(k));
     const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
     const ndefChunks = [];
+    const totalSectors = is4k ? 40 : 16;
 
-    for (let sec = 0; sec < 16; sec++) {
-      const firstBlk = sec * 4;
+    for (let sec = 0; sec < totalSectors; sec++) {
+      const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+      const blkCount = sec < 32 ? 4 : 16;
       let authed = false;
       let usedKey = '';
       for (const key of keys) {
@@ -273,7 +282,7 @@ export class TagManager {
       }
       const blocks = [];
       if (authed) {
-        for (let b = 0; b < 4; b++) {
+        for (let b = 0; b < blkCount; b++) {
           const blk = firstBlk + b;
           const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, blk]));
           if (status === 0 && data.length >= 16) {
@@ -282,9 +291,9 @@ export class TagManager {
               block: blk,
               hex: fmtHex(b16),
               ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
-              is_trailer: b === 3,
+              is_trailer: b === blkCount - 1,
             });
-            if (sec >= 1 && b < 3) ndefChunks.push(b16);
+            if (sec >= 1 && b < blkCount - 1) ndefChunks.push(b16);
           }
         }
       }
@@ -296,6 +305,65 @@ export class TagManager {
       result.used_bytes = ndef.length;
       result.records = decodeRecords(ndef);
     }
+  }
+
+  async _readType1Jewel(tg, uid, result) {
+    result.family = 'type1';
+    result.chip = 'NFC Forum Type 1 (Jewel/Topaz)';
+    try {
+      // RALL command (0x00 0x00 0x00 + 4-byte UID) reads 122 bytes
+      const { status, data } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([0x00, 0x00, 0x00]), uid.slice(0, 4)));
+      if (status === 0 && data.length >= 16) {
+        const cc = data.slice(10, 14);
+        result.cc_hex = fmtHex(cc);
+        if (cc[0] === 0xE1) {
+          result.user_bytes = (cc[2] + 1) * 8;
+          result.writable = (cc[3] & 0x0F) === 0x00;
+          result.locked = (cc[3] & 0x0F) === 0x0F;
+        }
+        const ndef = unwrapNdefTlv(data.slice(14));
+        result.ndef_hex = fmtHex(ndef);
+        result.used_bytes = ndef.length;
+        result.records = decodeRecords(ndef);
+      }
+    } catch {}
+  }
+
+  async _readType3FeliCa(tg, uid, result) {
+    result.family = 'type3';
+    result.chip = 'NFC Forum Type 3 (FeliCa)';
+    try {
+      const idm = uid.slice(0, 8);
+      // FeliCa Check (0x06) block 0 (Attribute Info Block) on NDEF read service 0x000B
+      const checkCmd = (blkNum) => {
+        const body = concatBytes(
+          new Uint8Array([0x06]), idm,
+          new Uint8Array([0x01, 0x0B, 0x00, 0x01, 0x80, blkNum & 0xFF]),
+        );
+        return concatBytes(new Uint8Array([body.length + 1]), body);
+      };
+      const { status, data } = await this.drv.inDataExchange(tg, checkCmd(0));
+      if (status === 0 && data.length >= 29 && data[10] === 0x00) {
+        const aib = data.slice(13, 29);
+        result.cc_hex = fmtHex(aib);
+        const nmaxb = (aib[3] << 8) | aib[4];
+        const ndefLen = (aib[11] << 16) | (aib[12] << 8) | aib[13];
+        result.user_bytes = nmaxb * 16;
+        result.writable = aib[10] === 0x01;
+        result.locked = aib[10] === 0x00;
+        const blocksNeeded = Math.ceil(ndefLen / 16);
+        const chunks = [];
+        for (let b = 1; b <= blocksNeeded; b++) {
+          const r = await this.drv.inDataExchange(tg, checkCmd(b));
+          if (r.status !== 0 || r.data.length < 29) break;
+          chunks.push(r.data.slice(13, 29));
+        }
+        const ndef = concatBytes(...chunks).slice(0, ndefLen);
+        result.ndef_hex = fmtHex(ndef);
+        result.used_bytes = ndef.length;
+        result.records = decodeRecords(ndef);
+      }
+    } catch {}
   }
 
   async writeNdef(records, { passwordHex = '', verify = true, timeoutMs = 1500 } = {}) {
@@ -331,6 +399,40 @@ export class TagManager {
       }
       this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${nlen}B) to Type 4 Tag`, { level: 'tag', category: 'ndef', tx: ndefBytes });
       return { chip: 'ISO 14443-4 (Type 4 Tag)', uid: fmtHex(t.uid), ndef_bytes: nlen, tlv_bytes: nlen + 2, pages_written: 0, verified: true };
+    }
+
+    // MIFARE Classic 1K / 4K NDEF write (sectors 1+, skipping sector trailers)
+    if ([0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
+      const is4k = sak === 0x18;
+      let tlv = wrapNdefTlv(ndefBytes);
+      if (tlv.length % 16 !== 0) tlv = concatBytes(tlv, new Uint8Array(16 - (tlv.length % 16)));
+      const keys = DEFAULT_MIFARE_KEYS.map((k) => parseHex(k));
+      const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+      const totalSectors = is4k ? 40 : 16;
+      let offset = 0;
+      let blocksWritten = 0;
+      for (let sec = 1; sec < totalSectors && offset < tlv.length; sec++) {
+        const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+        const dataBlks = sec < 32 ? 3 : 15;
+        let authed = false;
+        for (const key of keys) {
+          const { status } = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
+          if (status === 0) { authed = true; break; }
+        }
+        if (!authed) throw new PN532Error(`MIFARE Classic authentication failed on sector ${sec}`);
+        for (let b = 0; b < dataBlks && offset < tlv.length; b++) {
+          const blk = firstBlk + b;
+          const chunk16 = tlv.slice(offset, offset + 16);
+          const { status } = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), chunk16));
+          if (status !== 0) throw new PN532Error(`MIFARE Classic block ${blk} write failed: ${errorName(status)}`, status);
+          offset += 16;
+          blocksWritten++;
+        }
+      }
+      if (offset < tlv.length) throw new PN532Error('NDEF payload exceeds MIFARE Classic capacity');
+      const chip = is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K';
+      this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B) to ${chip}`, { level: 'tag', category: 'ndef', tx: tlv });
+      return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, pages_written: blocksWritten, verified: true };
     }
 
     // Type 2 (NTAG21x / Ultralight) write
@@ -493,6 +595,44 @@ export class TagManager {
     await this._type2WritePage(t.tg, profile.cfg1Page, cfg1);
     this.drv.log.add(`Password removed from ${chip}`, { level: 'tag', category: 'tag' });
     return { chip, uid: fmtHex(t.uid), password_protected: false };
+  }
+
+  async configureNtagMirrorAndCounter({
+    mirrorConf = 0,
+    mirrorByte = 0,
+    mirrorPage = 4,
+    counterEn = false,
+    counterPwdProt = false,
+    strongMod = false,
+    passwordHex = '',
+  } = {}) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NFC tag detected');
+    const t = targets[0];
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4));
+    if (profile.cfg0Page === null || profile.cfg1Page === null) {
+      throw new PN532Error(`${chip} does not support NTAG21x mirroring or tap counter config`);
+    }
+
+    const cfgPages = await this._type2ReadPages(t.tg, profile.cfg0Page, profile.cfg1Page);
+    const cfg0 = new Uint8Array(cfgPages.get(profile.cfg0Page) || [0x04, 0x00, 0x00, 0xFF]);
+    const cfg1 = new Uint8Array(cfgPages.get(profile.cfg1Page) || [0x00, 0x05, 0x00, 0x00]);
+
+    cfg0[0] = ((mirrorConf & 0x03) << 6) | ((mirrorByte & 0x03) << 4) | (strongMod ? 0x04 : 0x00);
+    cfg0[2] = mirrorPage & 0xFF;
+    // Preserve PROT, AUTHLIM, keep CFGLCK=0, update NFC_CNT_EN (bit 4) and NFC_CNT_PWD_PROT (bit 3)
+    cfg1[0] = (cfg1[0] & 0x87) | (counterEn ? 0x10 : 0x00) | (counterPwdProt ? 0x08 : 0x00);
+
+    await this._type2WritePage(t.tg, profile.cfg0Page, cfg0);
+    await this._type2WritePage(t.tg, profile.cfg1Page, cfg1);
+
+    this.drv.log.add(
+      `Updated ${chip} mirror/counter config (MIRROR_CONF=${mirrorConf}, page=${mirrorPage}, CNT_EN=${counterEn})`,
+      { level: 'tag', category: 'tag' },
+    );
+    return { chip, uid: fmtHex(t.uid), mirrorConf, mirrorByte, mirrorPage, counterEn, counterPwdProt };
   }
 
   previewLock(chipName = 'NTAG215') {
