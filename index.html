@@ -58,7 +58,7 @@
   <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'">Clone &amp; Other</button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'">Emulate</button>
-  <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">⌨Terminal</button>
+  <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">Hardware</button>
   <button class="tab" :class="tab==='readme' && 'active'" @click="openReadmeTab()">README</button>
@@ -562,7 +562,7 @@
   <!-- ==================== TERMINAL TAB ==================== -->
   <div x-show="tab==='terminal'">
     <div class="card">
-      <h3>⌨Manual PN532 Command Terminal</h3>
+      <h3>Manual PN532 Command Terminal</h3>
       <div class="row" style="margin-bottom:10px">
         <select @change="if($event.target.value){ termHex = $event.target.value; termRaw = false; }" style="flex:1;min-width:260px">
           <option value="">- Insert a PN532 Command Preset -</option>
@@ -931,7 +931,7 @@
         <li><b>Write:</b> Pick from 15 NDEF record types, drag-reorder them, check capacity, and write with automatic verification (or use Batch Write for stacks of tags).</li>
         <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, or use the double-guarded Permanent Write Lock.</li>
         <li><b>Emulate:</b> Read any tag and click Emulate to broadcast it as a phone-scannable NFC Forum Type 4 Tag.</li>
-        <li><b>⌨Terminal &amp; Activity Log:</b> Send any manual PN532 command (auto-framed or raw) and inspect every human-readable event alongside exact TX/RX hex bytes.</li>
+        <li><b>Terminal &amp; Activity Log:</b> Send any manual PN532 command (auto-framed or raw) and inspect every human-readable event alongside exact TX/RX hex bytes.</li>
         <li><b>Hardware:</b> Run PN532 Diagnose self-tests, toggle RF field, read/write registers, and control GPIO pins.</li>
       </ul>
       <div class="row" style="justify-content:space-between;margin-top:12px">
