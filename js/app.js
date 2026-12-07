@@ -1,4 +1,4 @@
-// PN532 NFC Studio - Alpine.js Application Controller
+// Field532 - Alpine.js Application Controller | Created by Adam Risi <ajrisi@gmail.com>
 
 import {
   URI_PREFIXES, TERMINAL_PRESETS, COMMAND_NAMES,

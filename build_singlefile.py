@@ -42,7 +42,14 @@ def main() -> None:
             bundle_parts.append(f"// === {mod} ===\n" + strip_module_syntax(f.read()))
     js_bundle = "\n\n".join(bundle_parts)
 
+    import base64
+    with open(os.path.join(ROOT, "icons/icon.svg"), "rb") as f:
+        svg_b64 = base64.b64encode(f.read()).decode("ascii")
+    data_svg = f"data:image/svg+xml;base64,{svg_b64}"
+
     html = html.replace('<link rel="stylesheet" href="css/studio.css">', f"<style>\n{css}\n</style>")
+    html = html.replace('src="icons/icon.svg"', f'src="{data_svg}"')
+    html = html.replace('href="icons/icon.svg"', f'href="{data_svg}"')
     html = html.replace('<script type="module" src="js/app.js"></script>', f"<script>\n(() => {{\n{js_bundle}\n}})();\n</script>")
 
     out_dir = os.path.join(ROOT, "dist")

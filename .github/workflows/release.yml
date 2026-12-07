@@ -16,15 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
       - name: Run JS core test suite
         run: node --test tests/test_web_core.mjs
-      - name: Run Python offline test suite
-        run: |
-          python -m pip install pyserial
-          python -m unittest -v test_pn532_studio.py
 
   build-binaries:
     needs: test

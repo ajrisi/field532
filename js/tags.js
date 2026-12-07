@@ -540,7 +540,7 @@ export function exportFlipperNfc(tag) {
   const lines = [
     'Filetype: Flipper NFC device',
     'Version: 3',
-    `# Exported by PN532 NFC Studio`,
+    `# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)`,
     `Device type: ${tag.chip || 'NTAG215'}`,
     `UID: ${tag.uid || '00 00 00 00'}`,
     `ATQA: ${tag.atqa || '00 44'}`,

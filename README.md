@@ -6,7 +6,7 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 
 | | |
 |---|---|
-| **Author** | Adam Risi |
+| **Author** | Adam Risi (ajrisi@gmail.com) |
 | **Controller** | NXP PN532 (HSU / UART serial mode, default 115200 8N1) |
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
 | **Tag Families** | NTAG213/215/216 · MIFARE Ultralight / EV1 / C · MIFARE Classic 1K/4K · ISO 14443-4 Type 4 · FeliCa · ISO 14443-B · Jewel/Topaz |
@@ -102,7 +102,7 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 
 ## 5. Supported NDEF Record Types
 
-Field532 encodes and decodes all 15 NFC Forum / NFC Tools Pro record types with optional **NDEF Record IDs**:
+Field532 encodes and decodes all 15 NDEF record types with optional **NDEF Record IDs**:
 
 1. **Text** (`RTD 'T'`) - UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
 2. **URL / URI** (`RTD 'U'`) - All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
@@ -248,4 +248,4 @@ field532/
 
 ## 12. About
 
-**Field532** was created by **Adam Risi** for install-free work with **NXP PN532** USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.
+**Field532** was created by **Adam Risi** ([ajrisi@gmail.com](mailto:ajrisi@gmail.com)) for install-free work with **NXP PN532** USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.

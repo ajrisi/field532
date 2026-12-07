@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-PN532 Serial Bridge & Local Web Server (Optional Companion for PN532 NFC Studio).
+Field532 Serial Bridge & Local Web Server (Optional Companion for Field532).
+Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
 - Serves index.html, css/, and js/ locally on http://127.0.0.1:8765
 - Exposes a tiny raw-byte serial bridge (/bridge/*) via pyserial so Safari,

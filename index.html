@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- Field532 - PN532 NFC Workbench | Created by Adam Risi <ajrisi@gmail.com> | MIT License -->
 <html lang="en" x-data="pn532App()" :class="dark ? 'dark' : ''">
 <head>
 <meta charset="utf-8">
@@ -19,7 +20,7 @@
 <!-- TOP BAR -->
 <div class="topbar">
   <div class="brand">
-    <div class="brand-badge">F532</div>
+    <img src="icons/icon.svg" alt="Field532" class="brand-icon">
     <div>
       <div>Field532</div>
       <div style="font-size:11px;font-weight:500;color:var(--muted)"
@@ -877,7 +878,7 @@
 <!-- ==================== FIRST-TIME WELCOME MODAL (SHOWS ONCE) ==================== -->
 <div class="modal-bg" x-show="welcomeOpen" @click.self="dismissWelcome()" style="display:none">
   <div class="modal" style="max-width:500px;text-align:center">
-    <div class="brand-badge" style="margin:0 auto 10px;width:48px;height:48px;font-size:16px">F532</div>
+    <img src="icons/icon.svg" alt="Field532" class="brand-icon" style="margin:0 auto 10px;width:54px;height:54px;border-radius:12px">
     <h3 style="justify-content:center;margin-bottom:6px;font-size:18px">Welcome to Field532</h3>
     <p class="muted" style="margin:0 0 14px;font-size:13px;line-height:1.5">
       Your field-ready workbench for NXP <b>PN532</b> NFC readers - read, explore every byte &amp; bit, craft NDEF records, clone, and emulate phone-scannable tags straight from your browser.
@@ -906,7 +907,7 @@
   <div class="modal" style="max-width:600px">
     <div class="row" style="justify-content:space-between;margin-bottom:12px">
       <div class="row">
-        <div class="brand-badge" style="width:30px;height:30px;font-size:11px">F532</div>
+        <img src="icons/icon.svg" alt="Field532" class="brand-icon" style="width:30px;height:30px;border-radius:7px">
         <strong style="font-size:16px">Field532</strong>
       </div>
       <div class="row">
@@ -918,7 +919,7 @@
 
     <div x-show="helpModalTab==='about'">
       <p style="margin:0 0 14px;line-height:1.6">
-        <b>Field532</b> was created by <b>Adam Risi</b> for install-free work with <b>NXP PN532</b> USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.
+        <b>Field532</b> was created by <b>Adam Risi</b> (<a href="mailto:ajrisi@gmail.com" style="color:var(--blue)">ajrisi@gmail.com</a>) for install-free work with <b>NXP PN532</b> USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.
       </p>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Open Full README Docs</button>

@@ -6,10 +6,15 @@
     </linearGradient>
   </defs>
   <rect width="512" height="512" rx="112" fill="url(#g)"/>
-  <g fill="none" stroke="#ffffff" stroke-width="28" stroke-linecap="round">
-    <path d="M180 180 a110 110 0 0 1 0 152"/>
-    <path d="M236 132 a175 175 0 0 1 0 248"/>
-    <path d="M292 84 a240 240 0 0 1 0 344"/>
+  <!-- NFC waves centered in the upper two-thirds -->
+  <g fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="round">
+    <path d="M214 134 a72 72 0 0 1 0 104"/>
+    <path d="M256 98 a120 120 0 0 1 0 176"/>
+    <path d="M298 62 a168 168 0 0 1 0 248"/>
   </g>
-  <circle cx="132" cy="256" r="24" fill="#ffffff"/>
+  <circle cx="176" cy="186" r="20" fill="#ffffff"/>
+  <!-- F532 wordmark in the bottom third -->
+  <text x="256" y="446" text-anchor="middle" fill="#ffffff"
+        font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif"
+        font-size="136" font-weight="900" letter-spacing="-3">F532</text>
 </svg>

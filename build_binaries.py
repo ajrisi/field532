@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
 Build a single-file standalone executable for the current OS/architecture
-baking Python + pyserial + the complete PN532 NFC Studio web UI together.
+baking Python + pyserial + the complete Field532 web UI together.
+Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
 Usage:
     python3 build_binaries.py
@@ -66,6 +67,15 @@ def main() -> int:
     ]
     for src, dst in assets:
         cmd.extend(["--add-data", f"{os.path.join(ROOT, src)}{sep}{dst}"])
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        icon_path = os.path.join(ROOT, "icons", "icon.icns")
+    elif sys_name == "windows":
+        icon_path = os.path.join(ROOT, "icons", "icon.ico")
+    else:
+        icon_path = None
+    if icon_path and os.path.exists(icon_path):
+        cmd.extend(["--icon", icon_path])
     cmd.append(os.path.join(ROOT, "pn532_bridge.py"))
 
     env = os.environ.copy()

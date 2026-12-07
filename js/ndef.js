@@ -1,4 +1,4 @@
-// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All NFC Tools Pro Record Types)
+// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All 15 NDEF Record Types)
 
 import { URI_PREFIXES, fmtHex, parseHex, concatBytes } from './constants.js';
 

@@ -11,6 +11,11 @@ dist/
 _site/
 *.spec
 
+# Local-only legacy/utility files
+pn532_studio.py
+test_pn532_studio.py
+lsusb
+
 # OS / Editor
 .DS_Store
 Thumbs.db

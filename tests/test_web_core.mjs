@@ -1,4 +1,4 @@
-// Comprehensive Automated Test Suite for PN532 NFC Studio (JS Core)
+// Comprehensive Automated Test Suite for Field532 (JS Core) | Adam Risi <ajrisi@gmail.com>
 // Run with: node --test tests/test_web_core.mjs
 
 import { describe, it } from 'node:test';
@@ -42,13 +42,13 @@ describe('PN532 HSU Framing', () => {
   });
 });
 
-describe('NDEF Codec (All 15 NFC Tools Pro Record Types)', () => {
+describe('NDEF Codec (All 15 NDEF Record Types)', () => {
   it('round-trips every record type cleanly', () => {
     const records = [
       { kind: 'text', lang: 'en', encoding: 'utf-8', text: 'Hello Web Serial!', id: 'r1' },
       { kind: 'text', lang: 'ja', encoding: 'utf-16', text: 'こんにちは' },
       { kind: 'uri', prefix: 'https://', uri: 'example.com/nfc?x=1' },
-      { kind: 'smart_poster', uri: 'https://wakdev.com', title: 'NFC Tools', lang: 'en', action: '0', mime_type: 'text/html' },
+      { kind: 'smart_poster', uri: 'https://example.com/field532', title: 'Field532', lang: 'en', action: '0', mime_type: 'text/html' },
       { kind: 'wifi', ssid: 'HomeNet', password: 'SecretPassword!', auth: 'wpa2_personal', encryption: 'aes', mac: 'AA:BB:CC:DD:EE:FF' },
       { kind: 'vcard', name: 'Ada Lovelace', org: 'Engine Co', title: 'CTO', phone: '+15551234567', email: 'ada@example.com', url: 'https://example.com', address: '123 Main', note: 'Hi' },
       { kind: 'calendar', title: 'NFC Demo', start: '20261207T120000Z', end: '20261207T130000Z', location: 'Lab', description: 'Bring tags' },
@@ -69,7 +69,7 @@ describe('NDEF Codec (All 15 NFC Tools Pro Record Types)', () => {
     assert.equal(decoded[0].id, 'r1');
     assert.equal(decoded[1].text, 'こんにちは');
     assert.equal(decoded[2].full_uri, 'https://example.com/nfc?x=1');
-    assert.equal(decoded[3].title, 'NFC Tools');
+    assert.equal(decoded[3].title, 'Field532');
     assert.equal(decoded[4].ssid, 'HomeNet');
     assert.equal(decoded[4].password, 'SecretPassword!');
     assert.equal(decoded[5].name, 'Ada Lovelace');
