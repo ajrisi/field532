@@ -1217,17 +1217,26 @@
 
   <!-- ==================== LABS TAB (LAYER 3 HARDWARE MISUSE) ==================== -->
   <div x-show="tab==='labs'">
-    <div class="kv" style="margin-bottom:14px;border-left:3px solid var(--accent);font-size:12.5px">
-      <b>Layer 3 Hardware Labs &amp; 2-Unit Air-Gapped Link:</b> Creative, benevolent uses of PN532 silicon and 13.56 MHz physics — including <b>PN532-to-PN532 air-gapped file transfer ("NFC AirDrop")</b>, encrypted chat, RF sniffing, Apple ECP, stego dead-drops, peak forensics, and harmonic FM/AM radio.
+    <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--accent);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div style="flex:1;min-width:260px"><b>Layer 3 Hardware Labs &amp; 2-Unit Air-Gapped Link:</b> Creative, benevolent uses of PN532 silicon and 13.56 MHz physics — including <b>PN532-to-PN532 air-gapped file transfer ("NFC AirDrop")</b>, encrypted chat, RF sniffing, Apple ECP, stego dead-drops, peak forensics, and harmonic FM/AM radio.</div>
+      <div class="row" style="gap:6px">
+        <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 18 Layer 3 Lab tools.">Expand All</button>
+        <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 18 Layer 3 Lab tools.">Collapse All</button>
+      </div>
     </div>
 
     <!-- 2-UNIT AIR-GAPPED FILE TRANSFER, CHAT & LINK BENCHMARK -->
-    <div class="card" style="border-color:var(--green)">
-      <h3>
-        <span>2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Chat &amp; RF Link Test</span>
-        <span class="pill pill-green">ISO 18092 NFC-DEP · 106–424 kbps</span>
-      </h3>
-      <p class="muted" style="margin-top:0;font-size:12px">Transfer files or encrypted messages directly between <b>two PN532 units</b> (on two air-gapped computers OR two browser tabs on one machine) with zero Wi-Fi, Bluetooth, or cables. <b>How to use:</b> Put the Receiver unit in <b>Listen</b> mode first, place antennas face-to-face (1–3 cm), then click <b>Send</b> on the Sender unit.</p>
+    <div class="lab-card" style="border-color:var(--green)">
+      <div class="lab-head" @click="toggleLab('p2p')" :aria-expanded="Boolean(labsOpen['p2p'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Chat &amp; RF Link Test</span>
+        <span class="pill pill-green">ISO 18092 NFC-DEP · 106–424 kbps</span></span>
+          <span class="lab-head-sub">ISO 18092 NFC-DEP · 106–424 kbps · File Transfer, Encrypted Chat, Ping & Docking Sensor</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['p2p'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['p2p']">
+        <p class="muted" style="margin-top:0;font-size:12px">Transfer files or encrypted messages directly between <b>two PN532 units</b> (on two air-gapped computers OR two browser tabs on one machine) with zero Wi-Fi, Bluetooth, or cables. <b>How to use:</b> Put the Receiver unit in <b>Listen</b> mode first, place antennas face-to-face (1–3 cm), then click <b>Send</b> on the Sender unit.</p>
       <div class="grid2" style="gap:12px">
         <div>
           <div class="row" style="gap:8px;margin-bottom:8px">
@@ -1293,15 +1302,20 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
 
-    <div class="grid2">
-      <!-- 1. Passive 13.56 MHz RF Field Sniffer -->
-      <div class="card">
-        <h3>
-          <span>1. Passive 13.56 MHz RF Field Sniffer</span>
-          <span class="pill" :class="rfSnifferRunning ? 'pill-green' : 'pill-amber'" x-text="rfSnifferRunning ? ('● Sniffing (' + rfSnifferHits + ' hits)') : '○ Idle'"></span>
-        </h3>
+    <!-- 1. Passive 13.56 MHz RF Field Sniffer -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab1')" :aria-expanded="Boolean(labsOpen['lab1'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>1. Passive 13.56 MHz RF Field Sniffer</span>
+          <span class="pill" :class="rfSnifferRunning ? 'pill-green' : 'pill-amber'" x-text="rfSnifferRunning ? ('● Sniffing (' + rfSnifferHits + ' hits)') : '○ Idle'"></span></span>
+          <span class="lab-head-sub">Passive external 13.56 MHz reader/skimmer detector + Geiger audio</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab1'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab1']">
         <p class="muted" style="margin-top:0;font-size:12px">Turns PN532 TX carrier OFF and passively samples the internal RF Level Detector (<code>GetGeneralStatus</code> + <code>CIU_Status1 0x6307</code>) to spot nearby NFC readers, phones, or rogue skimmers.</p>
         <div class="row" style="margin-bottom:10px">
           <button :class="rfSnifferRunning ? 'btn-danger' : 'btn-primary'" @click="toggleRfSniffer()" :disabled="!connected" x-text="rfSnifferRunning ? '■ Stop Sniffer' : '▶ Start Passive RF Sniffer'" title="Turns PN532 TX carrier OFF and polls external 13.56 MHz RF field presence at ~20 Hz."></button>
@@ -1314,10 +1328,18 @@
           <span class="muted" style="font-size:11.5px;margin:auto" x-show="!rfSnifferSamples.length">No samples yet - start sniffer and hold near an NFC reader or phone</span>
         </div>
       </div>
+    </div>
 
       <!-- 2. 13.56 MHz OOK Radio Terminal & Morse Beacon -->
-      <div class="card">
-        <h3>2. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab2')" :aria-expanded="Boolean(labsOpen['lab2'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">2. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</span>
+          <span class="lab-head-sub">13.56 MHz OOK Morse/Data TX + 2-PN532 live RX decoder</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab2'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab2']">
         <p class="muted" style="margin-top:0;font-size:12px">Keys the 13.56 MHz ISM carrier ON/OFF to transmit ITU Morse code or low-baud OOK ASCII data receivable on any SDR, AM shortwave radio, or a second PN532 running the RF Sniffer.</p>
         <div class="row" style="gap:8px;margin-bottom:8px">
           <div class="field" style="flex:1;margin:0"><label class="tip-label" title="Text message to key over 13.56 MHz OOK (ITU Morse code or 8N1 asynchronous OOK bytes).">Message</label><input type="text" x-model="ookText" class="mono"></div>
@@ -1334,10 +1356,18 @@
         </div>
         <div class="muted mono" style="font-size:11.5px;margin-top:6px" x-show="ookLastInfo" x-text="ookLastInfo"></div>
       </div>
+    </div>
 
       <!-- 3. Inductive Proximity Radar & Presence Watchdog -->
-      <div class="card">
-        <h3>3. Inductive Proximity Radar &amp; Presence Watchdog</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab3')" :aria-expanded="Boolean(labsOpen['lab3'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">3. Inductive Proximity Radar &amp; Presence Watchdog</span>
+          <span class="lab-head-sub">16-point antenna impedance detuning + UID Watchdog & Webhooks</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab3'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab3']">
         <p class="muted" style="margin-top:0;font-size:12px">Sweeps <code>Diagnose 0x07</code> across all 16 antenna impedance thresholds to detect nearby metal, foil, hands, or phones — plus a live Badge/Phone Enter &amp; Leave Watchdog.</p>
         <div class="row" style="margin-bottom:10px">
           <button class="btn-sm btn-blue" @click="calibrateRadar()" :disabled="!connected || busy" title="Measure the empty-pad 4x4 antenna impedance baseline.">Calibrate Empty Pad</button>
@@ -1360,10 +1390,18 @@
           </div>
         </div>
       </div>
+    </div>
 
       <!-- 4. Wireless Power & NFC LED Dimmer -->
-      <div class="card">
-        <h3>4. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab4')" :aria-expanded="Boolean(labsOpen['lab4'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">4. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</span>
+          <span class="lab-head-sub">64-step RF carrier power dimmer & NFC LED breathing wave</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab4'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab4']">
         <p class="muted" style="margin-top:0;font-size:12px">Controls the PN532 P-driver CW conductance (64 steps, <code>0x00–0x3F</code>) while holding the 13.56 MHz carrier ON to wirelessly power, dim, or breathe passive NFC LED stickers and battery-free sensors.</p>
         <div class="field">
           <label class="tip-label" title="CIU_CWGsP (0x6318) conductance level 0..63. Higher values deliver stronger 13.56 MHz magnetic field coupling to passive NFC LEDs and energy-harvesting tags.">RF Carrier Conductance Level: <b x-text="cwLevel + ' / 63 (' + Math.round((cwLevel/63)*100) + '%)'"></b></label>
@@ -1378,10 +1416,18 @@
           <button class="btn-sm" :class="cwBreathing ? 'btn-danger' : 'btn-blue'" @click="toggleCwBreathing()" :disabled="!connected" x-text="cwBreathing ? '■ Stop Breathing' : '▶ LED Breathing Wave'" title="Smoothly modulate CIU_CWGsP in a sine wave to breathe a passive NFC LED sticker. Restores original conductance on stop."></button>
         </div>
       </div>
+    </div>
 
       <!-- 5. Through-Glass NTAG I2C Plus SRAM Bridge -->
-      <div class="card">
-        <h3>5. Through-Glass NTAG I2C Plus 64B SRAM Bridge</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab5')" :aria-expanded="Boolean(labsOpen['lab5'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">5. Through-Glass NTAG I2C Plus 64B SRAM Bridge</span>
+          <span class="lab-head-sub">64-byte volatile SRAM pass-through tunnel across glass/enclosures</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab5'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab5']">
         <p class="muted" style="margin-top:0;font-size:12px">Reads and writes the 64-byte volatile SRAM pass-through buffer (<code>Pages 0xF0–0xFF</code>) on an <code>NT3H2111/2211</code> chip — a battery-free, waterproof, galvanically isolated wireless serial tunnel.</p>
         <div class="row" style="gap:8px;margin-bottom:8px">
           <input type="text" x-model="sramInput" class="mono" style="flex:1" placeholder="Up to 64 bytes text or hex to send into SRAM" title="Payload to stream into NTAG I2C Plus 64-byte volatile SRAM pass-through buffer.">
@@ -1393,10 +1439,18 @@
         </div>
         <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="sramOutput" x-text="sramOutput ? ('Text: ' + sramOutput.text + '  |  Hex: ' + sramOutput.hex) : ''"></div>
       </div>
+    </div>
 
       <!-- 6. Zero-Arduino USB-to-GPIO Automation -->
-      <div class="card">
-        <h3>6. Zero-Arduino USB-to-GPIO Automation Rules</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab6')" :aria-expanded="Boolean(labsOpen['lab6'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">6. Zero-Arduino USB-to-GPIO Automation Rules</span>
+          <span class="lab-head-sub">Tag-triggered 3.3V CMOS P30–P35 GPIO rules (electrical safety guarded)</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab6']">
         <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
           <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
         </div>
@@ -1411,10 +1465,18 @@
           <button class="btn-sm btn-danger" @click="testGpioRuleNow()" :disabled="!connected || busy" title="Test-fire this GPIO pin action immediately (requires confirmation).">Test Fire Pin</button>
         </div>
       </div>
+    </div>
 
       <!-- 7. Smartcard Hardware TRNG Entropy Harvester -->
-      <div class="card">
-        <h3>7. Certified Smartcard Hardware TRNG Entropy Harvester</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab7')" :aria-expanded="Boolean(labsOpen['lab7'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">7. Certified Smartcard Hardware TRNG Entropy Harvester</span>
+          <span class="lab-head-sub">Certified hardware TRNG RndB bytes from DESFire / 424 DNA / UL-C</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab7'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab7']">
         <p class="muted" style="margin-top:0;font-size:12px">Harvests certified hardware random bytes (<code>RndB</code>) from any MIFARE DESFire, NTAG 424 DNA (<code>0xAA</code>), or MIFARE Ultralight C (<code>0x1A</code>) card — <b>no key required</b>.</p>
         <div class="row" style="margin-bottom:8px">
           <label class="tip-label" style="font-size:12px" title="Number of hardware random bytes to harvest from the smartcard TRNG (8 to 256 bytes).">Bytes:</label>
@@ -1429,10 +1491,18 @@
           <div class="muted" x-text="trngResult ? ('B64: ' + trngResult.base64) : ''"></div>
         </div>
       </div>
+    </div>
 
       <!-- 8. RF Coupling Benchmarker & Wallet Shielding Tester -->
-      <div class="card">
-        <h3>8. RF Coupling Benchmarker &amp; Wallet Shielding Tester</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab8')" :aria-expanded="Boolean(labsOpen['lab8'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">8. RF Coupling Benchmarker &amp; Wallet Shielding Tester</span>
+          <span class="lab-head-sub">33–48 dB gain sweep benchmarker & RFID-blocking wallet / clash tester</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab8'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab8']">
         <p class="muted" style="margin-top:0;font-size:12px">Benchmarks tag read reliability &amp; latency across <code>CIU_RFCfg</code> gain levels (33–48 dB) for tuning antennas/implants, or tests RFID-blocking wallets &amp; stacked-card clashes at 48 dB.</p>
         <div class="row" style="margin-bottom:8px">
           <button class="btn-sm btn-primary" @click="runRfBenchmark()" :disabled="!connected || busy" title="Run rapid poll trials across CIU_RFCfg gain levels (33, 38, 43, 48 dB) to find optimal RF coupling.">Benchmark Coupling</button>
@@ -1447,10 +1517,18 @@
         </div>
         <div class="kv mono" style="font-size:11.5px" x-show="walletResult" x-text="walletResult ? (walletResult.verdict + (walletResult.uids.length ? (' · UIDs: ' + walletResult.uids.join(', ')) : '')) : ''"></div>
       </div>
+    </div>
 
       <!-- 9. NTAG 213 TT Tag Tamper Loop Inspector -->
-      <div class="card">
-        <h3>9. NTAG 213 TT Tag Tamper Loop (<code>0xA4</code>)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab9')" :aria-expanded="Boolean(labsOpen['lab9'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">9. NTAG 213 TT Tag Tamper Loop (<code>0xA4</code>)</span>
+          <span class="lab-head-sub">Physical tamper-loop continuity reader (READ_TT_STATUS 0xA4)</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab9'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab9']">
         <p class="muted" style="margin-top:0;font-size:12px">Reads the physical tamper-loop continuity bit on NXP <b>NTAG 213 TT</b> anti-tamper seals (factory-closed loop vs broken/opened seal).</p>
         <div class="row" style="margin-bottom:8px">
           <button class="btn-sm btn-primary" @click="checkTagTamper()" :disabled="!connected || busy" title="Send NXP READ_TT_STATUS (0xA4 0x00) to inspect the physical tamper-loop state on an NTAG 213 TT tag.">Check Tamper Loop</button>
@@ -1460,10 +1538,18 @@
           <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + tamperResult.uid + ' · Raw: ' + tamperResult.rawHex) : ''"></span>
         </div>
       </div>
+    </div>
 
       <!-- 10. Apple ECP 1.0 & 2.0 Tooling (Builder, Decoder & Express Poll Loop) -->
-      <div class="card">
-        <h3>10. Apple ECP 1.0 &amp; 2.0 Tooling (Wallet / Express Wakeup)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab10')" :aria-expanded="Boolean(labsOpen['lab10'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">10. Apple ECP 1.0 &amp; 2.0 Tooling (Wallet / Express Wakeup)</span>
+          <span class="lab-head-sub">ECP 1.0/2.0 Wallet/Transit/HomeKey/CarKey builder, decoder & wakeup loop</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab10'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab10']">
         <p class="muted" style="margin-top:0;font-size:12px">Build, decode, and transmit Apple Enhanced Contactless Polling (<code>0x6A</code>) frames for Express Transit, HomeKey, CarKey, Student ID, GymKit, or VAS — or run a live <b>ECP + Poll Loop</b> that wakes a sleeping iPhone/Watch and captures its response.</p>
         <div class="field" style="margin-bottom:6px">
           <label class="tip-label" title="Select a real-world Apple ECP 1.0 or ECP 2.0 preset (loads its exact frame bytes into the hex editor below).">ECP Preset</label>
@@ -1490,10 +1576,18 @@
         </div>
         <div class="kv mono" style="font-size:11.5px" x-show="ecpResult" x-text="ecpResult"></div>
       </div>
+    </div>
 
       <!-- 11. NFC Dead-Drop / Post-0xFE Stego Vault -->
-      <div class="card">
-        <h3>11. NFC Dead-Drop / Post-<code>0xFE</code> Stego Vault (AES-128)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab11')" :aria-expanded="Boolean(labsOpen['lab11'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">11. NFC Dead-Drop / Post-<code>0xFE</code> Stego Vault (AES-128)</span>
+          <span class="lab-head-sub">AES-128-CBC + CMAC encrypted dead-drop hidden after NDEF 0xFE</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab11'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab11']">
         <p class="muted" style="margin-top:0;font-size:12px">Hides an AES-128-CBC + CMAC encrypted secret in the unused Type 2 pages <b>after</b> the NDEF <code>0xFE</code> terminator. Phones only see your normal decoy URL.</p>
         <div class="grid2" style="gap:8px;margin-bottom:8px">
           <div class="field" style="margin:0"><label class="tip-label" title="Secret text to encrypt and tuck into trailing pages after the NDEF 0xFE terminator.">Hidden Secret</label><input type="text" x-model="stegoSecret" placeholder="Secret message"></div>
@@ -1505,20 +1599,24 @@
         </div>
         <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="stegoResult" x-text="stegoResult"></div>
       </div>
+    </div>
 
       <!-- 12. Peak Multi-Layer Forensics Scanner -->
-      <div class="card">
-        <h3>
-          <span>12. Peak Contactless Forensics Scanner (Read-Only)</span>
-          <div class="row">
-            <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('txt')" title="Download full human-readable forensics report (.txt).">Export .txt</button>
-            <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('json')" title="Download structured JSON forensics report.">Export .json</button>
-          </div>
-        </h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab12')" :aria-expanded="Boolean(labsOpen['lab12'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">12. Peak Contactless Forensics Scanner (Read-Only)</span>
+          <span class="lab-head-sub">Deep read-only timing, vendor, ECDSA, Gen1a & smartcard applet forensics</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab12'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab12']">
         <p class="muted" style="margin-top:0;font-size:12px">Multi-layer read-only fingerprinting: 3-sample RF latency &amp; jitter, rotating/random UID detection, ISO 7816-6 manufacturer ID, NXP ECDSA <code>0x3C</code> originality, post-<code>0xFE</code> hidden data, Gen1a clone/BCC audit, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey &amp; Calypso.</p>
         <div class="row" style="margin-bottom:8px">
           <button class="btn-sm btn-primary" @click="runForensicsScan()" :disabled="!connected || busy" title="Run the full multi-layer read-only forensic analysis on any tag, card, security key, smartphone wallet, or passport.">Run Deep Forensics Scan</button>
           <span class="pill pill-blue" x-show="forensicsResult" x-text="forensicsResult ? ('Confidence: ' + forensicsResult.confidence) : ''"></span>
+          <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('txt')" title="Download full human-readable forensics report (.txt).">Export .txt</button>
+          <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('json')" title="Download structured JSON forensics report.">Export .json</button>
         </div>
         <div class="kv mono" style="font-size:11.5px;max-height:240px;overflow-y:auto" x-show="forensicsResult">
           <div class="kv-label" x-text="forensicsResult ? (forensicsResult.classification + ' · avg ' + forensicsResult.timing.avgMs + 'ms (jitter ' + forensicsResult.timing.jitterMs + 'ms)') : ''"></div>
@@ -1533,10 +1631,18 @@
           </template>
         </div>
       </div>
+    </div>
 
       <!-- 13. FeliCa Transit Card Decoder (Suica/PASMO/ICOCA) -->
-      <div class="card">
-        <h3>13. FeliCa Transit Decoder (Suica / PASMO / ICOCA)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab13')" :aria-expanded="Boolean(labsOpen['lab13'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">13. FeliCa Transit Decoder (Suica / PASMO / ICOCA)</span>
+          <span class="lab-head-sub">Suica / PASMO / ICOCA Service 0x090F ride dates & Yen balance</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab13'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab13']">
         <p class="muted" style="margin-top:0;font-size:12px">Reads public unencrypted Service <code>0x090F</code> ride history blocks and decodes dates, transaction types, and exact Yen (¥) balance.</p>
         <div class="row" style="margin-bottom:8px">
           <button class="btn-sm btn-blue" @click="readTransitHistory()" :disabled="!connected || busy" title="Read the 6 most recent Service 0x090F transit blocks from a Japanese FeliCa IC card.">Read Transit Balance &amp; Rides</button>
@@ -1548,10 +1654,18 @@
           </template>
         </div>
       </div>
+    </div>
 
       <!-- 14. Dynamic Self-Mutating Tag Emulator -->
-      <div class="card">
-        <h3>14. Dynamic Self-Mutating Emulator (Next-Per-Tap)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab14')" :aria-expanded="Boolean(labsOpen['lab14'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">14. Dynamic Self-Mutating Emulator (Next-Per-Tap)</span>
+          <span class="lab-head-sub">Rotates to next URL/text payload automatically on every phone tap</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab14'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab14']">
         <p class="muted" style="margin-top:0;font-size:12px">Serves the next URL or text line automatically on every phone tap. Supports <code>{{COUNT}}</code> and <code>{{TIME}}</code> placeholders.</p>
         <div class="field" style="margin-bottom:8px">
           <label class="tip-label" title="One URL or text message per line. Each phone tap advances to the next line automatically; {{COUNT}} and {{TIME}} are replaced live.">Rotating Payload Queue (1 per line)</label>
@@ -1561,10 +1675,18 @@
           <button :class="dynEmuActive ? 'btn-danger' : 'btn-green'" @click="toggleDynamicEmulator()" :disabled="!connected" x-text="dynEmuActive ? ('■ Stop (Tap #' + (emulation.tapCount || 0) + ', Next idx ' + dynEmuIndex + ')') : '▶ Start Rotating Emulator'" title="Start Type 4 emulation and automatically advance to the next payload line after each reader tap."></button>
         </div>
       </div>
+    </div>
 
       <!-- 15. Dual-Card Launch Key (MaxTg=2) -->
-      <div class="card">
-        <h3>15. Dual-Card "Launch Key" Simultaneous Unlock (<code>MaxTg=2</code>)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab15')" :aria-expanded="Boolean(labsOpen['lab15'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">15. Dual-Card "Launch Key" Simultaneous Unlock (<code>MaxTg=2</code>)</span>
+          <span class="lab-head-sub">Requires 2 specific tags stacked simultaneously (MaxTg=2) to unlock</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab15'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab15']">
         <p class="muted" style="margin-top:0;font-size:12px">Requires <b>two specific ISO 14443-A tags stacked together</b> on the antenna at the exact same instant to unlock (fires Watchdog Webhook, Chime, or armed GPIO rule).</p>
         <div class="grid2" style="gap:8px;margin-bottom:8px">
           <div class="field" style="margin:0"><label class="tip-label" title="First required tag UID (hex, spaces optional).">Key A UID</label><input type="text" x-model="launchKeyA" class="mono" placeholder="04112233445566"></div>
@@ -1575,10 +1697,18 @@
           <span class="pill" x-show="launchResult" :class="launchResult && launchResult.unlocked ? 'pill-green' : 'pill-red'" x-text="launchResult ? (launchResult.unlocked ? 'UNLOCKED (BOTH PRESENT)' : 'LOCKED') : ''"></span>
         </div>
       </div>
+    </div>
 
       <!-- 16. Harmonic FM / AM Transmitter (Morse & CRC-8 Framed Data Packets) -->
-      <div class="card">
-        <h3>16. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab16')" :aria-expanded="Boolean(labsOpen['lab16'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">16. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</span>
+          <span class="lab-head-sub">94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 framed data TX + beacons</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab16'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab16']">
         <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
           <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF, producing near-field harmonics (e.g., <b>94.92 MHz</b> in the FM broadcast band). For ultra-short-range bench/SDR experiments only.
         </div>
@@ -1619,10 +1749,18 @@
         </div>
         <div class="muted mono" style="font-size:11px;margin-top:6px" x-show="fmTxInfo" x-text="fmTxInfo"></div>
       </div>
+    </div>
 
       <!-- 17. Harmonic Radio Receiver & Packet / Morse Decoder -->
-      <div class="card">
-        <h3>17. Harmonic Radio Receiver &amp; Packet / Morse Decoder</h3>
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab17')" :aria-expanded="Boolean(labsOpen['lab17'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">17. Harmonic Radio Receiver &amp; Packet / Morse Decoder</span>
+          <span class="lab-head-sub">Passive 13.56 MHz receiver & CRC-8 packet / Morse timing decoder</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab17'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab17']">
         <p class="muted" style="margin-top:0;font-size:12px">Turns this PN532's TX carrier <b>OFF</b> and listens passively on 13.56 MHz for 4.5s to capture and decode incoming <b>CRC-8 Framed Data Packets</b> (<code>0xAA 0x53</code>) or <b>ITU Morse Code</b> from a second PN532.</p>
         <div class="row" style="gap:8px;margin-bottom:8px">
           <select x-model="fmRxMode" style="flex:1" title="Select whether to lock onto [0xAA 0x53] CRC-8 framed data packets or measure ON/OFF durations to decode ITU Morse code.">

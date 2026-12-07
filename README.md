@@ -173,6 +173,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ### Labs Tab (Layer 3 Hardware Experiments & 2-Unit Air-Gapped Link)
+All 18 Lab tools are organized as clean, full-width collapsible cards (collapsed by default with `+`/`-` expand toggles and **Expand All / Collapse All** controls):
 * **2-Unit Air-Gapped 13.56 MHz File Transfer ("NFC AirDrop"), Encrypted Chat, Link Test & Docking Sensor:** Transfer files (any type, chunked 196B frames, CRC-32 verified, live KB/s progress bar, optional AES-128 E2E encryption), send encrypted chat messages, benchmark 106/212/424 kbps RF link latency & loss, or run the continuous **Contactless Docking / Alignment Ping Sensor** (live 0–100% alignment bar graph + optional pitch tone) directly between two PN532 units over ISO 18092 NFC-DEP — works across two air-gapped computers or two browser tabs on one machine.
 * **Passive 13.56 MHz RF Field Sniffer & Geiger Counter:** Turns PN532 TX OFF and samples the internal RF Level Detector with optional Web Audio Geiger clicks to spot nearby NFC readers, phones, or skimmers.
 * **13.56 MHz OOK Radio Terminal & ITU Morse Beacon:** Keys the 13.56 MHz ISM carrier ON/OFF to transmit Morse code or 8N1 OOK data, plus a live **Listen & Decode OOK** receiver for 2-PN532 radio chat.

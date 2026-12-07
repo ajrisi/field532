@@ -191,6 +191,7 @@ window.pn532App = function () {
     selfTestReport: null,
 
     // Layer 3 Labs
+    labsOpen: {},
     rfSnifferRunning: false,
     rfSnifferAudio: false,
     rfSnifferSamples: [],
@@ -1546,6 +1547,15 @@ window.pn532App = function () {
     },
 
     // ==================== LAYER 3 LABS ====================
+    toggleLab(id) {
+      this.labsOpen[id] = !this.labsOpen[id];
+    },
+    setAllLabs(open) {
+      const ids = ['p2p', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8', 'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17'];
+      const next = {};
+      for (const id of ids) next[id] = Boolean(open);
+      this.labsOpen = next;
+    },
     async toggleRfSniffer() {
       if (this.rfSnifferRunning) {
         this.rfSnifferRunning = false;
