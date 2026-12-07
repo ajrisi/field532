@@ -1,0 +1,510 @@
+// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All NFC Tools Pro Record Types)
+
+import { URI_PREFIXES, fmtHex, parseHex, concatBytes } from './constants.js';
+
+export const TNF_EMPTY = 0x00;
+export const TNF_WELL_KNOWN = 0x01;
+export const TNF_MIME = 0x02;
+export const TNF_ABSOLUTE_URI = 0x03;
+export const TNF_EXTERNAL = 0x04;
+export const TNF_UNKNOWN = 0x05;
+export const TNF_UNCHANGED = 0x06;
+
+export const TNF_NAMES = {
+  0: 'Empty',
+  1: 'Well-Known (NFC Forum RTD)',
+  2: 'MIME Media Type',
+  3: 'Absolute URI',
+  4: 'External Type',
+  5: 'Unknown',
+  6: 'Unchanged',
+};
+
+const textEnc = new TextEncoder();
+const textDec = new TextDecoder('utf-8', { fatal: false });
+const textDecStrict = new TextDecoder('utf-8', { fatal: true });
+
+export const WIFI_AUTH_MAP = {
+  open: 0x0001,
+  wpa_personal: 0x0002,
+  shared: 0x0004,
+  wpa_enterprise: 0x0008,
+  wpa2_enterprise: 0x0010,
+  wpa2_personal: 0x0020,
+  wpa_wpa2_personal: 0x0022,
+};
+const WIFI_AUTH_REV = Object.fromEntries(Object.entries(WIFI_AUTH_MAP).map(([k, v]) => [v, k]));
+
+export const WIFI_ENC_MAP = {
+  none: 0x0001,
+  wep: 0x0002,
+  tkip: 0x0004,
+  aes: 0x0008,
+  aes_tkip: 0x000C,
+};
+const WIFI_ENC_REV = Object.fromEntries(Object.entries(WIFI_ENC_MAP).map(([k, v]) => [v, k]));
+
+function encodeUtf16BEWithBOM(str) {
+  const out = new Uint8Array(2 + str.length * 2);
+  out[0] = 0xFE; out[1] = 0xFF;
+  for (let i = 0; i < str.length; i++) {
+    const code = str.charCodeAt(i);
+    out[2 + i * 2] = (code >> 8) & 0xFF;
+    out[3 + i * 2] = code & 0xFF;
+  }
+  return out;
+}
+
+function decodeUtf16(bytes) {
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) {
+    return new TextDecoder('utf-16le').decode(bytes.slice(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) {
+    return new TextDecoder('utf-16be').decode(bytes.slice(2));
+  }
+  return new TextDecoder('utf-16be').decode(bytes);
+}
+
+export function encodeRawNdefMessage(records) {
+  if (!records || !records.length) return new Uint8Array(0);
+  const chunks = [];
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    const typeBytes = r.typeBytes || new Uint8Array(0);
+    const payload = r.payload || new Uint8Array(0);
+    const recId = r.recId || new Uint8Array(0);
+    let flags = r.tnf & 0x07;
+    if (i === 0) flags |= 0x80; // MB
+    if (i === records.length - 1) flags |= 0x40; // ME
+    const sr = payload.length <= 255;
+    if (sr) flags |= 0x10; // SR
+    if (recId.length) flags |= 0x08; // IL
+
+    const hdr = [flags, typeBytes.length];
+    if (sr) {
+      hdr.push(payload.length);
+    } else {
+      const n = payload.length;
+      hdr.push((n >>> 24) & 0xFF, (n >>> 16) & 0xFF, (n >>> 8) & 0xFF, n & 0xFF);
+    }
+    if (recId.length) hdr.push(recId.length);
+    chunks.push(new Uint8Array(hdr), typeBytes, recId, payload);
+  }
+  return concatBytes(...chunks);
+}
+
+export function decodeRawNdefMessage(data) {
+  const records = [];
+  let pos = 0;
+  const n = data.length;
+  while (pos < n) {
+    const flags = data[pos++];
+    const me = Boolean(flags & 0x40);
+    const sr = Boolean(flags & 0x10);
+    const il = Boolean(flags & 0x08);
+    const tnf = flags & 0x07;
+    if (pos >= n) break;
+    const typeLen = data[pos++];
+    let payloadLen = 0;
+    if (sr) {
+      if (pos >= n) break;
+      payloadLen = data[pos++];
+    } else {
+      if (pos + 4 > n) break;
+      payloadLen = ((data[pos] << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3]) >>> 0;
+      pos += 4;
+    }
+    let idLen = 0;
+    if (il) {
+      if (pos >= n) break;
+      idLen = data[pos++];
+    }
+    const typeBytes = data.slice(pos, pos + typeLen); pos += typeLen;
+    const recId = data.slice(pos, pos + idLen); pos += idLen;
+    const payload = data.slice(pos, pos + payloadLen); pos += payloadLen;
+    records.push({ tnf, typeBytes, recId, payload });
+    if (me) break;
+  }
+  return records;
+}
+
+export function wrapNdefTlv(ndefBytes) {
+  const ln = ndefBytes.length;
+  const hdr = ln < 0xFF
+    ? new Uint8Array([0x03, ln])
+    : new Uint8Array([0x03, 0xFF, (ln >> 8) & 0xFF, ln & 0xFF]);
+  return concatBytes(hdr, ndefBytes, new Uint8Array([0xFE]));
+}
+
+export function unwrapNdefTlv(mem) {
+  let pos = 0;
+  const n = mem.length;
+  while (pos < n) {
+    const t = mem[pos++];
+    if (t === 0x00) continue; // NULL TLV
+    if (t === 0xFE) break;    // Terminator TLV
+    if (pos >= n) break;
+    let ln = mem[pos++];
+    if (ln === 0xFF) {
+      if (pos + 2 > n) break;
+      ln = (mem[pos] << 8) | mem[pos + 1];
+      pos += 2;
+    }
+    const val = mem.slice(pos, pos + ln);
+    pos += ln;
+    if (t === 0x03) return val;
+  }
+  return new Uint8Array(0);
+}
+
+function encodeUriPayload(fullUri) {
+  let bestCode = 0;
+  let bestLen = 0;
+  for (let code = 1; code < URI_PREFIXES.length; code++) {
+    const pref = URI_PREFIXES[code];
+    if (fullUri.startsWith(pref) && pref.length > bestLen) {
+      bestCode = code;
+      bestLen = pref.length;
+    }
+  }
+  return concatBytes(new Uint8Array([bestCode]), textEnc.encode(fullUri.slice(bestLen)));
+}
+
+function decodeUriPayload(payload) {
+  if (!payload.length) return { code: 0, prefix: '', full: '' };
+  const code = payload[0];
+  const prefix = code < URI_PREFIXES.length ? URI_PREFIXES[code] : '';
+  const rest = textDec.decode(payload.slice(1));
+  return { code, prefix, full: prefix + rest };
+}
+
+function encodeWifiWsc(rec) {
+  const tlv = (attr, val) => concatBytes(
+    new Uint8Array([(attr >> 8) & 0xFF, attr & 0xFF, (val.length >> 8) & 0xFF, val.length & 0xFF]),
+    val,
+  );
+  const ssid = textEnc.encode(rec.ssid || '');
+  const key = textEnc.encode(rec.password || '');
+  const auth = WIFI_AUTH_MAP[rec.auth || 'wpa2_personal'] ?? 0x0020;
+  const enc = WIFI_ENC_MAP[rec.encryption || 'aes'] ?? 0x0008;
+  let mac;
+  try {
+    mac = parseHex(rec.mac || 'FF:FF:FF:FF:FF:FF');
+    if (mac.length !== 6) mac = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+  } catch {
+    mac = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+  }
+  const cred = concatBytes(
+    tlv(0x1026, new Uint8Array([0x01])),
+    tlv(0x1045, ssid),
+    tlv(0x1003, new Uint8Array([(auth >> 8) & 0xFF, auth & 0xFF])),
+    tlv(0x100F, new Uint8Array([(enc >> 8) & 0xFF, enc & 0xFF])),
+    tlv(0x1027, key),
+    tlv(0x1020, mac),
+  );
+  return tlv(0x100E, cred);
+}
+
+function decodeWifiWsc(payload) {
+  const out = { ssid: '', password: '', auth: 'wpa2_personal', encryption: 'aes', mac: '' };
+  const walk = (buf) => {
+    let pos = 0;
+    while (pos + 4 <= buf.length) {
+      const attr = (buf[pos] << 8) | buf[pos + 1];
+      const ln = (buf[pos + 2] << 8) | buf[pos + 3];
+      const val = buf.slice(pos + 4, pos + 4 + ln);
+      pos += 4 + ln;
+      if (attr === 0x100E) walk(val);
+      else if (attr === 0x1045) out.ssid = textDec.decode(val);
+      else if (attr === 0x1027) out.password = textDec.decode(val);
+      else if (attr === 0x1003 && val.length === 2) out.auth = WIFI_AUTH_REV[(val[0] << 8) | val[1]] || 'wpa2_personal';
+      else if (attr === 0x100F && val.length === 2) out.encryption = WIFI_ENC_REV[(val[0] << 8) | val[1]] || 'aes';
+      else if (attr === 0x1020 && val.length === 6) out.mac = Array.from(val, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join(':');
+    }
+  };
+  walk(payload);
+  return out;
+}
+
+function encodeVCard(rec) {
+  const lines = ['BEGIN:VCARD', 'VERSION:3.0'];
+  if (rec.name) { lines.push(`FN:${rec.name}`); lines.push(`N:;${rec.name};;;`); }
+  if (rec.org) lines.push(`ORG:${rec.org}`);
+  if (rec.title) lines.push(`TITLE:${rec.title}`);
+  if (rec.phone) lines.push(`TEL:${rec.phone}`);
+  if (rec.email) lines.push(`EMAIL:${rec.email}`);
+  if (rec.url) lines.push(`URL:${rec.url}`);
+  if (rec.address) lines.push(`ADR:;;${rec.address};;;;`);
+  if (rec.note) lines.push(`NOTE:${rec.note}`);
+  lines.push('END:VCARD');
+  return textEnc.encode(lines.join('\r\n'));
+}
+
+function decodeVCard(payload) {
+  const rawText = textDec.decode(payload);
+  const out = { name: '', org: '', title: '', phone: '', email: '', url: '', address: '', note: '', phones: [], emails: [], raw_text: rawText };
+  for (const line of rawText.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    const key = line.slice(0, idx).split(';')[0].toUpperCase().trim();
+    const val = line.slice(idx + 1).trim();
+    if (key === 'FN') out.name = val;
+    else if (key === 'N' && !out.name) out.name = val.split(';').filter(Boolean).reverse().join(' ');
+    else if (key === 'ORG') out.org = val;
+    else if (key === 'TITLE') out.title = val;
+    else if (key === 'TEL') { if (!out.phone) out.phone = val; out.phones.push(val); }
+    else if (key === 'EMAIL') { if (!out.email) out.email = val; out.emails.push(val); }
+    else if (key === 'URL') out.url = val;
+    else if (key === 'ADR') out.address = val.replace(/;/g, ' ').replace(/\s+/g, ' ').trim();
+    else if (key === 'NOTE') out.note = val;
+  }
+  return out;
+}
+
+function encodeCalendar(rec) {
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'BEGIN:VEVENT'];
+  if (rec.title) lines.push(`SUMMARY:${rec.title}`);
+  if (rec.start) lines.push(`DTSTART:${rec.start.replace(/[-:]/g, '')}`);
+  if (rec.end) lines.push(`DTEND:${rec.end.replace(/[-:]/g, '')}`);
+  if (rec.location) lines.push(`LOCATION:${rec.location}`);
+  if (rec.description) lines.push(`DESCRIPTION:${rec.description}`);
+  lines.push('END:VEVENT', 'END:VCALENDAR');
+  return textEnc.encode(lines.join('\r\n'));
+}
+
+function decodeCalendar(payload) {
+  const rawText = textDec.decode(payload);
+  const out = { title: '', start: '', end: '', location: '', description: '', raw_text: rawText };
+  for (const line of rawText.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    const key = line.slice(0, idx).split(';')[0].toUpperCase().trim();
+    const val = line.slice(idx + 1).trim();
+    if (key === 'SUMMARY') out.title = val;
+    else if (key === 'DTSTART') out.start = val;
+    else if (key === 'DTEND') out.end = val;
+    else if (key === 'LOCATION') out.location = val;
+    else if (key === 'DESCRIPTION') out.description = val;
+  }
+  return out;
+}
+
+function encodeBluetoothOob(rec) {
+  const mac = parseHex(rec.mac || '00:00:00:00:00:00');
+  if (mac.length !== 6) throw new Error('Bluetooth MAC must be 6 bytes (e.g. AA:BB:CC:DD:EE:FF)');
+  const parts = [new Uint8Array(mac).reverse()];
+  if (rec.name) {
+    const nb = textEnc.encode(rec.name);
+    parts.push(new Uint8Array([nb.length + 1, 0x09]), nb);
+  }
+  if (rec.cod && rec.cod.trim()) {
+    const cb = parseHex(rec.cod);
+    if (cb.length === 3) parts.push(new Uint8Array([4, 0x0D]), cb);
+  }
+  const body = concatBytes(...parts);
+  const total = body.length + 2;
+  return concatBytes(new Uint8Array([total & 0xFF, (total >> 8) & 0xFF]), body);
+}
+
+function decodeBluetoothOob(payload) {
+  const out = { mac: '', name: '', cod: '' };
+  if (payload.length < 8) return out;
+  const mac = Array.from(payload.slice(2, 8)).reverse();
+  out.mac = mac.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(':');
+  let pos = 8;
+  while (pos < payload.length) {
+    const ln = payload[pos];
+    if (!ln || pos + 1 + ln > payload.length) break;
+    const type = payload[pos + 1];
+    const val = payload.slice(pos + 2, pos + 1 + ln);
+    pos += 1 + ln;
+    if (type === 0x08 || type === 0x09) out.name = textDec.decode(val);
+    else if (type === 0x0D) out.cod = Array.from(val, (b) => b.toString(16).toUpperCase().padStart(2, '0')).join('');
+  }
+  return out;
+}
+
+export function encodeRecordDict(rec) {
+  const kind = rec.kind || 'text';
+  const recId = rec.id ? textEnc.encode(String(rec.id)) : new Uint8Array(0);
+
+  if (kind === 'text') {
+    const lang = textEnc.encode((rec.lang || 'en').slice(0, 63));
+    const is16 = rec.encoding === 'utf-16';
+    const status = (is16 ? 0x80 : 0x00) | lang.length;
+    const tb = is16 ? encodeUtf16BEWithBOM(rec.text || '') : textEnc.encode(rec.text || '');
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('T'), payload: concatBytes(new Uint8Array([status]), lang, tb), recId };
+  }
+  if (kind === 'uri') {
+    const prefix = rec.prefix || '';
+    const uri = rec.uri || '';
+    const full = (!prefix || uri.startsWith(prefix)) ? uri : (prefix + uri);
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(full), recId };
+  }
+  if (kind === 'smart_poster') {
+    const subs = [];
+    if (rec.uri) subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(rec.uri) });
+    if (rec.title) {
+      const lang = textEnc.encode((rec.lang || 'en').slice(0, 63));
+      subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('T'), payload: concatBytes(new Uint8Array([lang.length]), lang, textEnc.encode(rec.title)) });
+    }
+    if (rec.action !== '' && rec.action !== undefined && rec.action !== null) {
+      subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('act'), payload: new Uint8Array([Number(rec.action) & 0xFF]) });
+    }
+    if (rec.mime_type) subs.push({ tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('t'), payload: textEnc.encode(rec.mime_type) });
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('Sp'), payload: encodeRawNdefMessage(subs), recId };
+  }
+  if (kind === 'wifi') {
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode('application/vnd.wfa.wsc'), payload: encodeWifiWsc(rec), recId };
+  }
+  if (kind === 'vcard') {
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode('text/vcard'), payload: encodeVCard(rec), recId };
+  }
+  if (kind === 'calendar') {
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode('text/calendar'), payload: encodeCalendar(rec), recId };
+  }
+  if (kind === 'email') {
+    const params = new URLSearchParams();
+    if (rec.subject) params.set('subject', rec.subject);
+    if (rec.body) params.set('body', rec.body);
+    const qs = params.toString();
+    const uri = `mailto:${(rec.to || '').trim()}${qs ? '?' + qs : ''}`;
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'tel') {
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(`tel:${(rec.number || '').trim()}`), recId };
+  }
+  if (kind === 'sms') {
+    const uri = `sms:${(rec.number || '').trim()}${rec.body ? '?body=' + encodeURIComponent(rec.body) : ''}`;
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'geo') {
+    const uri = `geo:${String(rec.lat || '0').trim()},${String(rec.lon || '0').trim()}${rec.query ? '?q=' + encodeURIComponent(rec.query) : ''}`;
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'bluetooth') {
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode('application/vnd.bluetooth.ep.oob'), payload: encodeBluetoothOob(rec), recId };
+  }
+  if (kind === 'aar') {
+    return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode('android.com:pkg'), payload: textEnc.encode((rec.package || '').trim()), recId };
+  }
+  if (kind === 'mime') {
+    const payload = rec.as_hex ? parseHex(rec.payload || '') : textEnc.encode(rec.payload || '');
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode(rec.mime_type || 'text/plain'), payload, recId };
+  }
+  if (kind === 'external') {
+    const payload = rec.as_hex ? parseHex(rec.payload || '') : textEnc.encode(rec.payload || '');
+    return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode(rec.ext_type || 'example.com:custom'), payload, recId };
+  }
+  const payload = rec.payload_hex ? parseHex(rec.payload_hex) : textEnc.encode(rec.payload || '');
+  return { tnf: Number(rec.tnf ?? TNF_EMPTY), typeBytes: textEnc.encode(rec.type_str || ''), payload, recId };
+}
+
+export function decodeRecordToDict(rec) {
+  const typeStr = textDec.decode(rec.typeBytes);
+  let utf8Text = '';
+  try { utf8Text = textDecStrict.decode(rec.payload); } catch {}
+  const base = {
+    tnf: rec.tnf,
+    tnf_name: TNF_NAMES[rec.tnf] || `TNF ${rec.tnf}`,
+    type_str: typeStr,
+    id: textDec.decode(rec.recId || new Uint8Array(0)),
+    raw_hex: fmtHex(rec.payload),
+    raw_utf8: utf8Text,
+    byte_len: rec.payload.length,
+  };
+
+  if (rec.tnf === TNF_WELL_KNOWN && typeStr === 'T' && rec.payload.length) {
+    const status = rec.payload[0];
+    const is16 = Boolean(status & 0x80);
+    const ll = status & 0x3F;
+    const lang = textDec.decode(rec.payload.slice(1, 1 + ll));
+    const text = is16 ? decodeUtf16(rec.payload.slice(1 + ll)) : textDec.decode(rec.payload.slice(1 + ll));
+    return { ...base, kind: 'text', lang, encoding: is16 ? 'utf-16' : 'utf-8', text, summary: text };
+  }
+
+  if (rec.tnf === TNF_WELL_KNOWN && typeStr === 'U') {
+    const { prefix, full } = decodeUriPayload(rec.payload);
+    if (full.startsWith('mailto:')) {
+      const [addr, q = ''] = full.slice(7).split('?');
+      const sp = new URLSearchParams(q);
+      return { ...base, kind: 'email', to: addr, subject: sp.get('subject') || '', body: sp.get('body') || '', summary: full };
+    }
+    if (full.startsWith('tel:')) {
+      return { ...base, kind: 'tel', number: full.slice(4), summary: full };
+    }
+    if (full.startsWith('sms:')) {
+      const [num, q = ''] = full.slice(4).split('?');
+      const sp = new URLSearchParams(q);
+      return { ...base, kind: 'sms', number: num, body: sp.get('body') || '', summary: full };
+    }
+    if (full.startsWith('geo:')) {
+      const [coords, q = ''] = full.slice(4).split('?');
+      const [lat = '', lon = ''] = coords.split(',');
+      const sp = new URLSearchParams(q);
+      return { ...base, kind: 'geo', lat, lon, query: sp.get('q') || '', summary: full };
+    }
+    return { ...base, kind: 'uri', prefix, uri: full.slice(prefix.length), full_uri: full, summary: full };
+  }
+
+  if (rec.tnf === TNF_WELL_KNOWN && typeStr === 'Sp') {
+    const subs = decodeRawNdefMessage(rec.payload);
+    const sp = { ...base, kind: 'smart_poster', uri: '', title: '', lang: 'en', action: '', mime_type: '' };
+    for (const s of subs) {
+      const st = textDec.decode(s.typeBytes);
+      if (s.tnf === TNF_WELL_KNOWN && st === 'U') sp.uri = decodeUriPayload(s.payload).full;
+      else if (s.tnf === TNF_WELL_KNOWN && st === 'T' && s.payload.length) {
+        const ll = s.payload[0] & 0x3F;
+        sp.lang = textDec.decode(s.payload.slice(1, 1 + ll));
+        sp.title = textDec.decode(s.payload.slice(1 + ll));
+      } else if (s.tnf === TNF_WELL_KNOWN && st === 'act' && s.payload.length) sp.action = String(s.payload[0]);
+      else if (s.tnf === TNF_WELL_KNOWN && st === 't') sp.mime_type = textDec.decode(s.payload);
+    }
+    sp.summary = [sp.title, sp.uri].filter(Boolean).join(' — ');
+    return sp;
+  }
+
+  if (rec.tnf === TNF_MIME) {
+    const mt = typeStr.toLowerCase();
+    if (mt === 'application/vnd.wfa.wsc') {
+      const w = decodeWifiWsc(rec.payload);
+      return { ...base, kind: 'wifi', ...w, summary: `SSID: ${w.ssid} (${w.auth})` };
+    }
+    if (mt === 'text/vcard' || mt === 'text/x-vcard') {
+      const v = decodeVCard(rec.payload);
+      return { ...base, kind: 'vcard', ...v, summary: v.name || v.email || v.phone || 'vCard' };
+    }
+    if (mt === 'text/calendar') {
+      const c = decodeCalendar(rec.payload);
+      return { ...base, kind: 'calendar', ...c, summary: c.title || 'Calendar Event' };
+    }
+    if (mt === 'application/vnd.bluetooth.ep.oob') {
+      const b = decodeBluetoothOob(rec.payload);
+      return { ...base, kind: 'bluetooth', ...b, summary: `${b.name} (${b.mac})`.trim() };
+    }
+    let val, asHex = false;
+    try { val = textDecStrict.decode(rec.payload); } catch { val = fmtHex(rec.payload); asHex = true; }
+    return { ...base, kind: 'mime', mime_type: typeStr, payload: val, as_hex: asHex, summary: `${mt}: ${val.slice(0, 60)}` };
+  }
+
+  if (rec.tnf === TNF_EXTERNAL) {
+    if (typeStr === 'android.com:pkg') {
+      const pkg = textDec.decode(rec.payload);
+      return { ...base, kind: 'aar', package: pkg, summary: `App: ${pkg}` };
+    }
+    let val, asHex = false;
+    try { val = textDecStrict.decode(rec.payload); } catch { val = fmtHex(rec.payload); asHex = true; }
+    return { ...base, kind: 'external', ext_type: typeStr, payload: val, as_hex: asHex, summary: `${typeStr}: ${val.slice(0, 60)}` };
+  }
+
+  return { ...base, kind: 'raw', payload_hex: fmtHex(rec.payload), summary: `TNF=${rec.tnf} ${typeStr} (${rec.payload.length}B)` };
+}
+
+export function encodeRecords(records) {
+  return encodeRawNdefMessage(records.map(encodeRecordDict));
+}
+
+export function decodeRecords(ndefBytes) {
+  if (!ndefBytes || !ndefBytes.length) return [];
+  return decodeRawNdefMessage(ndefBytes).map(decodeRecordToDict);
+}

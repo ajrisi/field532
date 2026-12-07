@@ -1,0 +1,619 @@
+// Complete NXP PN532 HSU Serial Driver (UM0701-02)
+
+import {
+  PREAMBLE, STARTCODE1, STARTCODE2, POSTAMBLE,
+  TFI_HOST_TO_PN532, TFI_PN532_TO_HOST,
+  ACK_FRAME, NACK_FRAME, WAKEUP_SEQUENCE,
+  CMD_DIAGNOSE, CMD_GET_FIRMWARE_VERSION, CMD_GET_GENERAL_STATUS,
+  CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_READ_GPIO, CMD_WRITE_GPIO,
+  CMD_SET_SERIAL_BAUD_RATE, CMD_SET_PARAMETERS, CMD_SAM_CONFIGURATION, CMD_POWER_DOWN,
+  CMD_RF_CONFIGURATION, CMD_RF_REGULATION_TEST,
+  CMD_IN_JUMP_FOR_DEP, CMD_IN_JUMP_FOR_PSL, CMD_IN_LIST_PASSIVE_TARGET,
+  CMD_IN_ATR, CMD_IN_PSL, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU,
+  CMD_IN_DESELECT, CMD_IN_RELEASE, CMD_IN_SELECT, CMD_IN_AUTO_POLL,
+  CMD_TG_INIT_AS_TARGET, CMD_TG_SET_GENERAL_BYTES, CMD_TG_GET_DATA,
+  CMD_TG_SET_DATA, CMD_TG_SET_META_DATA, CMD_TG_GET_INITIATOR_COMMAND,
+  CMD_TG_RESPONSE_TO_INITIATOR, CMD_TG_GET_TARGET_STATUS,
+  COMMAND_NAMES, BAUD_RATE_CODES,
+  fmtHex, concatBytes, errorName, sleep,
+} from './constants.js';
+import { InteractionLog } from './logger.js';
+
+export class PN532Error extends Error {
+  constructor(message, code = null) {
+    super(message);
+    this.name = 'PN532Error';
+    this.code = code;
+  }
+}
+
+export function buildPn532Frame(payload, tfi = TFI_HOST_TO_PN532) {
+  const body = concatBytes(new Uint8Array([tfi]), payload);
+  const len = body.length;
+  if (len === 0) throw new Error('PN532 frame payload cannot be empty');
+  let sum = 0;
+  for (let i = 0; i < len; i++) sum = (sum + body[i]) & 0xFF;
+  const dcs = (-sum) & 0xFF;
+
+  if (len <= 255) {
+    const lcs = (-len) & 0xFF;
+    return concatBytes(new Uint8Array([PREAMBLE, STARTCODE1, STARTCODE2, len, lcs]), body, new Uint8Array([dcs, POSTAMBLE]));
+  }
+  if (len <= 265) {
+    const lenM = (len >> 8) & 0xFF;
+    const lenL = len & 0xFF;
+    const lcs = (-(lenM + lenL)) & 0xFF;
+    return concatBytes(
+      new Uint8Array([PREAMBLE, STARTCODE1, STARTCODE2, 0xFF, 0xFF, lenM, lenL, lcs]),
+      body,
+      new Uint8Array([dcs, POSTAMBLE]),
+    );
+  }
+  throw new Error(`PN532 frame too large (${len} bytes; max 265)`);
+}
+
+export function parsePn532Frame(buf) {
+  let idx = -1;
+  for (let i = 0; i < buf.length - 1; i++) {
+    if (buf[i] === 0x00 && buf[i + 1] === 0xFF) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx === -1 || idx + 4 > buf.length) {
+    throw new PN532Error('No PN532 start-of-packet code found');
+  }
+  const pos = idx + 2;
+  let length, dataStart;
+  if (pos + 5 <= buf.length && buf[pos] === 0xFF && buf[pos + 1] === 0xFF) {
+    const lenM = buf[pos + 2];
+    const lenL = buf[pos + 3];
+    const lcs = buf[pos + 4];
+    if (((lenM + lenL + lcs) & 0xFF) !== 0) {
+      throw new PN532Error(`Extended frame LCS mismatch`);
+    }
+    length = (lenM << 8) | lenL;
+    dataStart = pos + 5;
+  } else {
+    length = buf[pos];
+    const lcs = buf[pos + 1];
+    if (length === 0x00 && lcs === 0xFF) throw new PN532Error('Unexpected ACK frame where data expected');
+    if (length === 0xFF && lcs === 0x00) throw new PN532Error('Received NACK frame from PN532');
+    if (((length + lcs) & 0xFF) !== 0) {
+      throw new PN532Error(`Frame LCS mismatch (LEN=0x${length.toString(16)}, LCS=0x${lcs.toString(16)})`);
+    }
+    dataStart = pos + 2;
+  }
+
+  const dataEnd = dataStart + length;
+  if (dataEnd + 2 > buf.length) throw new PN532Error('Incomplete PN532 frame');
+
+  const body = buf.slice(dataStart, dataEnd);
+  const dcs = buf[dataEnd];
+  let sum = dcs;
+  for (let i = 0; i < body.length; i++) sum = (sum + body[i]) & 0xFF;
+  if (sum !== 0) throw new PN532Error(`Frame DCS checksum mismatch (DCS=0x${dcs.toString(16)})`);
+
+  return { tfi: body[0], payload: body.slice(1), endIndex: dataEnd + 2 };
+}
+
+export class PN532Driver {
+  constructor(log = new InteractionLog()) {
+    this.log = log;
+    this.transport = null;
+    this.firmwareInfo = null;
+    this.rfFieldOn = true;
+    this._mutex = Promise.resolve();
+  }
+
+  get connected() {
+    return Boolean(this.transport && this.transport.connected);
+  }
+
+  _withLock(fn) {
+    const next = this._mutex.then(fn, fn);
+    this._mutex = next.catch(() => {});
+    return next;
+  }
+
+  async connect(transport, opts = {}) {
+    await this.disconnect();
+    this.transport = transport;
+    await this.transport.open(opts);
+    this.log.add(`Connected via ${this.transport.label}`, { level: 'info', category: 'serial' });
+    await this.wakeup();
+    const fw = await this.getFirmwareVersion();
+    this.firmwareInfo = fw;
+    await this.samConfiguration(0x01, 0x14, 0x01);
+    await this.setMaxRetries(0xFF, 0x01, 0x20);
+    this.log.add(
+      `PN532 ready — ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
+      { level: 'info', category: 'pn532', details: fw },
+    );
+    return fw;
+  }
+
+  async disconnect() {
+    if (this.transport) {
+      const label = this.transport.label;
+      try { await this.transport.close(); } catch {}
+      this.transport = null;
+      this.firmwareInfo = null;
+      this.log.add(`Disconnected from ${label}`, { level: 'info', category: 'serial' });
+    }
+  }
+
+  _ensureConnected() {
+    if (!this.connected) throw new PN532Error('PN532 is not connected');
+  }
+
+  async wakeup() {
+    return this._withLock(async () => {
+      this._ensureConnected();
+      await this.transport.flushInput();
+      await this.transport.write(WAKEUP_SEQUENCE);
+      await sleep(25);
+      await this.transport.flushInput();
+    });
+  }
+
+  async sendAck() {
+    if (this.connected) {
+      await this.transport.write(ACK_FRAME);
+    }
+  }
+
+  async _readAck(deadline) {
+    const buf = [];
+    while (Date.now() < deadline) {
+      const b = await this.transport.readByte(deadline);
+      if (b === null) break;
+      buf.push(b);
+      const n = buf.length;
+      if (n >= 6 &&
+          buf[n - 6] === 0x00 && buf[n - 5] === 0x00 && buf[n - 4] === 0xFF &&
+          buf[n - 3] === 0x00 && buf[n - 2] === 0xFF && buf[n - 1] === 0x00) {
+        return new Uint8Array(buf);
+      }
+      if (n >= 6 &&
+          buf[n - 6] === 0x00 && buf[n - 5] === 0x00 && buf[n - 4] === 0xFF &&
+          buf[n - 3] === 0xFF && buf[n - 2] === 0x00 && buf[n - 1] === 0x00) {
+        throw new PN532Error('PN532 returned NACK frame');
+      }
+      if (n > 64) break;
+    }
+    throw new PN532Error(`Timeout waiting for PN532 ACK (got: ${fmtHex(new Uint8Array(buf))})`);
+  }
+
+  async _readResponseFrame(deadline) {
+    const buf = [];
+    // Sync on 0x00 0xFF
+    while (Date.now() < deadline) {
+      const b = await this.transport.readByte(deadline);
+      if (b === null) break;
+      buf.push(b);
+      if (buf.length >= 2 && buf[buf.length - 2] === 0x00 && buf[buf.length - 1] === 0xFF) {
+        break;
+      }
+    }
+    if (buf.length < 2 || buf[buf.length - 2] !== 0x00 || buf[buf.length - 1] !== 0xFF) {
+      throw new PN532Error('Timeout waiting for PN532 response start code');
+    }
+
+    const hdr = await this.transport.readExact(2, deadline);
+    if (hdr.length < 2) throw new PN532Error('Timeout reading PN532 frame length');
+    buf.push(...hdr);
+
+    let length;
+    if (hdr[0] === 0xFF && hdr[1] === 0xFF) {
+      const ext = await this.transport.readExact(3, deadline);
+      if (ext.length < 3) throw new PN532Error('Timeout reading extended PN532 frame length');
+      buf.push(...ext);
+      length = (ext[0] << 8) | ext[1];
+    } else if (hdr[0] === 0x00 && hdr[1] === 0xFF) {
+      return this._readResponseFrame(deadline);
+    } else if (hdr[0] === 0xFF && hdr[1] === 0x00) {
+      throw new PN532Error('Received NACK instead of response frame');
+    } else {
+      length = hdr[0];
+    }
+
+    const rest = await this.transport.readExact(length + 2, deadline);
+    if (rest.length < length + 2) {
+      throw new PN532Error(`Timeout reading PN532 frame body (${rest.length}/${length + 2}B)`);
+    }
+    buf.push(...rest);
+    const raw = new Uint8Array(buf);
+    const parsed = parsePn532Frame(raw);
+    return { raw, ...parsed };
+  }
+
+  async sendCommand(cmd, params = new Uint8Array(0), { timeoutMs = 1200, expectResponse = true, logSummary = null, category = 'pn532' } = {}) {
+    return this._withLock(async () => {
+      this._ensureConnected();
+      const t0 = Date.now();
+      const payload = concatBytes(new Uint8Array([cmd]), params);
+      const frame = buildPn532Frame(payload);
+      const cmdName = COMMAND_NAMES[cmd] || `CMD_0x${cmd.toString(16).toUpperCase().padStart(2, '0')}`;
+
+      await this.transport.flushInput();
+      await this.transport.write(frame);
+
+      const deadline = Date.now() + timeoutMs;
+      let ack;
+      try {
+        ack = await this._readAck(deadline);
+      } catch (e) {
+        this.log.add(`${logSummary || cmdName} — ${e.message}`, { level: 'error', category, tx: frame, ms: Date.now() - t0 });
+        throw e;
+      }
+
+      if (!expectResponse) {
+        this.log.add(logSummary || `${cmdName} (ACK only)`, { level: 'tx', category, tx: frame, rx: ack, ms: Date.now() - t0 });
+        return new Uint8Array(0);
+      }
+
+      let resp;
+      try {
+        resp = await this._readResponseFrame(deadline);
+      } catch (e) {
+        this.log.add(`${logSummary || cmdName} — ${e.message}`, {
+          level: e.message.includes('Timeout') ? 'warn' : 'error',
+          category, tx: frame, rx: ack, ms: Date.now() - t0,
+        });
+        throw e;
+      }
+
+      const fullRx = concatBytes(ack, resp.raw);
+      if (resp.tfi !== TFI_PN532_TO_HOST) {
+        throw new PN532Error(`Unexpected TFI 0x${resp.tfi.toString(16)}`);
+      }
+      if (!resp.payload.length) throw new PN532Error('Empty PN532 response');
+      const expectedCmd = (cmd + 1) & 0xFF;
+      if (resp.payload[0] === 0x7F) {
+        this.log.add(`${cmdName} — PN532 syntax error frame (0x7F)`, { level: 'error', category, tx: frame, rx: fullRx, ms: Date.now() - t0 });
+        throw new PN532Error('PN532 syntax error frame (0x7F)');
+      }
+      if (resp.payload[0] !== expectedCmd) {
+        throw new PN532Error(`Unexpected response opcode 0x${resp.payload[0].toString(16)} (expected 0x${expectedCmd.toString(16)})`);
+      }
+
+      const data = resp.payload.slice(1);
+      this.log.add(logSummary || `${cmdName} -> OK (${data.length}B)`, {
+        level: 'rx', category, tx: frame, rx: fullRx, ms: Date.now() - t0,
+      });
+      return data;
+    });
+  }
+
+  async sendRawBytes(raw, timeoutMs = 1000) {
+    return this._withLock(async () => {
+      this._ensureConnected();
+      const t0 = Date.now();
+      await this.transport.flushInput();
+      await this.transport.write(raw);
+      const deadline = Date.now() + timeoutMs;
+      const out = [];
+      while (Date.now() < deadline) {
+        const b = await this.transport.readByte(Math.min(deadline, Date.now() + (out.length ? 80 : 250)));
+        if (b === null) {
+          if (out.length) break;
+          continue;
+        }
+        out.push(b);
+      }
+      const rx = new Uint8Array(out);
+      this.log.add(`Raw serial TX (${raw.length}B) / RX (${rx.length}B)`, {
+        level: rx.length ? 'rx' : 'tx', category: 'serial', tx: raw, rx, ms: Date.now() - t0,
+      });
+      return rx;
+    });
+  }
+
+  // --- Miscellaneous Commands ---
+  async diagnose(numTest, data = new Uint8Array(0), timeoutMs = 2000) {
+    return this.sendCommand(CMD_DIAGNOSE, concatBytes(new Uint8Array([numTest]), data), {
+      timeoutMs, logSummary: `Diagnose test 0x${numTest.toString(16).toUpperCase().padStart(2, '0')}`,
+    });
+  }
+
+  async getFirmwareVersion() {
+    const r = await this.sendCommand(CMD_GET_FIRMWARE_VERSION, new Uint8Array(0), { logSummary: 'GetFirmwareVersion' });
+    if (r.length < 4) throw new PN532Error('Short GetFirmwareVersion response');
+    const [ic, ver, rev, support] = r;
+    const protocols = [];
+    if (support & 0x01) protocols.push('ISO/IEC 14443-A');
+    if (support & 0x02) protocols.push('ISO/IEC 14443-B');
+    if (support & 0x04) protocols.push('ISO 18092');
+    return {
+      ic, icName: `PN5${ic.toString(16).toUpperCase().padStart(2, '0')}`,
+      ver, rev, firmware: `${ver}.${rev}`, support, protocols,
+    };
+  }
+
+  async getGeneralStatus() {
+    const r = await this.sendCommand(CMD_GET_GENERAL_STATUS, new Uint8Array(0), { logSummary: 'GetGeneralStatus' });
+    if (r.length < 4) throw new PN532Error('Short GetGeneralStatus response');
+    const [err, field, nbTg] = r;
+    const targets = [];
+    let pos = 3;
+    for (let i = 0; i < nbTg && pos + 4 <= r.length; i++) {
+      targets.push({ tg: r[pos], brRx: r[pos + 1], brTx: r[pos + 2], type: r[pos + 3] });
+      pos += 4;
+    }
+    return {
+      lastError: err, lastErrorText: errorName(err),
+      externalRfField: Boolean(field), nbTg, targets,
+      samStatus: pos < r.length ? r[pos] : 0,
+    };
+  }
+
+  async readRegister(addrs) {
+    const params = new Uint8Array(addrs.length * 2);
+    addrs.forEach((a, i) => { params[i * 2] = (a >> 8) & 0xFF; params[i * 2 + 1] = a & 0xFF; });
+    const r = await this.sendCommand(CMD_READ_REGISTER, params, {
+      logSummary: `ReadRegister (${addrs.map((a) => '0x' + a.toString(16).toUpperCase().padStart(4, '0')).join(', ')})`,
+    });
+    const out = {};
+    addrs.forEach((a, i) => { if (i < r.length) out[a] = r[i]; });
+    return out;
+  }
+
+  async writeRegister(pairs) {
+    const params = new Uint8Array(pairs.length * 3);
+    pairs.forEach(([a, v], i) => {
+      params[i * 3] = (a >> 8) & 0xFF;
+      params[i * 3 + 1] = a & 0xFF;
+      params[i * 3 + 2] = v & 0xFF;
+    });
+    await this.sendCommand(CMD_WRITE_REGISTER, params, {
+      logSummary: `WriteRegister (${pairs.map(([a, v]) => `0x${a.toString(16).toUpperCase()}=0x${v.toString(16).toUpperCase()}`).join(', ')})`,
+    });
+  }
+
+  async readGPIO() {
+    const r = await this.sendCommand(CMD_READ_GPIO, new Uint8Array(0), { logSummary: 'ReadGPIO' });
+    if (r.length < 3) throw new PN532Error('Short ReadGPIO response');
+    return { p3: r[0], p7: r[1], i0i1: r[2] };
+  }
+
+  async writeGPIO(p3 = null, p7 = null) {
+    const p3b = p3 !== null ? (0x80 | (p3 & 0x3F)) : 0x00;
+    const p7b = p7 !== null ? (0x80 | (p7 & 0x06)) : 0x00;
+    await this.sendCommand(CMD_WRITE_GPIO, new Uint8Array([p3b, p7b]), {
+      logSummary: `WriteGPIO (P3=0x${p3b.toString(16).toUpperCase()}, P7=0x${p7b.toString(16).toUpperCase()})`,
+    });
+  }
+
+  async setSerialBaudRate(baud) {
+    const code = BAUD_RATE_CODES[baud];
+    if (code === undefined) throw new Error(`Unsupported baud rate: ${baud}`);
+    await this.sendCommand(CMD_SET_SERIAL_BAUD_RATE, new Uint8Array([code]), { logSummary: `SetSerialBaudRate (${baud})` });
+    await this.sendAck();
+  }
+
+  async setParameters(flags) {
+    await this.sendCommand(CMD_SET_PARAMETERS, new Uint8Array([flags & 0xFF]), {
+      logSummary: `SetParameters (0x${(flags & 0xFF).toString(16).toUpperCase().padStart(2, '0')})`,
+    });
+  }
+
+  async samConfiguration(mode = 0x01, timeout = 0x14, irq = 0x01) {
+    await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([mode, timeout, irq]), {
+      logSummary: `SAMConfiguration (mode=0x${mode.toString(16)})`,
+    });
+  }
+
+  async powerDown(wakeupEnable = 0x10, generateIrq = null) {
+    const p = generateIrq === null ? new Uint8Array([wakeupEnable]) : new Uint8Array([wakeupEnable, generateIrq]);
+    const r = await this.sendCommand(CMD_POWER_DOWN, p, { logSummary: `PowerDown (wakeup=0x${wakeupEnable.toString(16)})` });
+    return r[0] || 0;
+  }
+
+  // --- RF Communication Commands ---
+  async rfConfiguration(cfgItem, cfgData) {
+    await this.sendCommand(CMD_RF_CONFIGURATION, concatBytes(new Uint8Array([cfgItem]), cfgData), {
+      logSummary: `RFConfiguration (item=0x${cfgItem.toString(16).toUpperCase().padStart(2, '0')}, ${fmtHex(cfgData)})`,
+    });
+    if (cfgItem === 0x01 && cfgData.length) this.rfFieldOn = Boolean(cfgData[0] & 0x01);
+  }
+
+  async setRfField(on, autoRfca = false) {
+    await this.rfConfiguration(0x01, new Uint8Array([(autoRfca ? 0x02 : 0x00) | (on ? 0x01 : 0x00)]));
+  }
+
+  async setMaxRetries(atr = 0xFF, psl = 0x01, passiveActivation = 0x20) {
+    await this.rfConfiguration(0x05, new Uint8Array([atr & 0xFF, psl & 0xFF, passiveActivation & 0xFF]));
+  }
+
+  async rfRegulationTest(txMode) {
+    await this.sendCommand(CMD_RF_REGULATION_TEST, new Uint8Array([txMode & 0xFF]), {
+      expectResponse: false, logSummary: `RFRegulationTest (0x${txMode.toString(16)})`,
+    });
+  }
+
+  // --- Initiator Commands ---
+  async inListPassiveTarget(maxTg = 1, brTy = 0x00, initiatorData = new Uint8Array(0), timeoutMs = 1200) {
+    const r = await this.sendCommand(
+      CMD_IN_LIST_PASSIVE_TARGET,
+      concatBytes(new Uint8Array([maxTg, brTy]), initiatorData),
+      { timeoutMs, logSummary: `InListPassiveTarget (BrTy=0x${brTy.toString(16).padStart(2, '0')})`, category: 'tag' },
+    );
+    if (!r.length || r[0] === 0) return [];
+    const nbTg = r[0];
+    const targets = [];
+    let pos = 1;
+    for (let i = 0; i < nbTg && pos < r.length; i++) {
+      if (brTy === 0x00) {
+        const tg = r[pos];
+        const atqa = r.slice(pos + 1, pos + 3);
+        const sak = r[pos + 3];
+        const uidLen = r[pos + 4];
+        const uid = r.slice(pos + 5, pos + 5 + uidLen);
+        pos += 5 + uidLen;
+        let ats = new Uint8Array(0);
+        if (pos < r.length && (sak & 0x20)) {
+          const atsLen = r[pos];
+          ats = r.slice(pos, pos + atsLen);
+          pos += atsLen;
+        }
+        targets.push({ tg, protocol: 'ISO14443-A', atqa, sak, uid, ats });
+      } else if (brTy === 0x01 || brTy === 0x02) {
+        const tg = r[pos];
+        const polLen = r[pos + 1];
+        const polRes = r.slice(pos + 1, pos + 1 + polLen);
+        pos += 1 + polLen;
+        targets.push({
+          tg, protocol: brTy === 0x01 ? 'FeliCa 212k' : 'FeliCa 424k',
+          uid: polRes.slice(2, 10), pmm: polRes.slice(10, 18), raw: polRes,
+        });
+      } else if (brTy === 0x03) {
+        const tg = r[pos];
+        const atqb = r.slice(pos + 1, pos + 13);
+        pos += 13;
+        const attribLen = pos < r.length ? r[pos] : 0;
+        const attrib = r.slice(pos + 1, pos + 1 + attribLen);
+        pos += 1 + attribLen;
+        targets.push({ tg, protocol: 'ISO14443-B', uid: atqb.slice(1, 5), atqb, attrib });
+      } else if (brTy === 0x04) {
+        const tg = r[pos];
+        const atqa = r.slice(pos + 1, pos + 3);
+        const uid = r.slice(pos + 3, pos + 7);
+        pos += 7;
+        targets.push({ tg, protocol: 'Jewel/Topaz', atqa, uid });
+      } else {
+        targets.push({ tg: r[pos], protocol: `BrTy 0x${brTy.toString(16)}`, raw: r.slice(pos) });
+        break;
+      }
+    }
+    return targets;
+  }
+
+  async inAutoPoll(pollNr = 1, period = 1, types = new Uint8Array([0x00, 0x03, 0x01]), timeoutMs = 2000) {
+    const r = await this.sendCommand(
+      CMD_IN_AUTO_POLL,
+      concatBytes(new Uint8Array([pollNr, period]), types),
+      { timeoutMs, logSummary: `InAutoPoll (${fmtHex(types)})`, category: 'tag' },
+    );
+    if (!r.length || r[0] === 0) return [];
+    const nbTg = r[0];
+    const results = [];
+    let pos = 1;
+    for (let i = 0; i < nbTg && pos + 2 <= r.length; i++) {
+      const type = r[pos];
+      const ln = r[pos + 1];
+      results.push({ type, data: r.slice(pos + 2, pos + 2 + ln) });
+      pos += 2 + ln;
+    }
+    return results;
+  }
+
+  async inDataExchange(tg, data, timeoutMs = 1200) {
+    const r = await this.sendCommand(
+      CMD_IN_DATA_EXCHANGE,
+      concatBytes(new Uint8Array([tg]), data),
+      { timeoutMs, logSummary: `InDataExchange (tg=${tg}, ${fmtHex(data.slice(0, 6))}${data.length > 6 ? '…' : ''})`, category: 'tag' },
+    );
+    if (!r.length) throw new PN532Error('Empty InDataExchange response');
+    return { status: r[0] & 0x3F, data: r.slice(1) };
+  }
+
+  async inCommunicateThru(data, timeoutMs = 1200) {
+    const r = await this.sendCommand(CMD_IN_COMMUNICATE_THRU, data, {
+      timeoutMs, logSummary: `InCommunicateThru (${fmtHex(data.slice(0, 8))})`, category: 'tag',
+    });
+    if (!r.length) throw new PN532Error('Empty InCommunicateThru response');
+    return { status: r[0] & 0x3F, data: r.slice(1) };
+  }
+
+  async inJumpForDEP(actPass = 1, br = 2, next = 0, extra = new Uint8Array(0)) {
+    return this.sendCommand(CMD_IN_JUMP_FOR_DEP, concatBytes(new Uint8Array([actPass, br, next]), extra), { timeoutMs: 2000 });
+  }
+  async inJumpForPSL(actPass = 1, br = 2, next = 0, extra = new Uint8Array(0)) {
+    return this.sendCommand(CMD_IN_JUMP_FOR_PSL, concatBytes(new Uint8Array([actPass, br, next]), extra), { timeoutMs: 2000 });
+  }
+  async inATR(tg, next = 0, extra = new Uint8Array(0)) {
+    return this.sendCommand(CMD_IN_ATR, concatBytes(new Uint8Array([tg, next]), extra));
+  }
+  async inPSL(tg, brIt, brTi) {
+    const r = await this.sendCommand(CMD_IN_PSL, new Uint8Array([tg, brIt, brTi]));
+    return r[0] || 0;
+  }
+  async inSelect(tg) {
+    const r = await this.sendCommand(CMD_IN_SELECT, new Uint8Array([tg]));
+    return r[0] || 0;
+  }
+  async inDeselect(tg = 0) {
+    const r = await this.sendCommand(CMD_IN_DESELECT, new Uint8Array([tg]));
+    return r[0] || 0;
+  }
+  async inRelease(tg = 0) {
+    const r = await this.sendCommand(CMD_IN_RELEASE, new Uint8Array([tg]));
+    return r[0] || 0;
+  }
+
+  // --- Target / Card Emulation Commands ---
+  async tgInitAsTarget({
+    mode = 0x05,
+    mifareParams = new Uint8Array([0x04, 0x00, 0x12, 0x34, 0x56, 0x20]),
+    felicaParams = new Uint8Array([0x01, 0xFE, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xC0, 0xC1, 0xC2, 0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xFF, 0xFF]),
+    nfcid3t = new Uint8Array([0xAA, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]),
+    generalBytes = new Uint8Array(0),
+    historicalBytes = new Uint8Array(0),
+    timeoutMs = 2000,
+  } = {}) {
+    const params = concatBytes(
+      new Uint8Array([mode]),
+      mifareParams.slice(0, 6),
+      felicaParams.slice(0, 18),
+      nfcid3t.slice(0, 10),
+      new Uint8Array([generalBytes.length]), generalBytes,
+      new Uint8Array([historicalBytes.length]), historicalBytes,
+    );
+    const r = await this.sendCommand(CMD_TG_INIT_AS_TARGET, params, {
+      timeoutMs, logSummary: `TgInitAsTarget (mode=0x${mode.toString(16)}, SAK=0x${mifareParams[5].toString(16)})`, category: 'emulation',
+    });
+    if (!r.length) throw new PN532Error('Empty TgInitAsTarget response');
+    return { mode: r[0], initiatorCmd: r.slice(1) };
+  }
+
+  async tgSetGeneralBytes(gb) {
+    const r = await this.sendCommand(CMD_TG_SET_GENERAL_BYTES, gb, { category: 'emulation' });
+    return r[0] || 0;
+  }
+
+  async tgGetData(timeoutMs = 2000) {
+    const r = await this.sendCommand(CMD_TG_GET_DATA, new Uint8Array(0), { timeoutMs, category: 'emulation' });
+    if (!r.length) throw new PN532Error('Empty TgGetData response');
+    return { status: r[0] & 0x3F, data: r.slice(1) };
+  }
+
+  async tgSetData(data, timeoutMs = 2000) {
+    const r = await this.sendCommand(CMD_TG_SET_DATA, data, {
+      timeoutMs, logSummary: `TgSetData (${fmtHex(data.slice(0, 8))}${data.length > 8 ? '…' : ''})`, category: 'emulation',
+    });
+    return r.length ? (r[0] & 0x3F) : 0;
+  }
+
+  async tgSetMetaData(data, timeoutMs = 2000) {
+    const r = await this.sendCommand(CMD_TG_SET_META_DATA, data, { timeoutMs, category: 'emulation' });
+    return r.length ? (r[0] & 0x3F) : 0;
+  }
+
+  async tgGetInitiatorCommand(timeoutMs = 2000) {
+    const r = await this.sendCommand(CMD_TG_GET_INITIATOR_COMMAND, new Uint8Array(0), { timeoutMs, category: 'emulation' });
+    if (!r.length) throw new PN532Error('Empty TgGetInitiatorCommand response');
+    return { status: r[0] & 0x3F, data: r.slice(1) };
+  }
+
+  async tgResponseToInitiator(data, timeoutMs = 2000) {
+    const r = await this.sendCommand(CMD_TG_RESPONSE_TO_INITIATOR, data, { timeoutMs, category: 'emulation' });
+    return r.length ? (r[0] & 0x3F) : 0;
+  }
+
+  async tgGetTargetStatus() {
+    const r = await this.sendCommand(CMD_TG_GET_TARGET_STATUS, new Uint8Array(0), { category: 'emulation' });
+    if (r.length < 2) throw new PN532Error('Short TgGetTargetStatus response');
+    return { state: r[0], brRx: (r[1] >> 4) & 0x07, brTx: r[1] & 0x07 };
+  }
+}

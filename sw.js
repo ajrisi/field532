@@ -1,0 +1,57 @@
+// PN532 NFC Studio Service Worker — enables offline-capable installable PWA
+
+const CACHE_NAME = 'pn532-studio-v2';
+const APP_SHELL = [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './css/studio.css',
+  './js/constants.js',
+  './js/logger.js',
+  './js/pn532.js',
+  './js/transports.js',
+  './js/ndef.js',
+  './js/tags.js',
+  './js/emulator.js',
+  './js/memdocs.js',
+  './js/app.js',
+  './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()),
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  // Never cache local Python serial bridge API calls or SSE streams
+  if (url.pathname.startsWith('/bridge/') || event.request.method !== 'GET') {
+    return;
+  }
+  event.respondWith(
+    caches.match(event.request).then((cached) => {
+      const networkFetch = fetch(event.request)
+        .then((resp) => {
+          if (resp && resp.ok && (url.origin === self.location.origin || url.hostname.includes('jsdelivr'))) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          }
+          return resp;
+        })
+        .catch(() => cached);
+      return cached || networkFetch;
+    }),
+  );
+});

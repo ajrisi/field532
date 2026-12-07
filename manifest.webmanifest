@@ -1,0 +1,29 @@
+{
+  "name": "PN532 NFC Studio",
+  "short_name": "PN532 Studio",
+  "description": "Complete browser & desktop NFC studio for NXP PN532 USB readers — Read, Write, Clone, Emulate, NDEF Editor, Self-Documenting Memory Explorer & Terminal.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#f97316",
+  "categories": ["utilities", "developer"],
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

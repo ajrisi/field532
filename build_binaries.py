@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""
+Build a single-file standalone executable for the current OS/architecture
+baking Python + pyserial + the complete PN532 NFC Studio web UI together.
+
+Usage:
+    python3 build_binaries.py
+
+Produces:
+    dist/pn532-studio-<os>-<arch>[.exe]
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+def target_name() -> str:
+    sys_name = platform.system().lower()
+    if sys_name == "darwin":
+        os_tag = "macos"
+    elif sys_name == "windows":
+        os_tag = "windows"
+    else:
+        os_tag = "linux"
+
+    arch = platform.machine().lower()
+    if arch in ("amd64", "x86_64"):
+        arch_tag = "x86_64"
+    elif arch in ("arm64", "aarch64"):
+        arch_tag = "arm64"
+    else:
+        arch_tag = arch
+    return f"pn532-studio-{os_tag}-{arch_tag}"
+
+
+def main() -> int:
+    sep = ";" if os.name == "nt" else ":"
+    name = target_name()
+
+    assets = [
+        ("index.html", "web"),
+        ("manifest.webmanifest", "web"),
+        ("sw.js", "web"),
+        ("css", "web/css"),
+        ("js", "web/js"),
+        ("icons", "web/icons"),
+    ]
+
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--onefile",
+        "--clean",
+        "--noconfirm",
+        "--name", name,
+        "--distpath", os.path.join(ROOT, "dist"),
+        "--workpath", os.path.join(ROOT, "build"),
+        "--specpath", os.path.join(ROOT, "build"),
+        "--hidden-import", "serial.tools.list_ports",
+    ]
+    for src, dst in assets:
+        cmd.extend(["--add-data", f"{os.path.join(ROOT, src)}{sep}{dst}"])
+    cmd.append(os.path.join(ROOT, "pn532_bridge.py"))
+
+    env = os.environ.copy()
+    env.setdefault("PYINSTALLER_CONFIG_DIR", os.path.join(ROOT, "build", "pyi_cache"))
+    print("Running:", " ".join(cmd))
+    subprocess.run(cmd, check=True, env=env)
+    ext = ".exe" if os.name == "nt" else ""
+    out = os.path.join(ROOT, "dist", name + ext)
+    print(f"\nBuilt standalone executable: {out} ({os.path.getsize(out):,} bytes)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

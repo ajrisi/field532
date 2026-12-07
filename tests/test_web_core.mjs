@@ -1,0 +1,278 @@
+// Comprehensive Automated Test Suite for PN532 NFC Studio (JS Core)
+// Run with: node --test tests/test_web_core.mjs
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
+import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
+import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
+import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from '../js/ndef.js';
+import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from '../js/tags.js';
+import { CardEmulator } from '../js/emulator.js';
+import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
+
+describe('PN532 HSU Framing', () => {
+  it('builds and parses normal frames', () => {
+    const frame = buildPn532Frame(new Uint8Array([0x02]));
+    assert.deepEqual(frame, new Uint8Array([0x00, 0x00, 0xFF, 0x02, 0xFE, 0xD4, 0x02, 0x2A, 0x00]));
+    const parsed = parsePn532Frame(frame);
+    assert.equal(parsed.tfi, 0xD4);
+    assert.deepEqual(parsed.payload, new Uint8Array([0x02]));
+  });
+
+  it('builds and parses extended frames (>255 bytes)', () => {
+    const big = new Uint8Array(257);
+    big[0] = 0x40;
+    for (let i = 1; i < 257; i++) big[i] = i & 0xFF;
+    const frame = buildPn532Frame(big);
+    assert.equal(frame[3], 0xFF);
+    assert.equal(frame[4], 0xFF);
+    const parsed = parsePn532Frame(frame);
+    assert.deepEqual(parsed.payload, big);
+  });
+
+  it('rejects bad LCS and DCS checksums', () => {
+    const frame = buildPn532Frame(new Uint8Array([0x02]));
+    const badLcs = new Uint8Array(frame); badLcs[4] ^= 0x01;
+    assert.throws(() => parsePn532Frame(badLcs), PN532Error);
+    const badDcs = new Uint8Array(frame); badDcs[badDcs.length - 2] ^= 0x01;
+    assert.throws(() => parsePn532Frame(badDcs), PN532Error);
+  });
+});
+
+describe('NDEF Codec (All 15 NFC Tools Pro Record Types)', () => {
+  it('round-trips every record type cleanly', () => {
+    const records = [
+      { kind: 'text', lang: 'en', encoding: 'utf-8', text: 'Hello Web Serial!', id: 'r1' },
+      { kind: 'text', lang: 'ja', encoding: 'utf-16', text: 'こんにちは' },
+      { kind: 'uri', prefix: 'https://', uri: 'example.com/nfc?x=1' },
+      { kind: 'smart_poster', uri: 'https://wakdev.com', title: 'NFC Tools', lang: 'en', action: '0', mime_type: 'text/html' },
+      { kind: 'wifi', ssid: 'HomeNet', password: 'SecretPassword!', auth: 'wpa2_personal', encryption: 'aes', mac: 'AA:BB:CC:DD:EE:FF' },
+      { kind: 'vcard', name: 'Ada Lovelace', org: 'Engine Co', title: 'CTO', phone: '+15551234567', email: 'ada@example.com', url: 'https://example.com', address: '123 Main', note: 'Hi' },
+      { kind: 'calendar', title: 'NFC Demo', start: '20261207T120000Z', end: '20261207T130000Z', location: 'Lab', description: 'Bring tags' },
+      { kind: 'email', to: 'hi@example.com', subject: 'Hello', body: 'World' },
+      { kind: 'tel', number: '+15559876543' },
+      { kind: 'sms', number: '+15551112222', body: 'Ping!' },
+      { kind: 'geo', lat: '37.7749', lon: '-122.4194', query: 'SF' },
+      { kind: 'bluetooth', mac: '11:22:33:44:55:66', name: 'Speaker', cod: '240404' },
+      { kind: 'aar', package: 'com.spotify.music' },
+      { kind: 'mime', mime_type: 'application/json', payload: '{"a":1}', as_hex: false },
+      { kind: 'external', ext_type: 'example.com:sensor', payload: '22C', as_hex: false },
+      { kind: 'raw', tnf: 5, type_str: '', payload_hex: 'DE AD BE EF' },
+    ];
+    const encoded = encodeRecords(records);
+    const decoded = decodeRecords(encoded);
+    assert.equal(decoded.length, records.length);
+    assert.equal(decoded[0].text, 'Hello Web Serial!');
+    assert.equal(decoded[0].id, 'r1');
+    assert.equal(decoded[1].text, 'こんにちは');
+    assert.equal(decoded[2].full_uri, 'https://example.com/nfc?x=1');
+    assert.equal(decoded[3].title, 'NFC Tools');
+    assert.equal(decoded[4].ssid, 'HomeNet');
+    assert.equal(decoded[4].password, 'SecretPassword!');
+    assert.equal(decoded[5].name, 'Ada Lovelace');
+    assert.ok(decoded[5].raw_text.includes('BEGIN:VCARD'));
+    assert.equal(decoded[6].title, 'NFC Demo');
+    assert.ok(decoded[6].raw_text.includes('BEGIN:VCALENDAR'));
+    assert.equal(decoded[7].to, 'hi@example.com');
+    assert.equal(decoded[8].number, '+15559876543');
+    assert.equal(decoded[9].body, 'Ping!');
+    assert.equal(decoded[10].lat, '37.7749');
+    assert.equal(decoded[11].mac, '11:22:33:44:55:66');
+    assert.equal(decoded[12].package, 'com.spotify.music');
+    assert.equal(decoded[13].payload, '{"a":1}');
+    assert.equal(decoded[14].payload, '22C');
+    assert.equal(decoded[15].payload_hex, 'DE AD BE EF');
+  });
+
+  it('handles >255B NDEF with 3-byte TLV length', () => {
+    const big = 'X'.repeat(310);
+    const ndef = encodeRecords([{ kind: 'text', lang: 'en', text: big }]);
+    const tlv = wrapNdefTlv(ndef);
+    assert.equal(tlv[0], 0x03);
+    assert.equal(tlv[1], 0xFF);
+    const unwrapped = unwrapNdefTlv(tlv);
+    assert.equal(decodeRecords(unwrapped)[0].text, big);
+  });
+});
+
+describe('Tag Operations, Cloning, Password, Lock Safety & Flipper .nfc', () => {
+  async function setup() {
+    const transport = new MockPN532Transport(new MockNTAG215(parseHex('04112233445566')));
+    const drv = new PN532Driver();
+    await drv.connect(transport);
+    const mgr = new TagManager(drv);
+    return { transport, drv, mgr };
+  }
+
+  it('writes, reads, reorders, diffs, and exports/imports Flipper .nfc', async () => {
+    const { mgr } = await setup();
+    const recs = [
+      { kind: 'uri', prefix: 'https://', uri: 'github.com' },
+      { kind: 'text', lang: 'en', text: 'Second' },
+    ];
+    const wr = await mgr.writeNdef(recs, { verify: true });
+    assert.equal(wr.verified, true);
+    const tag1 = await mgr.readTag();
+    assert.equal(tag1.chip, 'NTAG215');
+    assert.equal(tag1.records[0].full_uri, 'https://github.com');
+    assert.equal(tag1.records[1].text, 'Second');
+
+    // Flipper .nfc export & import round-trip
+    const flipperText = exportFlipperNfc(tag1);
+    assert.ok(flipperText.includes('Filetype: Flipper NFC device'));
+    const imported = importFlipperNfc(flipperText);
+    assert.equal(imported.records.length, 2);
+    assert.equal(imported.records[0].full_uri, 'https://github.com');
+
+    // Reorder & diff
+    await mgr.writeNdef([recs[1], recs[0]], { verify: true });
+    const tag2 = await mgr.readTag();
+    assert.equal(tag2.records[0].text, 'Second');
+    const diff = diffTags(tag1, tag2);
+    assert.equal(diff.sameNdef, false);
+    assert.ok(diff.pageDiffs.length > 0);
+  });
+
+  it('clones NDEF and full user memory onto blank tags', async () => {
+    const { transport, mgr } = await setup();
+    await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Clone me!' }]);
+    const src = await mgr.readTag();
+
+    transport.tag = new MockNTAG215(parseHex('04AABBCCDDEEFF'));
+    const r1 = await mgr.cloneTag(src, { mode: 'ndef' });
+    assert.equal(r1.verified, true);
+    const t2 = await mgr.readTag();
+    assert.equal(t2.records[0].text, 'Clone me!');
+
+    transport.tag = new MockNTAG215(parseHex('04998877665544'));
+    const r2 = await mgr.cloneTag(src, { mode: 'full' });
+    assert.equal(r2.pages_written, 126);
+    const t3 = await mgr.readTag();
+    assert.equal(t3.ndef_hex, src.ndef_hex);
+  });
+
+  it('enforces password protection lifecycle and lock safety guards', async () => {
+    const { mgr } = await setup();
+    await mgr.setPassword('12345678', 'CAFE', { auth0: 4, protectRead: false });
+    assert.equal((await mgr.readTag()).password_protected, true);
+
+    await assert.rejects(() => mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Blocked' }]), PN532Error);
+    const ok = await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Allowed' }], { passwordHex: '12345678' });
+    assert.equal(ok.verified, true);
+
+    await mgr.removePassword('12345678');
+    assert.equal((await mgr.readTag()).password_protected, false);
+
+    // Lock safety guards
+    await assert.rejects(() => mgr.lockTag({ confirmIrreversible: false, confirmPhrase: 'LOCK' }), PN532Error);
+    await assert.rejects(() => mgr.lockTag({ confirmIrreversible: true, confirmPhrase: 'NOPE' }), PN532Error);
+    assert.equal((await mgr.readTag()).locked, false);
+
+    // Explicit lock on mock tag
+    await mgr.lockTag({ confirmIrreversible: true, confirmPhrase: 'LOCK' });
+    assert.equal((await mgr.readTag()).locked, true);
+    await assert.rejects(() => mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Nope' }]), PN532Error);
+  });
+
+  it('reads a tag then emulates it as a Type 4 Tag (full APDU session)', async () => {
+    const { drv, mgr } = await setup();
+    await mgr.writeNdef([
+      { kind: 'uri', prefix: 'https://', uri: 'example.org/emulated' },
+      { kind: 'text', lang: 'en', text: 'Emulated!' },
+    ]);
+    const tag = await mgr.readTag();
+    const ndefBytes = parseHex(tag.ndef_hex);
+
+    const emu = new CardEmulator(drv);
+    emu.ndefBytes = ndefBytes;
+    const state = { selected: null };
+    assert.ok(equalBytes(emu.handleApdu(parseHex('00A4040007D276000085010100'), state), parseHex('9000')));
+    assert.ok(equalBytes(emu.handleApdu(parseHex('00A4000C02E103'), state), parseHex('9000')));
+    const cc = emu.handleApdu(parseHex('00B000000F'), state);
+    assert.equal(cc[9], 0xE1);
+    assert.equal(cc[10], 0x04);
+    assert.ok(equalBytes(emu.handleApdu(parseHex('00A4000C02E104'), state), parseHex('9000')));
+    const nl = emu.handleApdu(parseHex('00B0000002'), state);
+    const nlen = (nl[0] << 8) | nl[1];
+    assert.equal(nlen, ndefBytes.length);
+    const payloadResp = emu.handleApdu(new Uint8Array([0x00, 0xB0, 0x00, 0x02, nlen]), state);
+    const recs = decodeRecords(payloadResp.slice(0, -2));
+    assert.equal(recs[0].full_uri, 'https://example.org/emulated');
+    assert.equal(recs[1].text, 'Emulated!');
+    // Read-only rejects UPDATE BINARY
+    assert.ok(equalBytes(emu.handleApdu(parseHex('00D60000020000'), state), parseHex('6982')));
+  });
+
+  it('supports hardware commands (Diagnose, Register, GPIO, RF, AutoPoll)', async () => {
+    const { drv } = await setup();
+    assert.deepEqual(await drv.diagnose(0x00, new Uint8Array([0xAA, 0xBB])), new Uint8Array([0x00, 0xAA, 0xBB]));
+    await drv.writeRegister([[0x6302, 0x42]]);
+    assert.equal((await drv.readRegister([0x6302]))[0x6302], 0x42);
+    await drv.writeGPIO(0x05, null);
+    assert.equal((await drv.readGPIO()).p3, 0x05);
+    await drv.setRfField(false);
+    assert.equal(drv.rfFieldOn, false);
+    const poll = await drv.inAutoPoll();
+    assert.equal(poll.length, 1);
+    assert.ok(drv.log.entries.some((e) => e.txHex && e.rxHex));
+  });
+});
+
+describe('Self-Documenting Memory Byte & Bit Inspector', () => {
+  it('documents NTAG215 UID/BCC, Static Lock, CC, Dynamic Lock, CFG0/CFG1, PWD/PACK bit-by-bit', async () => {
+    const transport = new MockPN532Transport(new MockNTAG215(parseHex('04112233445566')));
+    const drv = new PN532Driver();
+    await drv.connect(transport);
+    const mgr = new TagManager(drv);
+    const tag = await mgr.readTag();
+
+    // Page 0 Byte 0 (NXP) & Byte 3 (BCC0 valid)
+    const p0b0 = describeType2Byte(tag, 0, 0);
+    assert.ok(p0b0.byteDesc.includes('NXP'));
+    const p0b3 = describeType2Byte(tag, 0, 3);
+    assert.ok(p0b3.byteDesc.includes('VALID'));
+
+    // Page 2 Byte 2 (Static Lock0: 8 bit rows)
+    const lock0 = describeType2Byte(tag, 2, 2);
+    assert.equal(lock0.bits.length, 8);
+    assert.equal(lock0.bits[4].name, 'L_CC');
+
+    // Page 3 Byte 2 (CC2 = 0x3E = 496 bytes) & Byte 3 (CC3 read/write nibbles)
+    const cc2 = describeType2Byte(tag, 3, 2);
+    assert.ok(cc2.byteDesc.includes('496'));
+    const cc3 = describeType2Byte(tag, 3, 3);
+    assert.equal(cc3.bits.length, 2);
+
+    // Page 131 Byte 3 (AUTH0 = 0xFF -> disabled) & Page 132 Byte 0 (ACCESS bitfields)
+    const auth0 = describeType2Byte(tag, 131, 3);
+    assert.ok(auth0.byteDesc.includes('DISABLED'));
+    const access = describeType2Byte(tag, 132, 0);
+    assert.ok(access.bits.some((b) => b.name === 'PROT'));
+    assert.ok(access.bits.some((b) => b.name === 'CFGLCK'));
+    assert.ok(access.bits.some((b) => b.name === 'AUTHLIM'));
+  });
+
+  it('decodes MIFARE Classic Block 0 and Sector Trailer C1/C2/C3 access bits', () => {
+    const fakeMifare = {
+      chip: 'MIFARE Classic 1K',
+      sectors: [{
+        sector: 0,
+        authed: true,
+        blocks: [
+          { block: 0, hex: '04 11 22 33 04 08 04 00 00 00 00 00 00 00 00 00', is_trailer: false },
+          { block: 3, hex: '00 00 00 00 00 00 FF 07 80 69 FF FF FF FF FF FF', is_trailer: true },
+        ],
+      }],
+    };
+    const sak = describeMifareClassicByte(fakeMifare, 0, 0, 5);
+    assert.ok(sak.byteDesc.includes('MIFARE Classic 1K'));
+
+    const trailer = describeMifareClassicByte(fakeMifare, 0, 3, 6);
+    assert.ok(trailer.byteDesc.includes('VALID'));
+    assert.equal(trailer.bits.length, 4);
+    assert.equal(trailer.bits[0].val, '000');
+    assert.equal(trailer.bits[3].val, '001');
+  });
+});

@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="en" x-data="pn532App()" x-init="init()" :class="dark ? 'dark' : ''">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PN532 NFC Studio</title>
+<meta name="theme-color" content="#f97316">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/studio.css">
+<script type="module" src="js/app.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>
+</head>
+<body>
+
+<!-- TOP BAR -->
+<div class="topbar">
+  <div class="brand">
+    <div class="brand-badge">NFC</div>
+    <div>
+      <div>PN532 NFC Studio</div>
+      <div style="font-size:11px;font-weight:500;color:var(--muted)"
+           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'Connect via Chrome Web Serial, Python Bridge, or Simulator'"></div>
+    </div>
+  </div>
+  <div class="row">
+    <select x-model="transportMode" :disabled="connected">
+      <option value="webserial" x-text="webSerialSupported ? '🔌 Chrome Web Serial (Direct USB)' : '🔌 Web Serial (Chrome/Edge only)'"></option>
+      <option value="bridge" x-text="bridgeAvailable ? '🐍 Local Python Bridge (Ready)' : '🐍 Local Python Bridge (Not running)'"></option>
+      <option value="mock">🧪 Simulator Mode (No Hardware)</option>
+    </select>
+    <select x-show="transportMode==='bridge' && bridgePorts.length" x-model="selectedBridgePort" :disabled="connected" style="max-width:200px">
+      <option value="">Auto-detect port</option>
+      <template x-for="p in bridgePorts" :key="p.device">
+        <option :value="p.device" x-text="p.device"></option>
+      </template>
+    </select>
+    <select x-model.number="baudrate" :disabled="connected" style="width:98px">
+      <option value="115200">115200</option>
+      <option value="9600">9600</option>
+      <option value="57600">57600</option>
+      <option value="230400">230400</option>
+    </select>
+    <button class="btn-primary" @click="connected ? disconnect() : connect()" :disabled="busy" x-text="connected ? 'Disconnect' : 'Connect'"></button>
+    <span class="pill" :class="connected ? 'pill-green' : 'pill-red'" x-text="connected ? '● Online' : '○ Offline'"></span>
+    <span class="pill pill-purple" x-show="emulation.running">◉ Emulating</span>
+    <button class="btn-sm btn-blue" x-show="installPrompt" @click="installPwa()">⬇ Install App</button>
+    <button class="btn-sm" @click="dark = !dark" x-text="dark ? '☀ Light' : '☾ Dark'"></button>
+  </div>
+</div>
+
+<!-- TABS -->
+<div class="tabs">
+  <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'">📖 Read</button>
+  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'">✏️ Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'">🧬 Clone &amp; Other</button>
+  <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'">📡 Emulate</button>
+  <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'">⌨️ Terminal</button>
+  <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'">📜 Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'">⚙️ Hardware</button>
+</div>
+
+<div class="container">
+
+  <!-- ==================== READ TAB ==================== -->
+  <div x-show="tab==='read'">
+    <div class="card">
+      <h3>
+        <span>Scan &amp; Inspect Tag</span>
+        <div class="row">
+          <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
+          <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono">
+          <label class="btn btn-sm" style="margin:0">⬆ Import .nfc<input type="file" accept=".nfc,.txt" @change="importFlipperFile($event)" style="display:none"></label>
+          <button class="btn-primary" @click="readTag()" :disabled="!connected || busy">
+            <span x-text="busy ? 'Scanning…' : '📶 Tap &amp; Read Tag'"></span>
+          </button>
+        </div>
+      </h3>
+
+      <template x-if="!lastTag">
+        <div class="muted" style="padding:28px 0;text-align:center">
+          Connect your PN532 (or switch to <b>Simulator Mode</b> to try it immediately), tap a tag, and click <b>Tap &amp; Read Tag</b>.
+        </div>
+      </template>
+
+      <template x-if="lastTag">
+        <div>
+          <div class="row" style="margin-bottom:12px">
+            <span class="pill pill-blue" x-text="lastTag.chip"></span>
+            <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? '🔒 Read-Only (Locked)' : '🔓 Writable'"></span>
+            <span class="pill pill-amber" x-show="lastTag.password_protected">🔑 Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
+            <span style="flex:1"></span>
+            <button class="btn-sm btn-blue" @click="loadTagToWrite()">✏️ Edit in Write</button>
+            <button class="btn-sm btn-green" @click="emulateLastTag()">📡 Emulate</button>
+            <button class="btn-sm" @click="tab='clone'">🧬 Clone</button>
+            <button class="btn-sm" @click="pinForCompare()">⚖ Pin for Diff</button>
+            <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
+            <button class="btn-sm" @click="exportFlipper()">⬇ Flipper .nfc</button>
+            <button class="btn-sm" @click="exportTagJson()">⬇ JSON</button>
+          </div>
+
+          <div class="grid-kv">
+            <div class="kv"><div class="kv-label">UID / Serial</div><div class="kv-val" x-text="lastTag.uid || '—'"></div></div>
+            <div class="kv"><div class="kv-label">Protocol</div><div class="kv-val" x-text="lastTag.protocol"></div></div>
+            <div class="kv"><div class="kv-label">ATQA / SAK</div><div class="kv-val" x-text="(lastTag.atqa || '—') + ' / ' + (lastTag.sak || '—')"></div></div>
+            <div class="kv"><div class="kv-label">Memory Used</div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
+            <div class="kv"><div class="kv-label">Capability Container</div><div class="kv-val" x-text="lastTag.cc_hex || '—'"></div></div>
+            <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label">NFC Tap Counter</div><div class="kv-val" x-text="lastTag.counter"></div></div>
+          </div>
+
+          <!-- Tag Diff Result -->
+          <div class="kv" style="margin-top:12px" x-show="tagDiff">
+            <div class="kv-label">Tag Diff (<span x-text="compareTag ? compareTag.uid : ''"></span> vs <span x-text="lastTag.uid"></span>)</div>
+            <div style="font-size:12px;margin-bottom:6px" x-text="tagDiff ? (tagDiff.sameNdef ? 'NDEF payloads are identical.' : 'NDEF payloads differ.') + ' (' + tagDiff.pageDiffs.length + ' differing page(s))' : ''"></div>
+            <template x-for="d in (tagDiff ? tagDiff.pageDiffs.slice(0, 20) : [])" :key="d.page">
+              <div class="mono" style="font-size:11.5px" x-text="'Page ' + d.page + ':  ' + d.a + '  →  ' + d.b"></div>
+            </template>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- Decoded NDEF Records (Click to Expand) -->
+    <div class="card" x-show="lastTag">
+      <h3>
+        <span>NDEF Records (<span x-text="lastTag ? lastTag.records.length : 0"></span>) <span class="muted" style="font-size:11.5px;font-weight:500">— click any record to inspect full contents</span></span>
+        <span class="mono muted" style="font-size:12px" x-show="lastTag && lastTag.ndef_hex" x-text="lastTag ? (lastTag.used_bytes + 'B NDEF') : ''"></span>
+      </h3>
+      <template x-if="lastTag && lastTag.records.length === 0">
+        <div class="muted">No NDEF records found on this tag.</div>
+      </template>
+      <template x-for="(r, idx) in (lastTag ? lastTag.records : [])" :key="idx">
+        <div class="rec-expand-wrap">
+          <div class="rec-expand-head" @click="toggleRecordExpand(idx)">
+            <div class="rec-icon" x-text="recordMeta(r.kind).icon"></div>
+            <div class="rec-body">
+              <div class="rec-title">
+                <span x-text="recordMeta(r.kind).label"></span>
+                <span class="pill pill-blue" style="margin-left:6px" x-text="r.type_str || ('TNF ' + r.tnf)"></span>
+                <span class="muted" style="font-size:11px;margin-left:6px" x-text="r.byte_len + 'B'"></span>
+              </div>
+              <div class="rec-sub" x-text="r.summary"></div>
+            </div>
+            <button class="btn-sm" @click.stop="copyText(r.full_uri || r.raw_text || r.summary)">Copy</button>
+            <span class="muted" style="font-size:13px" x-text="expandedRecords[idx] ? '▾' : '▸'"></span>
+          </div>
+
+          <div class="rec-expand-body" x-show="expandedRecords[idx]">
+            <div class="rec-detail-grid">
+              <template x-for="[k, v] in recordDetailRows(r)" :key="k">
+                <div style="display:contents">
+                  <div class="rec-detail-key" x-text="k"></div>
+                  <div class="rec-detail-val">
+                    <template x-if="k === 'Full URI' || k === 'URL' || k === 'Website'">
+                      <a :href="v" target="_blank" rel="noopener" style="color:var(--blue)" x-text="v"></a>
+                    </template>
+                    <template x-if="k !== 'Full URI' && k !== 'URL' && k !== 'Website'">
+                      <span x-text="v"></span>
+                    </template>
+                  </div>
+                  <button class="btn-sm" @click="copyText(v)">Copy</button>
+                </div>
+              </template>
+            </div>
+
+            <div class="row" style="font-size:11.5px;color:var(--muted);margin-bottom:4px">
+              <span x-text="'TNF: 0x0' + r.tnf + ' (' + (r.tnf_name || '') + ')'"></span>
+              <span>·</span>
+              <span class="mono" x-text="'Type: ' + (r.type_str || '(none)')"></span>
+              <span>·</span>
+              <span x-text="r.byte_len + ' payload bytes'"></span>
+            </div>
+
+            <template x-if="r.raw_text || r.raw_utf8">
+              <div>
+                <div class="row" style="justify-content:space-between;margin-top:6px">
+                  <span style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Raw Saved Text</span>
+                  <button class="btn-sm" @click="copyText(r.raw_text || r.raw_utf8)">Copy Raw Text</button>
+                </div>
+                <div class="rec-raw-box" x-text="r.raw_text || r.raw_utf8"></div>
+              </div>
+            </template>
+
+            <div style="margin-top:8px">
+              <div class="row" style="justify-content:space-between">
+                <span style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase">Raw Payload Bytes (Hex)</span>
+                <button class="btn-sm" @click="copyText(r.raw_hex)">Copy Hex</button>
+              </div>
+              <div class="rec-raw-box" x-text="r.raw_hex || '(empty)'"></div>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- Self-Documenting Memory Explorer -->
+    <div class="card" x-show="lastTag && (lastTag.pages.length || lastTag.sectors.length)">
+      <h3>
+        <span>Self-Documenting Memory Explorer <span class="muted" style="font-size:11.5px;font-weight:500">— hover over any page or hex byte to inspect bit-by-bit (click to pin)</span></span>
+        <div class="row" style="font-size:11.5px">
+          <span class="reg-uid">■ UID</span>
+          <span class="reg-lock">■ Lock</span>
+          <span class="reg-cc">■ CC</span>
+          <span>■ User</span>
+          <span class="reg-config">■ Config/PWD</span>
+        </div>
+      </h3>
+
+      <div class="mem-split">
+        <!-- Left: Pages or Sectors Table -->
+        <div>
+          <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.pages.length">
+            <table class="mem-table">
+              <thead><tr><th>Page</th><th>Bytes (Hover / Click)</th><th>ASCII</th><th>Region</th><th></th></tr></thead>
+              <tbody>
+                <template x-for="p in (lastTag ? lastTag.pages : [])" :key="p.page">
+                  <tr :class="'reg-' + p.region" @mouseenter="inspectType2(p.page, null)">
+                    <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
+                    <td>
+                      <template x-if="editPageNum === p.page">
+                        <input type="text" x-model="editPageHex" class="mono" style="width:125px;padding:2px 6px">
+                      </template>
+                      <template x-if="editPageNum !== p.page">
+                        <span>
+                          <template x-for="(bHex, bi) in hexBytes(p.hex)" :key="bi">
+                            <span class="byte-pill"
+                                  @mouseenter.stop="inspectType2(p.page, bi)"
+                                  @click.stop="inspectType2(p.page, bi, true)"
+                                  x-text="bHex"></span>
+                          </template>
+                          <span x-show="!hexBytes(p.hex).length" x-text="p.hex"></span>
+                        </span>
+                      </template>
+                    </td>
+                    <td x-text="p.ascii"></td>
+                    <td x-text="p.region"></td>
+                    <td>
+                      <template x-if="p.region === 'user' && editPageNum !== p.page">
+                        <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected">Edit</button>
+                      </template>
+                      <template x-if="editPageNum === p.page">
+                        <span class="row">
+                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)">Save</button>
+                          <button class="btn-sm" @click="editPageNum = null">Cancel</button>
+                        </span>
+                      </template>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+
+          <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.sectors.length">
+            <template x-for="s in (lastTag ? lastTag.sectors : [])" :key="s.sector">
+              <div style="margin-bottom:10px">
+                <div style="font-weight:700;font-size:12px;margin-bottom:4px" x-text="'Sector ' + s.sector + (s.authed ? ' (Key A: ' + s.key_a + ')' : ' (Locked / Unknown Key)')"></div>
+                <table class="mem-table" x-show="s.blocks.length">
+                  <template x-for="b in s.blocks" :key="b.block">
+                    <tr :class="b.is_trailer ? 'reg-config' : ''" @mouseenter="inspectMifare(s.sector, b.block, null)">
+                      <td style="width:58px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)" x-text="'Blk ' + b.block"></td>
+                      <td>
+                        <template x-for="(bHex, bi) in hexBytes(b.hex)" :key="bi">
+                          <span class="byte-pill"
+                                @mouseenter.stop="inspectMifare(s.sector, b.block, bi)"
+                                @click.stop="inspectMifare(s.sector, b.block, bi, true)"
+                                x-text="bHex"></span>
+                        </template>
+                      </td>
+                      <td x-text="b.ascii"></td>
+                    </tr>
+                  </template>
+                </table>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <!-- Right: Live Self-Documenting Byte & Bit Inspector Box -->
+        <div class="inspector-box">
+          <template x-if="!inspected">
+            <div class="muted" style="padding:18px 0;text-align:center">Hover over any page or hex byte to see its exact specification meaning and live bit breakdown.</div>
+          </template>
+          <template x-if="inspected">
+            <div>
+              <h4>
+                <span x-text="inspected.title"></span>
+                <button class="btn-sm" x-show="inspectPinned" @click="inspectPinned=false">📌 Unpin</button>
+              </h4>
+              <p class="muted" style="margin:0 0 10px;font-size:12px" x-text="inspected.pageDesc"></p>
+
+              <div class="kv" style="margin-bottom:8px">
+                <div class="kv-label" x-text="inspected.byteName"></div>
+                <div class="row" style="justify-content:space-between;margin-bottom:4px">
+                  <span class="kv-val" x-text="inspected.hex"></span>
+                  <span class="mono muted" style="font-size:11.5px" x-show="inspected.bin" x-text="'bin ' + inspected.bin + '  (dec ' + inspected.dec + ')'"></span>
+                </div>
+                <div style="font-size:12.5px" x-text="inspected.byteDesc"></div>
+              </div>
+
+              <template x-if="inspected.bits && inspected.bits.length">
+                <table class="bit-table">
+                  <thead><tr><th>Bit(s)</th><th>Field</th><th>Val</th><th>Meaning on this Card</th></tr></thead>
+                  <tbody>
+                    <template x-for="(row, bi) in inspected.bits" :key="bi">
+                      <tr :class="row.active && 'bit-on'">
+                        <td class="mono" style="white-space:nowrap" x-text="row.bits"></td>
+                        <td class="mono" style="font-weight:700" x-text="row.name"></td>
+                        <td class="mono" x-text="row.val"></td>
+                        <td x-text="row.meaning"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </template>
+            </div>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== WRITE TAB ==================== -->
+  <div x-show="tab==='write'">
+    <div class="card">
+      <h3>
+        <span>Add an NDEF Record</span>
+        <div class="row">
+          <button class="btn-sm" @click="saveTemplate()">⬇ Save JSON</button>
+          <button class="btn-sm" @click="exportRawNdef()" :disabled="!writeRecords.length">⬇ Raw .ndef</button>
+          <label class="btn btn-sm" style="margin:0">⬆ Load JSON<input type="file" accept=".json" @change="loadTemplate($event)" style="display:none"></label>
+          <button class="btn-sm" @click="writeRecords=[]; updateNdefSize()" x-show="writeRecords.length">Clear All</button>
+        </div>
+      </h3>
+      <div class="picker-grid">
+        <template x-for="rt in recordTypes" :key="rt.kind">
+          <button class="picker-btn" @click="openNewRecord(rt.kind)">
+            <span style="font-size:18px" x-text="rt.icon"></span>
+            <span style="font-weight:700;font-size:12.5px" x-text="rt.label"></span>
+            <span style="font-size:11px;color:var(--muted)" x-text="rt.hint"></span>
+          </button>
+        </template>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Tag Record Layout (Drag to Reorder)</span>
+        <div class="row">
+          <span class="mono muted" style="font-size:12px" x-text="ndefSize.ndef_bytes + 'B NDEF (' + ndefSize.tlv_bytes + 'B on tag)'"></span>
+          <select x-model.number="targetCapacity" style="font-size:12px;padding:4px 8px">
+            <option value="144">NTAG213 (144B)</option>
+            <option value="504">NTAG215 (504B)</option>
+            <option value="888">NTAG216 (888B)</option>
+            <option value="48">Ultralight (48B)</option>
+          </select>
+        </div>
+      </h3>
+      <div class="bar-wrap" style="margin-bottom:12px">
+        <div class="bar-fill" :style="'width:' + Math.min(100, (ndefSize.tlv_bytes / targetCapacity) * 100) + '%;background:' + (ndefSize.tlv_bytes > targetCapacity ? 'var(--red)' : 'var(--accent)')"></div>
+      </div>
+
+      <template x-if="writeRecords.length === 0">
+        <div class="muted" style="padding:24px 0;text-align:center">No records yet — click any record type above to add one, or load records from the Read tab.</div>
+      </template>
+
+      <template x-for="(r, idx) in writeRecords" :key="r._uid">
+        <div class="rec-card"
+             draggable="true"
+             @dragstart="dragIdx = idx"
+             @dragover.prevent="dragOverIdx = idx"
+             @dragleave="dragOverIdx = -1"
+             @drop.prevent="dropRecord(idx)"
+             :class="dragOverIdx === idx && 'drag-over'">
+          <span class="muted" style="cursor:grab;font-size:16px">⠿</span>
+          <div class="rec-icon" x-text="recordMeta(r.kind).icon"></div>
+          <div class="rec-body">
+            <div class="rec-title" x-text="(idx + 1) + '. ' + recordMeta(r.kind).label"></div>
+            <div class="rec-sub" x-text="recordPreview(r)"></div>
+          </div>
+          <div class="row">
+            <button class="btn-sm" @click="moveRecord(idx, -1)" :disabled="idx === 0">↑</button>
+            <button class="btn-sm" @click="moveRecord(idx, 1)" :disabled="idx === writeRecords.length - 1">↓</button>
+            <button class="btn-sm" @click="openEditRecord(idx)">Edit</button>
+            <button class="btn-sm" @click="duplicateRecord(idx)">Dup</button>
+            <button class="btn-sm" @click="removeRecord(idx)" style="color:var(--red)">✕</button>
+          </div>
+        </div>
+      </template>
+
+      <div class="row" style="margin-top:14px;justify-content:space-between">
+        <div class="row">
+          <input type="text" x-model="writePassword" placeholder="Optional PWD (8 hex)" style="width:165px" class="mono">
+          <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="writeVerify"> Verify read-back</label>
+        </div>
+        <div class="row">
+          <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length">📡 Emulate</button>
+          <button :class="batchWriteRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchWrite()" :disabled="!connected || !writeRecords.length">
+            <span x-text="batchWriteRunning ? ('■ Stop Batch (' + batchWriteCount + ' written)') : '🔁 Batch Write'"></span>
+          </button>
+          <button class="btn-primary" @click="writeToTag()" :disabled="!connected || busy || !writeRecords.length">
+            <span x-text="busy ? 'Writing…' : '💾 Write to Tag (' + ndefSize.tlv_bytes + 'B)'"></span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Saved Profiles Library -->
+    <div class="card">
+      <h3>
+        <span>📚 Saved Profiles (Browser Library)</span>
+        <div class="row">
+          <input type="text" x-model="profileName" placeholder="Profile name…" style="width:180px">
+          <button class="btn-sm btn-primary" @click="saveProfile()" :disabled="!writeRecords.length">Save Current</button>
+        </div>
+      </h3>
+      <template x-if="!profiles.length"><div class="muted" style="font-size:12.5px">No saved profiles yet.</div></template>
+      <div class="row">
+        <template x-for="(p, i) in profiles" :key="i">
+          <div class="kv row" style="padding:6px 10px">
+            <span style="font-weight:700" x-text="p.name"></span>
+            <span class="muted" style="font-size:11px" x-text="p.records.length + ' rec'"></span>
+            <button class="btn-sm" @click="applyProfile(p)">Load</button>
+            <button class="btn-sm" @click="deleteProfile(i)" style="color:var(--red)">✕</button>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== CLONE & OTHER TAB ==================== -->
+  <div x-show="tab==='clone'">
+    <div class="grid2">
+      <div class="card">
+        <h3>🧬 Clone / Duplicate Tag</h3>
+        <div class="kv" style="margin-bottom:12px">
+          <div class="kv-label">Loaded Source Tag</div>
+          <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None — read a tag on the Read tab first'"></div>
+        </div>
+        <div class="field">
+          <label>Clone Mode</label>
+          <select x-model="cloneMode">
+            <option value="ndef">NDEF Records Clone (works across different tag sizes)</option>
+            <option value="full">Full User Memory Clone (page-for-page, matching Type 2 chip)</option>
+          </select>
+        </div>
+        <div class="field"><label>Target Tag Password (optional, 8 hex)</label><input type="text" x-model="clonePassword" class="mono" placeholder="Leave empty if unprotected"></div>
+        <div class="row">
+          <button class="btn-primary" @click="cloneTag()" :disabled="!connected || !lastTag || busy">🧬 Tap Target &amp; Clone</button>
+          <button :class="batchCloneRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchClone()" :disabled="!connected || !lastTag">
+            <span x-text="batchCloneRunning ? ('■ Stop Batch (' + batchCloneCount + ')') : '🔁 Batch Clone'"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>🧹 Erase / Format Tag</h3>
+        <p class="muted" style="margin-top:0">Clears all user memory pages and optionally writes a clean NFC Forum NDEF Capability Container + empty NDEF TLV.</p>
+        <div class="field"><label>Tag Password (optional, 8 hex)</label><input type="text" x-model="erasePassword" class="mono" placeholder="Leave empty if unprotected"></div>
+        <label class="row" style="margin-bottom:12px"><input type="checkbox" x-model="eraseFormat"> Format as clean NDEF tag after erasing</label>
+        <button class="btn-blue" @click="eraseTag()" :disabled="!connected || busy">🧹 Erase &amp; Format Tag</button>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <h3>🔑 NTAG21x Password Protection</h3>
+        <div class="grid2" style="gap:10px">
+          <div class="field"><label>New Password (4B / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="12345678" class="mono"></div>
+          <div class="field"><label>PACK (2B / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="AABB" class="mono"></div>
+          <div class="field"><label>AUTH0 Start Page (4 = all user)</label><input type="number" x-model.number="pwdForm.auth0" min="0" max="255"></div>
+          <div class="field"><label>Auth Failure Limit (0 = unlimited, 1-7)</label><input type="number" x-model.number="pwdForm.authLimit" min="0" max="7"></div>
+        </div>
+        <div class="field"><label>Current Password (if already protected)</label><input type="text" x-model="pwdForm.currentPassword" placeholder="Optional 8 hex" class="mono"></div>
+        <label class="row" style="margin-bottom:12px"><input type="checkbox" x-model="pwdForm.protectRead"> Protect reads as well as writes</label>
+        <div class="row">
+          <button class="btn-primary" @click="setPassword()" :disabled="!connected || busy">Set Password</button>
+          <button @click="removePassword()" :disabled="!connected || busy">Remove Password</button>
+        </div>
+      </div>
+
+      <div class="card danger-box">
+        <h3 style="color:var(--red)">🔒 Permanent Write Lock (Irreversible)</h3>
+        <p style="margin-top:0;font-size:12.5px">Making a tag read-only burns OTP lock bits in hardware and <b>cannot be undone</b>. Disabled by default to prevent accidents.</p>
+        <label class="row" style="margin-bottom:10px;font-weight:600">
+          <input type="checkbox" x-model="lockArmed" @change="if(lockArmed) fetchLockPreview()">
+          I understand this is permanent — arm Lock controls
+        </label>
+        <div x-show="lockArmed">
+          <div class="kv" style="margin-bottom:10px" x-show="lockPreview">
+            <div class="kv-label">Exact Lock Bytes Preview (<span x-text="lockPreview ? lockPreview.chip : ''"></span>)</div>
+            <template x-for="w in (lockPreview ? lockPreview.writes : [])" :key="w.page">
+              <div class="mono" style="font-size:11.5px" x-text="'Page ' + w.page + ': ' + w.bytes + ' (' + w.desc + ')'"></div>
+            </template>
+          </div>
+          <div class="field"><label>Type <b>LOCK</b> to enable:</label><input type="text" x-model="lockPhrase" placeholder="Type LOCK" class="mono"></div>
+          <button class="btn-danger" @click="lockTag()" :disabled="!connected || busy || lockPhrase !== 'LOCK'">🔒 Permanently Lock Tag</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== EMULATE TAB ==================== -->
+  <div x-show="tab==='emulate'">
+    <div class="card">
+      <h3>
+        <span>📡 NFC Forum Type 4 Tag Emulation (Phone-Scannable)</span>
+        <span class="pill" :class="emulation.running ? 'pill-green' : 'pill-amber'" x-text="emulation.running ? '◉ ACTIVE — Tap phone to PN532' : '○ Idle'"></span>
+      </h3>
+      <p class="muted" style="margin-top:0">Emulates an ISO 14443-4 NDEF Type 4 Tag using PN532 <code>TgInitAsTarget</code> / <code>TgGetData</code> / <code>TgSetData</code>. Read any tag or build records on the Write tab, start emulation, and scan your PN532 with an iPhone or Android phone.</p>
+      <div class="grid2">
+        <div>
+          <div class="field">
+            <label>Emulation Source</label>
+            <select x-model="emuSource">
+              <option value="last_tag">Last Read Tag</option>
+              <option value="write_tab">Write Tab Layout</option>
+              <option value="custom_hex">Custom Raw NDEF Hex</option>
+            </select>
+          </div>
+          <div class="field" x-show="emuSource === 'custom_hex'">
+            <label>Raw NDEF Message Hex</label>
+            <textarea rows="3" x-model="emuCustomHex" class="mono" placeholder="D1 01 0B 55 04 65 78 61 6D 70 6C 65 2E 63 6F 6D"></textarea>
+          </div>
+          <div class="row">
+            <div class="field" style="flex:1"><label>UID Suffix (3B / 6 hex; PN532 prepends 0x08)</label><input type="text" x-model="emuUid" class="mono" placeholder="123456"></div>
+            <label class="row" style="margin-top:12px"><input type="checkbox" x-model="emuWritable"> Allow reader writes</label>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <button class="btn-green" @click="startEmulation()" :disabled="!connected || emulation.running">▶ Start Emulation</button>
+            <button class="btn-danger" @click="stopEmulation()" :disabled="!emulation.running">■ Stop Emulation</button>
+          </div>
+        </div>
+        <div class="grid-kv" style="align-content:start">
+          <div class="kv"><div class="kv-label">Emulated UID</div><div class="kv-val" x-text="emulation.uid || '—'"></div></div>
+          <div class="kv"><div class="kv-label">NDEF Payload</div><div class="kv-val" x-text="(emulation.ndefBytes || 0) + ' bytes'"></div></div>
+          <div class="kv"><div class="kv-label">Reader Taps</div><div class="kv-val" x-text="emulation.tapCount || 0"></div></div>
+          <div class="kv"><div class="kv-label">APDUs Served</div><div class="kv-val" x-text="emulation.apduCount || 0"></div></div>
+          <div class="kv" style="grid-column:1/-1"><div class="kv-label">Status</div><div class="kv-val" x-text="emulation.lastEvent || 'Idle'"></div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== TERMINAL TAB ==================== -->
+  <div x-show="tab==='terminal'">
+    <div class="card">
+      <h3>⌨️ Manual PN532 Command Terminal</h3>
+      <div class="row" style="margin-bottom:10px">
+        <select @change="if($event.target.value){ termHex = $event.target.value; termRaw = false; }" style="flex:1;min-width:260px">
+          <option value="">— Insert a PN532 Command Preset —</option>
+          <template x-for="p in presets" :key="p.name">
+            <option :value="p.payload" x-text="p.name + '  [' + p.payload + ']  — ' + p.desc"></option>
+          </template>
+        </select>
+        <label class="row" style="font-size:12.5px"><input type="checkbox" x-model="termRaw"> Raw serial bytes</label>
+      </div>
+      <div class="row" style="margin-bottom:12px">
+        <input type="text" x-model="termHex" @keydown.enter="sendTerminal()" placeholder="Payload hex, e.g. 02 or 4A 01 00" class="mono" style="flex:1;font-size:14px">
+        <button class="btn-primary" @click="sendTerminal()" :disabled="!connected || busy">Send</button>
+        <button @click="termHistory=[]">Clear</button>
+      </div>
+      <div style="max-height:440px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--card2)">
+        <template x-if="!termHistory.length"><div class="muted" style="padding:20px;text-align:center">No commands sent yet.</div></template>
+        <template x-for="(h, i) in termHistory" :key="i">
+          <div style="padding:9px 12px;border-bottom:1px solid var(--border);font-family:var(--mono);font-size:12px">
+            <div style="font-weight:700" :style="h.ok ? 'color:var(--green)' : 'color:var(--red)'" x-text="h.ts + '  ' + h.decoded"></div>
+            <div class="log-tx" x-text="'TX → ' + h.tx_hex"></div>
+            <div class="log-rx" x-show="h.rx_hex" x-text="'RX ← ' + h.rx_hex"></div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== ACTIVITY & BYTE LOG TAB ==================== -->
+  <div x-show="tab==='log'">
+    <div class="card">
+      <h3>
+        <span>📜 Human-Readable Interaction &amp; Byte Log</span>
+        <div class="row">
+          <input type="text" x-model="logSearch" placeholder="Filter text or hex…" style="width:190px">
+          <select x-model="logCat" style="width:125px">
+            <option value="">All Categories</option>
+            <option value="tag">Tag</option>
+            <option value="ndef">NDEF</option>
+            <option value="emulation">Emulation</option>
+            <option value="pn532">PN532</option>
+            <option value="serial">Serial</option>
+            <option value="system">System</option>
+          </select>
+          <label class="row" style="font-size:12px"><input type="checkbox" x-model="logShowBytes"> Show raw bytes</label>
+          <button class="btn-sm" @click="exportLogs()">⬇ Export</button>
+          <button class="btn-sm" @click="clearLogs()">Clear</button>
+        </div>
+      </h3>
+      <div style="max-height:560px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--card2)">
+        <template x-if="filteredLogs().length === 0"><div class="muted" style="padding:24px;text-align:center">No log entries yet.</div></template>
+        <template x-for="e in filteredLogs()" :key="e.id">
+          <div class="log-row">
+            <span class="muted" x-text="e.ts"></span>
+            <span class="pill" :class="logPillClass(e.level)" x-text="e.category"></span>
+            <div>
+              <div style="font-family:inherit;font-weight:600">
+                <span x-text="e.summary"></span>
+                <span class="muted mono" style="font-size:11px;margin-left:6px" x-show="e.ms !== null" x-text="e.ms + 'ms'"></span>
+              </div>
+              <template x-if="logShowBytes && e.txHex"><div class="log-hex log-tx" x-text="'TX (' + e.txLen + 'B) → ' + e.txHex"></div></template>
+              <template x-if="logShowBytes && e.rxHex"><div class="log-hex log-rx" x-text="'RX (' + e.rxLen + 'B) ← ' + e.rxHex"></div></template>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== HARDWARE TAB ==================== -->
+  <div x-show="tab==='hardware'">
+    <div class="grid2">
+      <div class="card">
+        <h3>🔬 Diagnostics &amp; Multi-Protocol Poll</h3>
+        <div class="row" style="margin-bottom:10px">
+          <button @click="runDiagnose(0, 'Comm Line')" :disabled="!connected || busy">Comm Line</button>
+          <button @click="runDiagnose(1, 'ROM Test')" :disabled="!connected || busy">ROM Test</button>
+          <button @click="runDiagnose(2, 'RAM Test')" :disabled="!connected || busy">RAM Test</button>
+          <button @click="runDiagnose(4, 'Poll Target')" :disabled="!connected || busy">Poll Target</button>
+          <button @click="runDiagnose(7, 'Antenna Test')" :disabled="!connected || busy">Antenna</button>
+          <button @click="runAutoPoll()" :disabled="!connected || busy">InAutoPoll</button>
+          <button @click="getGeneralStatus()" :disabled="!connected || busy">General Status</button>
+        </div>
+        <div class="kv" x-show="hwResult"><div class="kv-label">Last Hardware Output</div><div class="kv-val" x-text="hwResult"></div></div>
+      </div>
+
+      <div class="card">
+        <h3>📶 RF Field, Retries &amp; Registers</h3>
+        <div class="row" style="margin-bottom:12px">
+          <button class="btn-green" @click="setRf(true)" :disabled="!connected || busy">RF ON</button>
+          <button class="btn-danger" @click="setRf(false)" :disabled="!connected || busy">RF OFF</button>
+          <span class="pill" :class="rfFieldOn ? 'pill-green' : 'pill-red'" x-text="rfFieldOn ? 'RF ON' : 'RF OFF'"></span>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <input type="text" x-model="regAddr" placeholder="Addr 6302" class="mono" style="width:110px">
+          <input type="text" x-model="regVal" placeholder="Val 80" class="mono" style="width:85px">
+          <button @click="readReg()" :disabled="!connected || busy">Read Reg</button>
+          <button @click="writeReg()" :disabled="!connected || busy">Write Reg</button>
+        </div>
+        <div class="row">
+          <label style="font-size:12px">MaxRetries:</label><input type="number" x-model.number="rfRetries" min="0" max="255" style="width:75px">
+          <button class="btn-sm" @click="applyRetries()" :disabled="!connected">Apply</button>
+          <label style="font-size:12px">SetParameters:</label><input type="number" x-model.number="paramFlags" min="0" max="255" style="width:75px">
+          <button class="btn-sm" @click="applyParameters()" :disabled="!connected">Apply</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>🔌 GPIO Pins (P3 &amp; P7)</h3>
+        <div class="row" style="margin-bottom:10px">
+          <button @click="readGpio()" :disabled="!connected || busy">Read GPIO</button>
+          <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0')) : ''"></span>
+        </div>
+        <div class="row" x-show="gpio">
+          <template x-for="bit in [0,1,2,3,4,5]" :key="bit">
+            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" x-text="'P3' + bit"></button>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== RECORD EDITOR MODAL ==================== -->
+<div class="modal-bg" x-show="modalOpen" @click.self="modalOpen=false" style="display:none">
+  <div class="modal">
+    <h3 style="margin-top:0">
+      <span x-text="(editIdx === -1 ? 'Add ' : 'Edit ') + recordMeta(draft.kind).label + ' Record'"></span>
+      <button class="btn-sm" @click="modalOpen=false">✕</button>
+    </h3>
+
+    <template x-if="draft.kind === 'text'">
+      <div>
+        <div class="field"><label>Text</label><textarea rows="3" x-model="draft.text" placeholder="Hello NFC!"></textarea></div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Language</label><input type="text" x-model="draft.lang" placeholder="en"></div>
+          <div class="field" style="flex:1"><label>Encoding</label><select x-model="draft.encoding"><option value="utf-8">UTF-8</option><option value="utf-16">UTF-16</option></select></div>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'uri'">
+      <div>
+        <div class="field"><label>Prefix</label>
+          <select x-model="draft.prefix">
+            <template x-for="p in uriPrefixes" :key="p"><option :value="p" x-text="p || '(none / custom scheme)'"></option></template>
+          </select>
+        </div>
+        <div class="field"><label>URL / URI</label><input type="text" x-model="draft.uri" placeholder="example.com"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'smart_poster'">
+      <div>
+        <div class="field"><label>Full URL</label><input type="text" x-model="draft.uri" placeholder="https://example.com"></div>
+        <div class="field"><label>Title</label><input type="text" x-model="draft.title" placeholder="Visit Example"></div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Language</label><input type="text" x-model="draft.lang" placeholder="en"></div>
+          <div class="field" style="flex:1"><label>Action</label><select x-model="draft.action"><option value="">Default</option><option value="0">0 — Do action</option><option value="1">1 — Save</option><option value="2">2 — Open</option></select></div>
+        </div>
+        <div class="field"><label>Optional MIME Type</label><input type="text" x-model="draft.mime_type" placeholder="text/html"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'wifi'">
+      <div>
+        <div class="field"><label>SSID</label><input type="text" x-model="draft.ssid" placeholder="MyWiFi"></div>
+        <div class="field"><label>Password / Key</label><input type="text" x-model="draft.password" placeholder="secretpassword"></div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Auth</label>
+            <select x-model="draft.auth">
+              <option value="wpa2_personal">WPA2-Personal</option><option value="wpa_wpa2_personal">WPA/WPA2-Personal</option>
+              <option value="wpa_personal">WPA-Personal</option><option value="open">Open</option><option value="wpa2_enterprise">WPA2-Enterprise</option>
+            </select>
+          </div>
+          <div class="field" style="flex:1"><label>Encryption</label>
+            <select x-model="draft.encryption">
+              <option value="aes">AES</option><option value="aes_tkip">AES / TKIP</option><option value="tkip">TKIP</option><option value="wep">WEP</option><option value="none">None</option>
+            </select>
+          </div>
+        </div>
+        <div class="field"><label>MAC (optional)</label><input type="text" x-model="draft.mac" placeholder="FF:FF:FF:FF:FF:FF" class="mono"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'vcard'">
+      <div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Full Name</label><input type="text" x-model="draft.name"></div>
+          <div class="field" style="flex:1"><label>Organization</label><input type="text" x-model="draft.org"></div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Title</label><input type="text" x-model="draft.title"></div>
+          <div class="field" style="flex:1"><label>Phone</label><input type="text" x-model="draft.phone"></div>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Email</label><input type="text" x-model="draft.email"></div>
+          <div class="field" style="flex:1"><label>Website</label><input type="text" x-model="draft.url"></div>
+        </div>
+        <div class="field"><label>Address</label><input type="text" x-model="draft.address"></div>
+        <div class="field"><label>Note</label><input type="text" x-model="draft.note"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'calendar'">
+      <div>
+        <div class="field"><label>Event Title</label><input type="text" x-model="draft.title" placeholder="Team Sync"></div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Start (UTC)</label><input type="text" x-model="draft.start" class="mono"></div>
+          <div class="field" style="flex:1"><label>End (UTC)</label><input type="text" x-model="draft.end" class="mono"></div>
+        </div>
+        <div class="field"><label>Location</label><input type="text" x-model="draft.location"></div>
+        <div class="field"><label>Description</label><textarea rows="2" x-model="draft.description"></textarea></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'email'">
+      <div>
+        <div class="field"><label>To</label><input type="email" x-model="draft.to"></div>
+        <div class="field"><label>Subject</label><input type="text" x-model="draft.subject"></div>
+        <div class="field"><label>Body</label><textarea rows="3" x-model="draft.body"></textarea></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'tel'"><div class="field"><label>Phone Number</label><input type="text" x-model="draft.number" placeholder="+15551234567"></div></template>
+
+    <template x-if="draft.kind === 'sms'">
+      <div>
+        <div class="field"><label>Phone Number</label><input type="text" x-model="draft.number"></div>
+        <div class="field"><label>Message</label><textarea rows="3" x-model="draft.body"></textarea></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'geo'">
+      <div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>Latitude</label><input type="text" x-model="draft.lat"></div>
+          <div class="field" style="flex:1"><label>Longitude</label><input type="text" x-model="draft.lon"></div>
+        </div>
+        <div class="field"><label>Label / Query</label><input type="text" x-model="draft.query"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'bluetooth'">
+      <div>
+        <div class="field"><label>Bluetooth MAC</label><input type="text" x-model="draft.mac" placeholder="AA:BB:CC:DD:EE:FF" class="mono"></div>
+        <div class="field"><label>Device Name</label><input type="text" x-model="draft.name"></div>
+        <div class="field"><label>Class of Device (3B hex, optional)</label><input type="text" x-model="draft.cod" class="mono"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'aar'">
+      <div>
+        <div class="field"><label>Android Package Name</label><input type="text" x-model="draft.package" placeholder="com.spotify.music" class="mono"></div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm" @click="draft.package='com.spotify.music'">Spotify</button>
+          <button class="btn-sm" @click="draft.package='com.android.chrome'">Chrome</button>
+          <button class="btn-sm" @click="draft.package='com.google.android.apps.maps'">Maps</button>
+          <button class="btn-sm" @click="draft.package='io.homeassistant.companion.android'">Home Assistant</button>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'mime'">
+      <div>
+        <div class="field"><label>MIME Type</label><input type="text" x-model="draft.mime_type" class="mono"></div>
+        <div class="field"><label>Payload (or load small file)</label><textarea rows="3" x-model="draft.payload" class="mono"></textarea></div>
+        <div class="row" style="justify-content:space-between">
+          <label class="row"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
+          <label class="btn btn-sm" style="margin:0">📎 Load File<input type="file" @change="loadFileIntoMime($event)" style="display:none"></label>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'external'">
+      <div>
+        <div class="field"><label>External Type (domain:type)</label><input type="text" x-model="draft.ext_type" class="mono"></div>
+        <div class="field"><label>Payload</label><textarea rows="3" x-model="draft.payload" class="mono"></textarea></div>
+        <label class="row"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'raw'">
+      <div>
+        <div class="row">
+          <div class="field" style="flex:1"><label>TNF (0-6)</label><input type="number" x-model.number="draft.tnf" min="0" max="6"></div>
+          <div class="field" style="flex:2"><label>Type String</label><input type="text" x-model="draft.type_str" class="mono"></div>
+        </div>
+        <div class="field"><label>Payload Hex</label><textarea rows="3" x-model="draft.payload_hex" class="mono"></textarea></div>
+      </div>
+    </template>
+
+    <div class="field" style="margin-top:8px"><label>Optional NDEF Record ID</label><input type="text" x-model="draft.id" placeholder="Leave blank unless needed" class="mono"></div>
+
+    <div class="row" style="justify-content:flex-end;margin-top:14px">
+      <button @click="modalOpen=false">Cancel</button>
+      <button class="btn-primary" @click="saveDraft()">Save Record</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== CONNECT USB PERMISSION MODAL ==================== -->
+<div class="modal-bg" x-show="connectPromptOpen" @click.self="connectPromptOpen=false" style="display:none">
+  <div class="modal" style="max-width:460px;text-align:center">
+    <div class="brand-badge" style="margin:0 auto 10px;width:44px;height:44px;font-size:16px">NFC</div>
+    <h3 style="justify-content:center;margin-bottom:6px">Connect Your USB PN532</h3>
+    <p class="muted" style="margin:0 0 16px;font-size:13px">
+      Grant browser USB serial permission to connect directly to your PN532 NFC reader. Once granted, future visits reconnect automatically and <b>Auto-Scan</b> is ready right away.
+    </p>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button class="btn-primary" style="justify-content:center;padding:10px" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy">
+        🔌 Connect USB PN532 (Chrome Web Serial)
+      </button>
+      <button class="btn-blue" style="justify-content:center;padding:10px" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy">
+        🐍 Connect via Local Python Bridge
+      </button>
+      <button style="justify-content:center;padding:9px" @click="connectFromModal('mock')" :disabled="busy">
+        🧪 Launch Simulator Mode (No Hardware)
+      </button>
+      <button class="btn-sm" style="justify-content:center;border:none;background:none;color:var(--muted)" @click="connectPromptOpen=false">
+        Dismiss
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" x-show="toast.show" :class="'toast-' + toast.kind" x-text="toast.msg" style="display:none"></div>
+</body>
+</html>

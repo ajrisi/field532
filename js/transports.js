@@ -1,0 +1,406 @@
+// Pluggable Serial Transports: Web Serial API, Python Bridge, and In-Memory Mock PN532
+
+import {
+  ACK_FRAME, NACK_FRAME, WAKEUP_SEQUENCE, TFI_HOST_TO_PN532, TFI_PN532_TO_HOST,
+  CMD_DIAGNOSE, CMD_GET_FIRMWARE_VERSION, CMD_GET_GENERAL_STATUS,
+  CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_READ_GPIO, CMD_WRITE_GPIO,
+  CMD_SET_SERIAL_BAUD_RATE, CMD_SET_PARAMETERS, CMD_SAM_CONFIGURATION, CMD_POWER_DOWN,
+  CMD_RF_CONFIGURATION, CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_AUTO_POLL,
+  CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_IN_SELECT, CMD_IN_DESELECT, CMD_IN_RELEASE,
+  CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, CMD_TG_SET_DATA, CMD_TG_GET_TARGET_STATUS,
+  MIFARE_CMD_READ, MIFARE_CMD_UL_WRITE, NTAG_CMD_GET_VERSION, NTAG_CMD_FAST_READ,
+  NTAG_CMD_PWD_AUTH, NTAG_CMD_READ_CNT, NTAG_CMD_READ_SIG,
+  concatBytes, equalBytes, parseHex, fmtHexCompact,
+} from './constants.js';
+import { buildPn532Frame, parsePn532Frame } from './pn532.js';
+
+// Base async byte-queue mixin
+class BufferedTransport {
+  constructor(label) {
+    this.label = label;
+    this.connected = false;
+    this._buf = [];
+    this._waiters = [];
+  }
+
+  _pushBytes(bytes) {
+    for (let i = 0; i < bytes.length; i++) this._buf.push(bytes[i]);
+    while (this._waiters.length && this._buf.length) {
+      const resolve = this._waiters.shift();
+      resolve();
+    }
+  }
+
+  async flushInput() {
+    this._buf.length = 0;
+  }
+
+  async readByte(deadline) {
+    if (this._buf.length) return this._buf.shift();
+    const waitMs = deadline - Date.now();
+    if (waitMs <= 0) return null;
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const idx = this._waiters.indexOf(onData);
+        if (idx !== -1) this._waiters.splice(idx, 1);
+        resolve();
+      }, waitMs);
+      const onData = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      this._waiters.push(onData);
+    });
+    return this._buf.length ? this._buf.shift() : null;
+  }
+
+  async readExact(n, deadline) {
+    const out = new Uint8Array(n);
+    let got = 0;
+    while (got < n && Date.now() < deadline) {
+      const b = await this.readByte(deadline);
+      if (b === null) break;
+      out[got++] = b;
+    }
+    return got === n ? out : out.slice(0, got);
+  }
+}
+
+// =============================================================================
+// 1. WEB SERIAL TRANSPORT (Chrome / Edge / Brave — Zero Install!)
+// =============================================================================
+
+export class WebSerialTransport extends BufferedTransport {
+  constructor() {
+    super('Web Serial');
+    this._port = null;
+    this._reader = null;
+    this._writer = null;
+    this._readLoopPromise = null;
+  }
+
+  static isSupported() {
+    return typeof navigator !== 'undefined' && 'serial' in navigator;
+  }
+
+  async open({ baudrate = 115200, port = null } = {}) {
+    if (!WebSerialTransport.isSupported()) {
+      throw new Error('Web Serial API is not supported in this browser. Use Chrome/Edge or the local Python Bridge.');
+    }
+    this._port = port || await navigator.serial.requestPort();
+    await this._port.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none' });
+    const info = this._port.getInfo ? this._port.getInfo() : {};
+    const vid = info.usbVendorId ? info.usbVendorId.toString(16).padStart(4, '0') : '';
+    const pid = info.usbProductId ? info.usbProductId.toString(16).padStart(4, '0') : '';
+    this.label = vid ? `Web Serial (${vid}:${pid})` : 'Web Serial';
+    this._writer = this._port.writable.getWriter();
+    this._reader = this._port.readable.getReader();
+    this.connected = true;
+    this._readLoopPromise = this._pump();
+  }
+
+  async _pump() {
+    try {
+      while (this.connected && this._reader) {
+        const { value, done } = await this._reader.read();
+        if (done) break;
+        if (value && value.length) this._pushBytes(value);
+      }
+    } catch {
+      // Closed or disconnected
+    } finally {
+      this.connected = false;
+    }
+  }
+
+  async write(bytes) {
+    if (!this.connected || !this._writer) throw new Error('Web Serial not connected');
+    await this._writer.write(bytes);
+  }
+
+  async close() {
+    this.connected = false;
+    try { if (this._reader) { await this._reader.cancel(); this._reader.releaseLock(); } } catch {}
+    try { if (this._writer) { this._writer.releaseLock(); } } catch {}
+    try { if (this._port) await this._port.close(); } catch {}
+    this._reader = null;
+    this._writer = null;
+    this._port = null;
+  }
+}
+
+// =============================================================================
+// 2. PYTHON BRIDGE TRANSPORT (Optional local server for Safari/Firefox/Auto-connect)
+// =============================================================================
+
+export class PythonBridgeTransport extends BufferedTransport {
+  constructor(baseUrl = '') {
+    super('Python Serial Bridge');
+    this.baseUrl = baseUrl;
+    this._es = null;
+  }
+
+  static async probe(baseUrl = '') {
+    try {
+      const r = await fetch(`${baseUrl}/bridge/info`, { cache: 'no-store' });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch {
+      return null;
+    }
+  }
+
+  async open({ port = '', baudrate = 115200 } = {}) {
+    const r = await fetch(`${this.baseUrl}/bridge/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ port, baudrate }),
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) throw new Error(data.error || 'Failed to open Python bridge serial port');
+    this.label = `Python Bridge (${data.port})`;
+    this.connected = true;
+
+    this._es = new EventSource(`${this.baseUrl}/bridge/stream`);
+    this._es.onmessage = (ev) => {
+      if (ev.data) this._pushBytes(parseHex(ev.data));
+    };
+    this._es.onerror = () => {
+      // EventSource reconnects automatically unless closed
+    };
+  }
+
+  async flushInput() {
+    await super.flushInput();
+    if (this.connected) {
+      await fetch(`${this.baseUrl}/bridge/flush`, { method: 'POST' }).catch(() => {});
+    }
+  }
+
+  async write(bytes) {
+    if (!this.connected) throw new Error('Python Bridge not connected');
+    const r = await fetch(`${this.baseUrl}/bridge/write`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hex: fmtHexCompact(bytes) }),
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge write failed');
+  }
+
+  async close() {
+    this.connected = false;
+    if (this._es) { this._es.close(); this._es = null; }
+    await fetch(`${this.baseUrl}/bridge/close`, { method: 'POST' }).catch(() => {});
+  }
+}
+
+// =============================================================================
+// 3. MOCK NTAG215 & MOCK PN532 TRANSPORT (Demo Mode & Automated Tests)
+// =============================================================================
+
+export class MockNTAG215 {
+  constructor(uid = parseHex('04AABBCCDD1122')) {
+    this.uid = uid;
+    this.pages = Array.from({ length: 135 }, () => new Uint8Array(4));
+    this.pages[0] = new Uint8Array([uid[0], uid[1], uid[2], 0x88 ^ uid[0] ^ uid[1] ^ uid[2]]);
+    this.pages[1] = new Uint8Array(uid.slice(3, 7));
+    this.pages[2] = new Uint8Array([0x00, 0x48, 0x00, 0x00]); // Static lock = 00 00
+    this.pages[3] = new Uint8Array([0xE1, 0x10, 0x3E, 0x00]); // NTAG215 CC
+    this.pages[4] = new Uint8Array([0x03, 0x00, 0xFE, 0x00]); // Empty NDEF
+    this.pages[130] = new Uint8Array([0x00, 0x00, 0x00, 0xBD]); // Dyn lock
+    this.pages[131] = new Uint8Array([0x04, 0x00, 0x00, 0xFF]); // CFG0: AUTH0=FF
+    this.pages[132] = new Uint8Array([0x00, 0x05, 0x00, 0x00]); // CFG1: ACCESS=00
+    this.pages[133] = new Uint8Array([0xFF, 0xFF, 0xFF, 0xFF]); // PWD
+    this.pages[134] = new Uint8Array([0x00, 0x00, 0x00, 0x00]); // PACK
+    this.authenticated = false;
+    this.counter = 7;
+    this.signature = Uint8Array.from({ length: 32 }, (_, i) => i);
+  }
+
+  _isProtected(page, isWrite) {
+    const auth0 = this.pages[131][3];
+    if (page < auth0 || this.authenticated) return false;
+    const protRead = Boolean(this.pages[132][0] & 0x80);
+    return isWrite ? true : protRead;
+  }
+
+  _isLocked(page) {
+    if (page === 3 && (this.pages[2][2] & 0x08)) return true;
+    if (page >= 4 && page <= 15 && (this.pages[2][2] !== 0 || this.pages[2][3] !== 0)) return true;
+    if (page >= 16 && page <= 129 && (this.pages[130][0] !== 0 || this.pages[130][1] !== 0 || this.pages[130][2] !== 0)) return true;
+    return false;
+  }
+
+  exchange(cmd) {
+    if (!cmd.length) return { status: 0x13, data: new Uint8Array(0) };
+    const op = cmd[0];
+    if (op === NTAG_CMD_GET_VERSION) {
+      return { status: 0x00, data: new Uint8Array([0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03]) };
+    }
+    if (op === MIFARE_CMD_READ && cmd.length >= 2) {
+      const p = cmd[1];
+      const out = new Uint8Array(16);
+      for (let i = 0; i < 4; i++) {
+        const idx = (p + i) % 135;
+        if (this._isProtected(idx, false)) return { status: 0x01, data: new Uint8Array(0) };
+        out.set(this.pages[idx], i * 4);
+      }
+      return { status: 0x00, data: out };
+    }
+    if (op === NTAG_CMD_FAST_READ && cmd.length >= 3) {
+      const [start, end] = [cmd[1], cmd[2]];
+      if (start > end || end >= 135) return { status: 0x10, data: new Uint8Array(0) };
+      const out = new Uint8Array((end - start + 1) * 4);
+      for (let idx = start; idx <= end; idx++) {
+        if (this._isProtected(idx, false)) return { status: 0x01, data: new Uint8Array(0) };
+        out.set(this.pages[idx], (idx - start) * 4);
+      }
+      return { status: 0x00, data: out };
+    }
+    if (op === MIFARE_CMD_UL_WRITE && cmd.length >= 6) {
+      const p = cmd[1];
+      const d4 = cmd.slice(2, 6);
+      if (p < 2 || p >= 135) return { status: 0x10, data: new Uint8Array(0) };
+      if (this._isProtected(p, true) || this._isLocked(p)) return { status: 0x01, data: new Uint8Array(0) };
+      if (p === 2) {
+        this.pages[2][2] |= d4[2];
+        this.pages[2][3] |= d4[3];
+      } else if (p === 3) {
+        for (let i = 0; i < 4; i++) this.pages[3][i] |= d4[i];
+      } else if (p === 130) {
+        for (let i = 0; i < 3; i++) this.pages[130][i] |= d4[i];
+      } else {
+        this.pages[p] = new Uint8Array(d4);
+      }
+      return { status: 0x00, data: new Uint8Array(0) };
+    }
+    if (op === NTAG_CMD_PWD_AUTH && cmd.length >= 5) {
+      if (equalBytes(cmd.slice(1, 5), this.pages[133])) {
+        this.authenticated = true;
+        return { status: 0x00, data: this.pages[134].slice(0, 2) };
+      }
+      return { status: 0x14, data: new Uint8Array(0) };
+    }
+    if (op === NTAG_CMD_READ_CNT) {
+      const c = this.counter;
+      return { status: 0x00, data: new Uint8Array([c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF]) };
+    }
+    if (op === NTAG_CMD_READ_SIG) {
+      return { status: 0x00, data: this.signature };
+    }
+    return { status: 0x01, data: new Uint8Array(0) };
+  }
+}
+
+export class MockPN532Transport extends BufferedTransport {
+  constructor(tag = new MockNTAG215()) {
+    super('Simulator (Mock PN532)');
+    this.tag = tag;
+    this.registers = { 0x6302: 0x80, 0x6303: 0x80 };
+    this.gpio = { p3: 0x01, p7: 0x00, i0i1: 0x00 };
+    this.rfField = true;
+    this.tgApduQueue = [];
+    this.tgReplies = [];
+  }
+
+  async open() {
+    this.connected = true;
+  }
+
+  async close() {
+    this.connected = false;
+  }
+
+  _enqueue(cmd, data) {
+    this._pushBytes(ACK_FRAME);
+    this._pushBytes(buildPn532Frame(concatBytes(new Uint8Array([(cmd + 1) & 0xFF]), data), TFI_PN532_TO_HOST));
+  }
+
+  async write(bytes) {
+    if (equalBytes(bytes, WAKEUP_SEQUENCE) || equalBytes(bytes, ACK_FRAME)) return;
+    let parsed;
+    try { parsed = parsePn532Frame(bytes); } catch { this._pushBytes(NACK_FRAME); return; }
+    if (parsed.tfi !== TFI_HOST_TO_PN532 || !parsed.payload.length) {
+      this._pushBytes(NACK_FRAME);
+      return;
+    }
+    const cmd = parsed.payload[0];
+    const params = parsed.payload.slice(1);
+
+    if (cmd === CMD_GET_FIRMWARE_VERSION) {
+      this._enqueue(cmd, new Uint8Array([0x32, 0x01, 0x06, 0x07]));
+    } else if (cmd === CMD_GET_GENERAL_STATUS) {
+      this._enqueue(cmd, new Uint8Array([0x00, 0x00, this.tag ? 0x01 : 0x00, 0x01, 0x00, 0x00, 0x00, 0x80]));
+    } else if (cmd === CMD_SAM_CONFIGURATION || cmd === CMD_SET_PARAMETERS || cmd === CMD_SET_SERIAL_BAUD_RATE) {
+      this._enqueue(cmd, new Uint8Array(0));
+    } else if (cmd === CMD_POWER_DOWN) {
+      this._enqueue(cmd, new Uint8Array([0x00]));
+    } else if (cmd === CMD_RF_CONFIGURATION) {
+      if (params[0] === 0x01 && params.length > 1) this.rfField = Boolean(params[1] & 0x01);
+      this._enqueue(cmd, new Uint8Array(0));
+    } else if (cmd === CMD_DIAGNOSE) {
+      this._enqueue(cmd, params[0] === 0x00 ? params : new Uint8Array([0x00]));
+    } else if (cmd === CMD_READ_REGISTER) {
+      const out = new Uint8Array(params.length / 2);
+      for (let i = 0; i < out.length; i++) {
+        const addr = (params[i * 2] << 8) | params[i * 2 + 1];
+        out[i] = this.registers[addr] ?? 0x00;
+      }
+      this._enqueue(cmd, out);
+    } else if (cmd === CMD_WRITE_REGISTER) {
+      for (let i = 0; i + 2 < params.length; i += 3) {
+        const addr = (params[i] << 8) | params[i + 1];
+        this.registers[addr] = params[i + 2];
+      }
+      this._enqueue(cmd, new Uint8Array(0));
+    } else if (cmd === CMD_READ_GPIO) {
+      this._enqueue(cmd, new Uint8Array([this.gpio.p3, this.gpio.p7, this.gpio.i0i1]));
+    } else if (cmd === CMD_WRITE_GPIO) {
+      if (params[0] & 0x80) this.gpio.p3 = params[0] & 0x3F;
+      if (params.length > 1 && (params[1] & 0x80)) this.gpio.p7 = params[1] & 0x06;
+      this._enqueue(cmd, new Uint8Array(0));
+    } else if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+      const brTy = params.length > 1 ? params[1] : 0x00;
+      if (!this.tag || brTy !== 0x00) {
+        this._enqueue(cmd, new Uint8Array([0x00]));
+      } else {
+        this.tag.authenticated = false;
+        const u = this.tag.uid;
+        this._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x44, 0x00, u.length]), u));
+      }
+    } else if (cmd === CMD_IN_AUTO_POLL) {
+      if (!this.tag) this._enqueue(cmd, new Uint8Array([0x00]));
+      else {
+        const u = this.tag.uid;
+        const inner = concatBytes(new Uint8Array([0x01, 0x00, 0x44, 0x00, u.length]), u);
+        this._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x00, inner.length]), inner));
+      }
+    } else if (cmd === CMD_IN_DATA_EXCHANGE) {
+      if (!this.tag) this._enqueue(cmd, new Uint8Array([0x01]));
+      else {
+        const { status, data } = this.tag.exchange(params.slice(1));
+        this._enqueue(cmd, concatBytes(new Uint8Array([status]), data));
+      }
+    } else if (cmd === CMD_IN_COMMUNICATE_THRU) {
+      this._enqueue(cmd, concatBytes(new Uint8Array([0x00]), params));
+    } else if (cmd === CMD_IN_SELECT || cmd === CMD_IN_DESELECT || cmd === CMD_IN_RELEASE) {
+      this._enqueue(cmd, new Uint8Array([0x00]));
+    } else if (cmd === CMD_TG_INIT_AS_TARGET) {
+      this._enqueue(cmd, new Uint8Array([0x08, 0xE0, 0x80]));
+    } else if (cmd === CMD_TG_GET_DATA) {
+      if (this.tgApduQueue.length) {
+        this._enqueue(cmd, concatBytes(new Uint8Array([0x00]), this.tgApduQueue.shift()));
+      } else {
+        this._enqueue(cmd, new Uint8Array([0x29]));
+      }
+    } else if (cmd === CMD_TG_SET_DATA) {
+      this.tgReplies.push(params);
+      this._enqueue(cmd, new Uint8Array([0x00]));
+    } else if (cmd === CMD_TG_GET_TARGET_STATUS) {
+      this._enqueue(cmd, new Uint8Array([0x01, 0x00]));
+    } else {
+      this._enqueue(cmd, new Uint8Array([0x00]));
+    }
+  }
+}

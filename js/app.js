@@ -1,0 +1,807 @@
+// PN532 NFC Studio — Alpine.js Application Controller
+
+import {
+  URI_PREFIXES, TERMINAL_PRESETS, COMMAND_NAMES,
+  CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_TG_GET_DATA, CMD_TG_SET_DATA,
+  CMD_IN_RELEASE, CMD_IN_DESELECT, CMD_IN_SELECT,
+  fmtHex, parseHex, errorName, sleep,
+} from './constants.js';
+import { InteractionLog } from './logger.js';
+import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
+import { PN532Driver, buildPn532Frame } from './pn532.js';
+import { encodeRecords, wrapNdefTlv } from './ndef.js';
+import { TagManager, exportFlipperNfc, importFlipperNfc, diffTags } from './tags.js';
+import { CardEmulator } from './emulator.js';
+import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
+
+const PROFILES_KEY = 'pn532_studio_profiles_v1';
+
+const log = new InteractionLog();
+const driver = new PN532Driver(log);
+const tags = new TagManager(driver);
+const emulator = new CardEmulator(driver);
+
+window.pn532App = function () {
+  return {
+    dark: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches,
+    tab: 'read',
+    connected: false,
+    busy: false,
+    transportMode: WebSerialTransport.isSupported() ? 'webserial' : 'bridge',
+    webSerialSupported: WebSerialTransport.isSupported(),
+    bridgeAvailable: false,
+    bridgePorts: [],
+    selectedBridgePort: '',
+    baudrate: 115200,
+    connectionLabel: '',
+    firmware: null,
+    rfFieldOn: true,
+    presets: TERMINAL_PRESETS,
+    uriPrefixes: URI_PREFIXES,
+
+    // Read tab
+    lastTag: null,
+    compareTag: null,
+    tagDiff: null,
+    readPassword: '',
+    autoRead: true,
+    _autoReadActive: false,
+    connectPromptOpen: false,
+    expandedRecords: {},
+    inspected: null,
+    inspectPinned: false,
+    editPageNum: null,
+    editPageHex: '',
+
+    // Write tab
+    writeRecords: [],
+    writePassword: '',
+    writeVerify: true,
+    targetCapacity: 504,
+    ndefSize: { ndef_bytes: 0, tlv_bytes: 0 },
+    dragIdx: -1,
+    dragOverIdx: -1,
+    modalOpen: false,
+    editIdx: -1,
+    draft: { kind: 'text' },
+    _recSeq: 1,
+    batchWriteRunning: false,
+    batchWriteCount: 0,
+    profiles: [],
+    profileName: '',
+
+    // Clone & Other
+    cloneMode: 'ndef',
+    clonePassword: '',
+    batchCloneRunning: false,
+    batchCloneCount: 0,
+    erasePassword: '',
+    eraseFormat: true,
+    pwdForm: { password: '', pack: '0000', auth0: 4, authLimit: 0, protectRead: false, currentPassword: '' },
+    lockArmed: false,
+    lockPhrase: '',
+    lockPreview: null,
+
+    // Emulate
+    emulation: emulator.status(),
+    emuSource: 'last_tag',
+    emuCustomHex: '',
+    emuUid: '123456',
+    emuWritable: false,
+
+    // Terminal
+    termHex: '02',
+    termRaw: false,
+    termHistory: [],
+
+    // Activity Log
+    logs: [],
+    logSearch: '',
+    logCat: '',
+    logShowBytes: true,
+
+    // Hardware
+    hwResult: '',
+    regAddr: '6302',
+    regVal: '00',
+    gpio: null,
+    paramFlags: 0x14,
+    rfRetries: 0x20,
+
+    // PWA Install
+    installPrompt: null,
+
+    toast: { show: false, msg: '', kind: 'info', _t: null },
+
+    recordTypes: [
+      { kind: 'text', icon: '📝', label: 'Text', hint: 'Plain text + lang' },
+      { kind: 'uri', icon: '🔗', label: 'URL / URI', hint: 'Website or shortcut' },
+      { kind: 'wifi', icon: '📶', label: 'Wi-Fi', hint: 'Tap to join Wi-Fi' },
+      { kind: 'vcard', icon: '👤', label: 'Contact', hint: 'vCard 3.0' },
+      { kind: 'calendar', icon: '📅', label: 'Calendar', hint: 'VEVENT invite' },
+      { kind: 'smart_poster', icon: '🪧', label: 'Smart Poster', hint: 'URL + title + action' },
+      { kind: 'email', icon: '✉️', label: 'Email', hint: 'mailto: link' },
+      { kind: 'tel', icon: '📞', label: 'Phone', hint: 'tel: number' },
+      { kind: 'sms', icon: '💬', label: 'SMS', hint: 'Number + message' },
+      { kind: 'geo', icon: '📍', label: 'Location', hint: 'GPS lat/lon' },
+      { kind: 'bluetooth', icon: '🎧', label: 'Bluetooth', hint: 'OOB MAC pairing' },
+      { kind: 'aar', icon: '📱', label: 'Launch App', hint: 'Android AAR' },
+      { kind: 'mime', icon: '📄', label: 'MIME / File', hint: 'JSON, binary, file' },
+      { kind: 'external', icon: '🧩', label: 'External', hint: 'domain:type' },
+      { kind: 'raw', icon: '🧱', label: 'Raw / Empty', hint: 'Any TNF & hex' },
+    ],
+
+    async init() {
+      log.subscribe(() => { this.logs = [...log.entries]; });
+      emulator.onUpdate = (st) => { this.emulation = st; };
+      this.loadProfiles();
+
+      // Register Service Worker & capture PWA install prompt
+      if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
+      window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        this.installPrompt = e;
+      });
+      window.addEventListener('appinstalled', () => {
+        this.installPrompt = null;
+        this.notify('PN532 NFC Studio installed as an app!');
+      });
+
+      // 1. Check optional local Python bridge first
+      const info = await PythonBridgeTransport.probe();
+      if (info && info.bridge) {
+        this.bridgeAvailable = true;
+        this.bridgePorts = info.ports || [];
+        this.selectedBridgePort = info.auto_port || '';
+        if (!this.webSerialSupported || info.auto_connect) {
+          this.transportMode = 'bridge';
+          await this.connect();
+          return;
+        }
+      }
+
+      // 2. Try previously granted Web Serial port automatically (no prompt needed!)
+      if (this.webSerialSupported && navigator.serial.getPorts) {
+        try {
+          const granted = await navigator.serial.getPorts();
+          if (granted && granted.length) {
+            this.transportMode = 'webserial';
+            await this.connect(granted[0]);
+            return;
+          }
+        } catch {}
+      }
+
+      // 3. Otherwise open friendly 1-click USB permission modal
+      if (!this.connected) {
+        this.connectPromptOpen = true;
+      }
+    },
+
+    notify(msg, kind = 'ok') {
+      clearTimeout(this.toast._t);
+      this.toast = { show: true, msg, kind, _t: setTimeout(() => { this.toast.show = false; }, 3800) };
+    },
+
+    async connect(preGrantedPort = null) {
+      this.busy = true;
+      try {
+        let transport;
+        let opts = { baudrate: this.baudrate };
+        if (this.transportMode === 'webserial') {
+          transport = new WebSerialTransport();
+          if (preGrantedPort) opts.port = preGrantedPort;
+        } else if (this.transportMode === 'bridge') {
+          transport = new PythonBridgeTransport();
+          opts.port = this.selectedBridgePort;
+        } else {
+          transport = new MockPN532Transport(new MockNTAG215());
+        }
+        const fw = await driver.connect(transport, opts);
+        this.connected = true;
+        this.connectPromptOpen = false;
+        this.firmware = fw;
+        this.connectionLabel = transport.label;
+        this.rfFieldOn = driver.rfFieldOn;
+        this.notify(`Connected: ${fw.icName} FW ${fw.firmware} (${transport.label})`);
+        if (this.autoRead) this.toggleAutoRead();
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async connectFromModal(mode) {
+      this.transportMode = mode;
+      await this.connect();
+    },
+
+    async installPwa() {
+      if (!this.installPrompt) return;
+      this.installPrompt.prompt();
+      const res = await this.installPrompt.userChoice;
+      if (res && res.outcome === 'accepted') this.installPrompt = null;
+    },
+
+    async disconnect() {
+      this.autoRead = false;
+      this.batchWriteRunning = false;
+      this.batchCloneRunning = false;
+      if (emulator.running) await emulator.stop();
+      await driver.disconnect();
+      this.connected = false;
+      this.firmware = null;
+      this.connectionLabel = '';
+      this.notify('Disconnected', 'info');
+    },
+
+    async _stopEmuIfRunning() {
+      if (emulator.running) await emulator.stop();
+    },
+
+    async readTag(silent = false) {
+      if (!this.connected) return null;
+      await this._stopEmuIfRunning();
+      if (!silent) this.busy = true;
+      try {
+        const tag = await tags.readTag({ passwordHex: this.readPassword });
+        this.lastTag = tag;
+        this.expandedRecords = {};
+        this.inspectPinned = false;
+        if (tag.pages && tag.pages.length) this.inspected = describeType2Byte(tag, 3, 0);
+        else if (tag.sectors && tag.sectors.length) this.inspected = describeMifareClassicByte(tag, 0, 0, 0);
+        if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
+        if (!silent) this.notify(`Read ${tag.chip} (${tag.records.length} record${tag.records.length === 1 ? '' : 's'})`);
+        return tag;
+      } catch (e) {
+        if (!silent) this.notify(e.message, 'err');
+        return null;
+      } finally {
+        if (!silent) this.busy = false;
+      }
+    },
+
+    toggleRecordExpand(idx) {
+      this.expandedRecords[idx] = !this.expandedRecords[idx];
+    },
+
+    recordDetailRows(r) {
+      const rows = [];
+      const add = (k, v) => { if (v !== undefined && v !== null && String(v).trim() !== '') rows.push([k, String(v)]); };
+      if (r.kind === 'text') { add('Text', r.text); add('Language', r.lang); add('Encoding', r.encoding); }
+      else if (r.kind === 'uri') { add('Full URI', r.full_uri || ((r.prefix || '') + (r.uri || ''))); add('Prefix', r.prefix || '(none)'); }
+      else if (r.kind === 'smart_poster') { add('Title', r.title); add('URL', r.uri); add('Language', r.lang); add('Action', r.action); add('MIME', r.mime_type); }
+      else if (r.kind === 'wifi') { add('SSID', r.ssid); add('Password', r.password); add('Auth', r.auth); add('Encryption', r.encryption); add('MAC', r.mac); }
+      else if (r.kind === 'vcard') { add('Name', r.name); add('Organization', r.org); add('Title', r.title); add('Phone(s)', (r.phones && r.phones.length ? r.phones.join(', ') : r.phone)); add('Email(s)', (r.emails && r.emails.length ? r.emails.join(', ') : r.email)); add('Website', r.url); add('Address', r.address); add('Note', r.note); }
+      else if (r.kind === 'calendar') { add('Title', r.title); add('Start', r.start); add('End', r.end); add('Location', r.location); add('Description', r.description); }
+      else if (r.kind === 'email') { add('To', r.to); add('Subject', r.subject); add('Body', r.body); }
+      else if (r.kind === 'tel') { add('Number', r.number); }
+      else if (r.kind === 'sms') { add('Number', r.number); add('Message', r.body); }
+      else if (r.kind === 'geo') { add('Latitude', r.lat); add('Longitude', r.lon); add('Query', r.query); }
+      else if (r.kind === 'bluetooth') { add('MAC Address', r.mac); add('Device Name', r.name); add('Class of Device', r.cod); }
+      else if (r.kind === 'aar') { add('Android Package', r.package); }
+      else if (r.kind === 'mime') { add('MIME Type', r.mime_type); add('Payload', r.payload); }
+      else if (r.kind === 'external') { add('External Type', r.ext_type); add('Payload', r.payload); }
+      else { add('TNF', r.tnf_name || r.tnf); add('Type', r.type_str); add('Payload Hex', r.payload_hex); }
+      if (r.id) add('Record ID', r.id);
+      return rows;
+    },
+
+    inspectType2(pageNum, byteIdx = null, forcePin = false) {
+      if (!this.lastTag) return;
+      if (this.inspectPinned && !forcePin) return;
+      if (forcePin) this.inspectPinned = true;
+      this.inspected = describeType2Byte(this.lastTag, pageNum, byteIdx);
+    },
+
+    inspectMifare(secNum, blkNum, byteIdx = null, forcePin = false) {
+      if (!this.lastTag) return;
+      if (this.inspectPinned && !forcePin) return;
+      if (forcePin) this.inspectPinned = true;
+      this.inspected = describeMifareClassicByte(this.lastTag, secNum, blkNum, byteIdx);
+    },
+
+    hexBytes(hexStr) {
+      if (!hexStr || hexStr.includes('--')) return [];
+      return hexStr.trim().split(/\s+/);
+    },
+
+    async toggleAutoRead() {
+      if (!this.autoRead) return;
+      if (this._autoReadActive) return;
+      this._autoReadActive = true;
+      let lastUid = '';
+      while (this.autoRead && this.connected) {
+        if (!this.busy && !emulator.running) {
+          try {
+            const t = await tags.readTag({ passwordHex: this.readPassword, timeoutMs: 400 });
+            if (t && (t.uid_compact !== lastUid || !this.lastTag)) {
+              lastUid = t.uid_compact;
+              this.lastTag = t;
+              this.notify(`Auto-read ${t.chip} (${t.uid})`, 'info');
+            }
+          } catch {
+            lastUid = '';
+          }
+        }
+        await sleep(500);
+      }
+      this._autoReadActive = false;
+    },
+
+    async savePageEdit(page) {
+      this.busy = true;
+      try {
+        await tags.writeSinglePage(page, this.editPageHex, { passwordHex: this.readPassword });
+        this.editPageNum = null;
+        this.notify(`Updated page ${page}`);
+        await this.readTag(true);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    pinForCompare() {
+      if (!this.lastTag) return;
+      this.compareTag = JSON.parse(JSON.stringify(this.lastTag));
+      this.tagDiff = null;
+      this.notify(`Pinned ${this.compareTag.uid} for comparison — scan another tag and click Diff`, 'info');
+    },
+
+    runTagDiff() {
+      if (!this.compareTag || !this.lastTag) return;
+      this.tagDiff = diffTags(this.compareTag, this.lastTag);
+    },
+
+    loadTagToWrite() {
+      if (!this.lastTag) return;
+      this.writeRecords = (this.lastTag.records || []).map((r) => ({ ...r, _uid: this._recSeq++ }));
+      this.tab = 'write';
+      this.updateNdefSize();
+      this.notify(`Loaded ${this.writeRecords.length} record(s) into Write tab`, 'info');
+    },
+
+    recordMeta(kind) {
+      return this.recordTypes.find((t) => t.kind === kind) || { icon: '🧱', label: kind || 'Raw', hint: '' };
+    },
+
+    recordPreview(r) {
+      if (r.kind === 'text') return `[${r.lang || 'en'}] ${r.text || ''}`;
+      if (r.kind === 'uri') return (r.prefix || '') + (r.uri || '');
+      if (r.kind === 'wifi') return `SSID: ${r.ssid || ''} (${r.auth || 'wpa2_personal'})`;
+      if (r.kind === 'vcard') return `${r.name || ''} ${r.email || r.phone || ''}`.trim();
+      if (r.kind === 'calendar') return `${r.title || ''} (${r.start || ''})`;
+      if (r.kind === 'smart_poster') return `${r.title || ''} — ${r.uri || ''}`;
+      if (r.kind === 'email') return `mailto:${r.to || ''}`;
+      if (r.kind === 'tel') return `tel:${r.number || ''}`;
+      if (r.kind === 'sms') return `sms:${r.number || ''} ${r.body || ''}`;
+      if (r.kind === 'geo') return `geo:${r.lat || ''},${r.lon || ''}`;
+      if (r.kind === 'bluetooth') return `${r.name || 'BT'} (${r.mac || ''})`;
+      if (r.kind === 'aar') return r.package || '';
+      if (r.kind === 'mime') return `${r.mime_type || ''}: ${(r.payload || '').slice(0, 60)}`;
+      if (r.kind === 'external') return `${r.ext_type || ''}: ${(r.payload || '').slice(0, 60)}`;
+      return `TNF=${r.tnf || 0} ${r.type_str || ''} ${r.payload_hex || ''}`;
+    },
+
+    openNewRecord(kind) {
+      this.editIdx = -1;
+      const defaults = {
+        text: { kind: 'text', lang: 'en', encoding: 'utf-8', text: '', id: '' },
+        uri: { kind: 'uri', prefix: 'https://', uri: '', id: '' },
+        smart_poster: { kind: 'smart_poster', uri: 'https://', title: '', lang: 'en', action: '0', mime_type: '', id: '' },
+        wifi: { kind: 'wifi', ssid: '', password: '', auth: 'wpa2_personal', encryption: 'aes', mac: '', id: '' },
+        vcard: { kind: 'vcard', name: '', org: '', title: '', phone: '', email: '', url: '', address: '', note: '', id: '' },
+        calendar: { kind: 'calendar', title: '', start: '20261207T120000Z', end: '20261207T130000Z', location: '', description: '', id: '' },
+        email: { kind: 'email', to: '', subject: '', body: '', id: '' },
+        tel: { kind: 'tel', number: '', id: '' },
+        sms: { kind: 'sms', number: '', body: '', id: '' },
+        geo: { kind: 'geo', lat: '', lon: '', query: '', id: '' },
+        bluetooth: { kind: 'bluetooth', mac: '', name: '', cod: '', id: '' },
+        aar: { kind: 'aar', package: '', id: '' },
+        mime: { kind: 'mime', mime_type: 'application/json', payload: '', as_hex: false, id: '' },
+        external: { kind: 'external', ext_type: 'example.com:custom', payload: '', as_hex: false, id: '' },
+        raw: { kind: 'raw', tnf: 5, type_str: '', payload_hex: '', id: '' },
+      };
+      this.draft = { ...(defaults[kind] || defaults.raw) };
+      this.modalOpen = true;
+    },
+
+    openEditRecord(idx) {
+      this.editIdx = idx;
+      this.draft = { ...this.writeRecords[idx] };
+      this.modalOpen = true;
+    },
+
+    loadFileIntoMime(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        const bytes = new Uint8Array(rd.result);
+        this.draft.mime_type = f.type || 'application/octet-stream';
+        this.draft.as_hex = true;
+        this.draft.payload = fmtHex(bytes);
+      };
+      rd.readAsArrayBuffer(f);
+    },
+
+    saveDraft() {
+      if (this.editIdx === -1) this.writeRecords.push({ ...this.draft, _uid: this._recSeq++ });
+      else this.writeRecords[this.editIdx] = { ...this.draft, _uid: this.writeRecords[this.editIdx]._uid };
+      this.modalOpen = false;
+      this.updateNdefSize();
+    },
+
+    duplicateRecord(idx) {
+      this.writeRecords.splice(idx + 1, 0, { ...this.writeRecords[idx], _uid: this._recSeq++ });
+      this.updateNdefSize();
+    },
+
+    removeRecord(idx) {
+      this.writeRecords.splice(idx, 1);
+      this.updateNdefSize();
+    },
+
+    moveRecord(idx, delta) {
+      const ni = idx + delta;
+      if (ni < 0 || ni >= this.writeRecords.length) return;
+      const [item] = this.writeRecords.splice(idx, 1);
+      this.writeRecords.splice(ni, 0, item);
+    },
+
+    dropRecord(targetIdx) {
+      if (this.dragIdx === -1 || this.dragIdx === targetIdx) { this.dragOverIdx = -1; return; }
+      const [item] = this.writeRecords.splice(this.dragIdx, 1);
+      this.writeRecords.splice(targetIdx, 0, item);
+      this.dragIdx = -1;
+      this.dragOverIdx = -1;
+    },
+
+    updateNdefSize() {
+      try {
+        const ndef = encodeRecords(this.writeRecords);
+        const tlv = wrapNdefTlv(ndef);
+        this.ndefSize = { ndef_bytes: ndef.length, tlv_bytes: tlv.length };
+      } catch {
+        this.ndefSize = { ndef_bytes: 0, tlv_bytes: 0 };
+      }
+    },
+
+    async writeToTag() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.writeNdef(this.writeRecords, { passwordHex: this.writePassword, verify: this.writeVerify });
+        this.notify(`Wrote ${res.ndef_bytes}B to ${res.chip} (verified=${res.verified})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    async toggleBatchWrite() {
+      if (this.batchWriteRunning) { this.batchWriteRunning = false; return; }
+      await this._stopEmuIfRunning();
+      this.batchWriteRunning = true;
+      this.batchWriteCount = 0;
+      let lastUid = '';
+      this.notify('Batch Write active — tap tags one after another', 'info');
+      while (this.batchWriteRunning && this.connected) {
+        try {
+          const found = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400);
+          if (!found.length) { lastUid = ''; await sleep(250); continue; }
+          const uid = fmtHex(found[0].uid);
+          if (uid === lastUid) { await sleep(300); continue; }
+          await tags.writeNdef(this.writeRecords, { passwordHex: this.writePassword, verify: this.writeVerify });
+          lastUid = uid;
+          this.batchWriteCount++;
+          this.notify(`Batch #${this.batchWriteCount} written (${uid})`);
+        } catch (e) {
+          this.notify(`Batch write error: ${e.message}`, 'err');
+          await sleep(800);
+        }
+      }
+      this.batchWriteRunning = false;
+    },
+
+    // Profiles (localStorage)
+    loadProfiles() {
+      try { this.profiles = JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]'); } catch { this.profiles = []; }
+    },
+    saveProfile() {
+      const name = this.profileName.trim() || `Profile ${this.profiles.length + 1}`;
+      this.profiles.unshift({ name, records: JSON.parse(JSON.stringify(this.writeRecords)), savedAt: new Date().toLocaleString() });
+      localStorage.setItem(PROFILES_KEY, JSON.stringify(this.profiles));
+      this.profileName = '';
+      this.notify(`Saved profile "${name}"`);
+    },
+    applyProfile(p) {
+      this.writeRecords = p.records.map((r) => ({ ...r, _uid: this._recSeq++ }));
+      this.updateNdefSize();
+      this.notify(`Loaded profile "${p.name}"`, 'info');
+    },
+    deleteProfile(idx) {
+      this.profiles.splice(idx, 1);
+      localStorage.setItem(PROFILES_KEY, JSON.stringify(this.profiles));
+    },
+
+    // Clone & Other
+    async cloneTag() {
+      if (!this.lastTag) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.cloneTag(this.lastTag, { mode: this.cloneMode, passwordHex: this.clonePassword });
+        this.notify(`Cloned to ${res.chip} (UID ${res.uid})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    async toggleBatchClone() {
+      if (this.batchCloneRunning) { this.batchCloneRunning = false; return; }
+      if (!this.lastTag) return;
+      await this._stopEmuIfRunning();
+      this.batchCloneRunning = true;
+      this.batchCloneCount = 0;
+      let lastUid = '';
+      this.notify('Batch Clone active — tap target tags one after another', 'info');
+      while (this.batchCloneRunning && this.connected) {
+        try {
+          const found = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400);
+          if (!found.length) { lastUid = ''; await sleep(250); continue; }
+          const uid = fmtHex(found[0].uid);
+          if (uid === lastUid) { await sleep(300); continue; }
+          await tags.cloneTag(this.lastTag, { mode: this.cloneMode, passwordHex: this.clonePassword });
+          lastUid = uid;
+          this.batchCloneCount++;
+          this.notify(`Cloned #${this.batchCloneCount} (${uid})`);
+        } catch (e) {
+          this.notify(`Batch clone error: ${e.message}`, 'err');
+          await sleep(800);
+        }
+      }
+      this.batchCloneRunning = false;
+    },
+
+    async eraseTag() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.eraseTag({ passwordHex: this.erasePassword, formatNdef: this.eraseFormat });
+        this.notify(`Erased ${res.chip}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    async setPassword() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.setPassword(this.pwdForm.password, this.pwdForm.pack, {
+          auth0: this.pwdForm.auth0,
+          protectRead: this.pwdForm.protectRead,
+          authLimit: this.pwdForm.authLimit,
+          currentPwdHex: this.pwdForm.currentPassword,
+        });
+        this.notify(`Password set on ${res.chip} (AUTH0=${res.auth0})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    async removePassword() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.removePassword(this.pwdForm.currentPassword || this.pwdForm.password);
+        this.notify(`Password removed from ${res.chip}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    fetchLockPreview() {
+      this.lockPreview = tags.previewLock(this.lastTag ? this.lastTag.chip : 'NTAG215');
+    },
+
+    async lockTag() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.lockTag({ confirmIrreversible: true, confirmPhrase: this.lockPhrase, passwordHex: this.pwdForm.currentPassword });
+        this.notify(`Permanently locked ${res.chip}`, 'info');
+        this.lockArmed = false;
+        this.lockPhrase = '';
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    // Emulation
+    async emulateLastTag() {
+      this.emuSource = 'last_tag';
+      if (this.lastTag && this.lastTag.uid_compact) this.emuUid = this.lastTag.uid_compact.slice(-6);
+      this.tab = 'emulate';
+      await this.startEmulation();
+    },
+
+    async emulateWriteRecords() {
+      this.emuSource = 'write_tab';
+      this.tab = 'emulate';
+      await this.startEmulation();
+    },
+
+    async startEmulation() {
+      this.autoRead = false;
+      try {
+        let ndefBytes = new Uint8Array(0);
+        if (this.emuSource === 'write_tab') ndefBytes = encodeRecords(this.writeRecords);
+        else if (this.emuSource === 'custom_hex') ndefBytes = parseHex(this.emuCustomHex);
+        else if (this.lastTag && this.lastTag.ndef_hex) ndefBytes = parseHex(this.lastTag.ndef_hex);
+        await emulator.start(ndefBytes, { uidHex: this.emuUid, writable: this.emuWritable });
+        this.notify('Type 4 Tag emulation active — tap your phone to the PN532!');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+
+    async stopEmulation() {
+      await emulator.stop();
+      this.notify('Card emulation stopped', 'info');
+    },
+
+    // Terminal
+    async sendTerminal() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      const ts = new Date().toTimeString().slice(0, 8);
+      try {
+        const data = parseHex(this.termHex);
+        if (!data.length) throw new Error('Command hex cannot be empty');
+        if (this.termRaw) {
+          const rx = await driver.sendRawBytes(data);
+          this.termHistory.unshift({ ts, ok: true, tx_hex: fmtHex(data), rx_hex: fmtHex(rx), decoded: `Raw ${rx.length} byte(s) received` });
+        } else {
+          const cmd = data[0];
+          const frame = buildPn532Frame(data);
+          const resp = await driver.sendCommand(cmd, data.slice(1), { timeoutMs: 1500 });
+          const name = COMMAND_NAMES[cmd] || `0x${cmd.toString(16).toUpperCase()}`;
+          const statusCmds = [CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_TG_GET_DATA, CMD_TG_SET_DATA, CMD_IN_RELEASE, CMD_IN_DESELECT, CMD_IN_SELECT];
+          const note = (resp.length && statusCmds.includes(cmd)) ? ` | Status: ${errorName(resp[0])}` : '';
+          this.termHistory.unshift({ ts, ok: true, tx_hex: fmtHex(frame), rx_hex: fmtHex(resp), decoded: `${name} -> 0x${((cmd + 1) & 0xFF).toString(16).toUpperCase()} (${resp.length}B)${note}` });
+        }
+      } catch (e) {
+        this.termHistory.unshift({ ts, ok: false, tx_hex: this.termHex, rx_hex: '', decoded: e.message });
+      } finally { this.busy = false; }
+    },
+
+    // Logs
+    filteredLogs() {
+      const q = this.logSearch.trim().toLowerCase();
+      return this.logs.filter((e) => {
+        if (this.logCat && e.category !== this.logCat) return false;
+        if (!q) return true;
+        return (e.summary || '').toLowerCase().includes(q)
+          || (e.txHex || '').toLowerCase().includes(q)
+          || (e.rxHex || '').toLowerCase().includes(q);
+      });
+    },
+    logPillClass(lvl) {
+      if (lvl === 'error') return 'pill-red';
+      if (lvl === 'warn') return 'pill-amber';
+      if (lvl === 'tag') return 'pill-green';
+      if (lvl === 'emu') return 'pill-purple';
+      return 'pill-blue';
+    },
+    clearLogs() { log.clear(); },
+
+    // Import / Export
+    exportLogs() { this.downloadBlob(JSON.stringify(this.logs, null, 2), 'pn532-log.json', 'application/json'); },
+    exportTagJson() { if (this.lastTag) this.downloadBlob(JSON.stringify(this.lastTag, null, 2), `tag-${this.lastTag.uid_compact || 'dump'}.json`, 'application/json'); },
+    exportFlipper() { if (this.lastTag) this.downloadBlob(exportFlipperNfc(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.nfc`, 'text/plain'); },
+    exportRawNdef() {
+      const bytes = encodeRecords(this.writeRecords);
+      this.downloadBlob(bytes, 'layout.ndef', 'application/octet-stream');
+    },
+    importFlipperFile(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          this.lastTag = importFlipperNfc(rd.result);
+          this.notify(`Imported Flipper .nfc (${this.lastTag.chip}, ${this.lastTag.records.length} record(s))`);
+        } catch (e) { this.notify(e.message, 'err'); }
+      };
+      rd.readAsText(f);
+    },
+    saveTemplate() { this.downloadBlob(JSON.stringify(this.writeRecords, null, 2), 'ndef-layout.json', 'application/json'); },
+    loadTemplate(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const arr = JSON.parse(rd.result);
+          this.writeRecords = arr.map((r) => ({ ...r, _uid: this._recSeq++ }));
+          this.updateNdefSize();
+          this.notify(`Loaded ${this.writeRecords.length} record(s)`);
+        } catch { this.notify('Invalid JSON file', 'err'); }
+      };
+      rd.readAsText(f);
+    },
+    downloadBlob(content, filename, mime) {
+      const blob = new Blob([content], { type: mime });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = filename;
+      a.click();
+    },
+    copyText(txt) { navigator.clipboard.writeText(txt); this.notify('Copied to clipboard', 'info'); },
+
+    // Hardware tab
+    async runDiagnose(id, name) {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const extra = id === 0x00 ? new Uint8Array([1, 2, 3, 4]) : id === 0x07 ? new Uint8Array([1]) : new Uint8Array(0);
+        const r = await driver.diagnose(id, extra);
+        this.hwResult = `${name} -> RX: ${fmtHex(r)}`;
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async runAutoPoll() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await driver.inAutoPoll(1, 1, new Uint8Array([0x00, 0x03, 0x01, 0x04]));
+        this.hwResult = res.length ? `AutoPoll found ${res.length} target(s): ${res.map((t) => `type=0x${t.type.toString(16)} ${fmtHex(t.data)}`).join(' | ')}` : 'AutoPoll: no targets found';
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async getGeneralStatus() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try { this.hwResult = JSON.stringify(await driver.getGeneralStatus()); }
+      catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async setRf(on) {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try { await driver.setRfField(on); this.rfFieldOn = driver.rfFieldOn; this.notify(`RF Field ${on ? 'ON' : 'OFF'}`); }
+      catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async applyRetries() {
+      try { await driver.setMaxRetries(0xFF, 0x01, this.rfRetries); this.notify(`Set passive retries = 0x${this.rfRetries.toString(16)}`); }
+      catch (e) { this.notify(e.message, 'err'); }
+    },
+    async applyParameters() {
+      try { await driver.setParameters(this.paramFlags); this.notify(`SetParameters = 0x${this.paramFlags.toString(16)}`); }
+      catch (e) { this.notify(e.message, 'err'); }
+    },
+    async readReg() {
+      try {
+        const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
+        const vals = await driver.readRegister([a]);
+        this.regVal = (vals[a] ?? 0).toString(16).toUpperCase().padStart(2, '0');
+        this.hwResult = `Register 0x${a.toString(16).toUpperCase()} = 0x${this.regVal}`;
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async writeReg() {
+      try {
+        const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
+        const v = parseInt(this.regVal.replace(/^0x/i, ''), 16);
+        await driver.writeRegister([[a, v]]);
+        this.hwResult = `Wrote Register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}`;
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async readGpio() {
+      try { this.gpio = await driver.readGPIO(); }
+      catch (e) { this.notify(e.message, 'err'); }
+    },
+    async toggleGpioP3(bit) {
+      if (!this.gpio) return;
+      try {
+        await driver.writeGPIO(this.gpio.p3 ^ (1 << bit), null);
+        this.gpio = await driver.readGPIO();
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+  };
+};

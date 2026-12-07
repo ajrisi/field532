@@ -1,0 +1,623 @@
+// High-Level Tag Operations: Type 2 (NTAG/UL), MIFARE Classic, Type 4, Flipper .nfc, Diff
+
+import {
+  MIFARE_CMD_AUTH_A, MIFARE_CMD_READ, MIFARE_CMD_WRITE_16, MIFARE_CMD_UL_WRITE,
+  NTAG_CMD_GET_VERSION, NTAG_CMD_FAST_READ, NTAG_CMD_PWD_AUTH, NTAG_CMD_READ_CNT, NTAG_CMD_READ_SIG,
+  DEFAULT_MIFARE_KEYS, NTAG_PROFILES,
+  fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes, errorName,
+} from './constants.js';
+import { PN532Error } from './pn532.js';
+import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from './ndef.js';
+
+export class TagManager {
+  constructor(driver) {
+    this.drv = driver;
+    this.lastReadTag = null;
+  }
+
+  async _identifyType2Chip(tg, cc) {
+    let versionBytes = new Uint8Array(0);
+    try {
+      const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_GET_VERSION]));
+      if (status === 0 && data.length >= 8) {
+        versionBytes = data.slice(0, 8);
+        const prod = data[2];
+        const storage = data[6];
+        if (prod === 0x04) {
+          if (storage === 0x0F) return { chip: 'NTAG213', profile: NTAG_PROFILES.NTAG213, versionBytes };
+          if (storage === 0x11) return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
+          if (storage === 0x13) return { chip: 'NTAG216', profile: NTAG_PROFILES.NTAG216, versionBytes };
+        } else if (prod === 0x03) {
+          if (storage === 0x0B) return { chip: 'MIFARE Ultralight EV1 (48B)', profile: NTAG_PROFILES['MIFARE Ultralight EV1 (48B)'], versionBytes };
+          if (storage === 0x0E) return { chip: 'MIFARE Ultralight EV1 (128B)', profile: NTAG_PROFILES['MIFARE Ultralight EV1 (128B)'], versionBytes };
+        }
+      }
+    } catch {}
+
+    if (cc.length >= 4 && cc[0] === 0xE1) {
+      if (cc[2] === 0x12) return { chip: 'NTAG213', profile: NTAG_PROFILES.NTAG213, versionBytes };
+      if (cc[2] === 0x3E) return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
+      if (cc[2] === 0x6D) return { chip: 'NTAG216', profile: NTAG_PROFILES.NTAG216, versionBytes };
+    }
+    return { chip: 'MIFARE Ultralight', profile: NTAG_PROFILES['MIFARE Ultralight'], versionBytes };
+  }
+
+  async _type2ReadPages(tg, startPage, endPage) {
+    const pages = new Map();
+    let cur = startPage;
+    let fastOk = true;
+    while (cur <= endPage && fastOk) {
+      const chunkEnd = Math.min(endPage, cur + 31);
+      try {
+        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_FAST_READ, cur, chunkEnd]));
+        if (status === 0 && data.length >= (chunkEnd - cur + 1) * 4) {
+          for (let i = 0; i <= chunkEnd - cur; i++) {
+            pages.set(cur + i, data.slice(i * 4, (i + 1) * 4));
+          }
+          cur = chunkEnd + 1;
+          continue;
+        }
+      } catch {}
+      fastOk = false;
+    }
+    while (cur <= endPage) {
+      try {
+        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, cur]));
+        if (status === 0 && data.length >= 16) {
+          for (let i = 0; i < 4; i++) {
+            if (cur + i <= endPage) pages.set(cur + i, data.slice(i * 4, (i + 1) * 4));
+          }
+          cur += 4;
+        } else break;
+      } catch { break; }
+    }
+    return pages;
+  }
+
+  async _type2WritePage(tg, page, data4) {
+    if (data4.length !== 4) throw new Error('Type 2 page write requires exactly 4 bytes');
+    const { status } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_UL_WRITE, page]), data4));
+    if (status !== 0) throw new PN532Error(`Page ${page} write failed: ${errorName(status)}`, status);
+  }
+
+  async _type2PwdAuth(tg, pwd) {
+    if (pwd.length !== 4) throw new Error('NTAG password must be 4 bytes (8 hex chars)');
+    const { status, data } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([NTAG_CMD_PWD_AUTH]), pwd));
+    if (status !== 0 || data.length < 2) throw new PN532Error(`Password authentication failed: ${errorName(status)}`, status);
+    return data.slice(0, 2);
+  }
+
+  async readTag({ passwordHex = '', customKeys = [], timeoutMs = 1500 } = {}) {
+    let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
+    if (!targets.length) {
+      for (const brTy of [0x01, 0x03, 0x04]) {
+        try {
+          targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 300);
+          if (targets.length) break;
+        } catch {}
+      }
+    }
+    if (!targets.length) throw new PN532Error('No NFC tag detected — place a tag on the reader and try again');
+
+    const t = targets[0];
+    const uid = t.uid || new Uint8Array(0);
+    const sak = t.sak ?? 0;
+    const result = {
+      protocol: t.protocol || 'ISO14443-A',
+      uid: fmtHex(uid),
+      uid_compact: fmtHexCompact(uid),
+      atqa: fmtHex(t.atqa),
+      sak: `0x${sak.toString(16).toUpperCase().padStart(2, '0')}`,
+      chip: t.protocol || 'ISO14443-A',
+      family: 'unknown',
+      user_bytes: 0,
+      used_bytes: 0,
+      writable: false,
+      locked: false,
+      password_protected: false,
+      auth0: null,
+      counter: null,
+      signature: '',
+      cc_hex: '',
+      ndef_hex: '',
+      records: [],
+      pages: [],
+      sectors: [],
+      timestamp: new Date().toISOString(),
+    };
+
+    if (result.protocol === 'ISO14443-A' && sak === 0x00) {
+      await this._readType2(t.tg, result, passwordHex);
+    } else if (result.protocol === 'ISO14443-A' && (sak & 0x20)) {
+      await this._readType4(t.tg, result);
+    } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
+      await this._readMifareClassic(t.tg, uid, sak, result, customKeys);
+    } else {
+      result.family = result.protocol;
+    }
+
+    this.lastReadTag = result;
+    this.drv.log.add(
+      `Read ${result.chip} (UID: ${result.uid}) — ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
+      { level: 'tag', category: 'tag', details: { uid: result.uid, chip: result.chip } },
+    );
+    return result;
+  }
+
+  async _readType2(tg, result, passwordHex) {
+    result.family = 'type2';
+    if (passwordHex) await this._type2PwdAuth(tg, parseHex(passwordHex));
+
+    const hdr = await this._type2ReadPages(tg, 0, 3);
+    const cc = hdr.get(3) || new Uint8Array(4);
+    result.cc_hex = fmtHex(cc);
+
+    const { chip, profile, versionBytes } = await this._identifyType2Chip(tg, cc);
+    result.chip = chip;
+    result.user_bytes = profile.userBytes;
+    result.supports_pwd = profile.supportsPwd;
+    if (versionBytes.length) result.version_hex = fmtHex(versionBytes);
+
+    const allPages = new Map(hdr);
+    const rest = await this._type2ReadPages(tg, 4, profile.totalPages - 1);
+    for (const [k, v] of rest) allPages.set(k, v);
+
+    const p2 = allPages.get(2) || new Uint8Array(4);
+    const staticLocked = p2[2] !== 0 || p2[3] !== 0;
+    const ccRo = cc.length >= 4 && cc[0] === 0xE1 && (cc[3] & 0x0F) === 0x0F;
+    let dynLocked = false;
+    if (profile.dynLockPage !== null && allPages.has(profile.dynLockPage)) {
+      const dl = allPages.get(profile.dynLockPage);
+      dynLocked = dl[0] !== 0 || dl[1] !== 0 || dl[2] !== 0;
+    }
+    result.locked = staticLocked || dynLocked || ccRo;
+    result.writable = !result.locked;
+
+    if (profile.cfg0Page !== null && allPages.has(profile.cfg0Page)) {
+      const auth0 = allPages.get(profile.cfg0Page)[3];
+      result.auth0 = auth0;
+      result.password_protected = auth0 < profile.totalPages;
+    }
+
+    if (profile.supportsPwd) {
+      try {
+        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_CNT, 0x02]));
+        if (status === 0 && data.length >= 3) result.counter = data[0] | (data[1] << 8) | (data[2] << 16);
+      } catch {}
+      try {
+        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]));
+        if (status === 0 && data.length >= 32) result.signature = fmtHex(data.slice(0, 32));
+      } catch {}
+    }
+
+    const userChunks = [];
+    for (let p = profile.userStart; p <= profile.userEnd; p++) {
+      if (allPages.has(p)) userChunks.push(allPages.get(p));
+    }
+    const ndefBytes = unwrapNdefTlv(concatBytes(...userChunks));
+    result.ndef_hex = fmtHex(ndefBytes);
+    result.used_bytes = ndefBytes.length;
+    result.records = decodeRecords(ndefBytes);
+
+    for (let p = 0; p < profile.totalPages; p++) {
+      const d = allPages.get(p);
+      let region = 'config';
+      if (p <= 1) region = 'uid';
+      else if (p === 2 || p === profile.dynLockPage) region = 'lock';
+      else if (p === 3) region = 'cc';
+      else if (p >= profile.userStart && p <= profile.userEnd) region = 'user';
+      const ascii = d ? Array.from(d, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') : '????';
+      result.pages.push({ page: p, hex: d ? fmtHex(d) : '-- -- -- --', ascii, region });
+    }
+  }
+
+  async _readType4(tg, result) {
+    result.family = 'type4';
+    result.chip = 'ISO 14443-4 (Type 4 Tag)';
+    const ok = (r) => r.status === 0 && r.data.length >= 2 && r.data[r.data.length - 2] === 0x90 && r.data[r.data.length - 1] === 0x00;
+
+    if (!ok(await this.drv.inDataExchange(tg, parseHex('00A4040007D276000085010100')))) return;
+    if (!ok(await this.drv.inDataExchange(tg, parseHex('00A4000C02E103')))) return;
+    const ccResp = await this.drv.inDataExchange(tg, parseHex('00B000000F'));
+    if (!ok(ccResp) || ccResp.data.length < 17) return;
+
+    const cc = ccResp.data.slice(0, -2);
+    result.cc_hex = fmtHex(cc);
+    const fid = cc.slice(9, 11);
+    result.user_bytes = (cc[11] << 8) | cc[12];
+    result.writable = cc[14] === 0x00;
+    result.locked = cc[14] === 0xFF;
+
+    if (!ok(await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([0x00, 0xA4, 0x00, 0x0C, 0x02]), fid)))) return;
+    const nlResp = await this.drv.inDataExchange(tg, parseHex('00B0000002'));
+    if (!ok(nlResp) || nlResp.data.length < 4) return;
+    const nlen = (nlResp.data[0] << 8) | nlResp.data[1];
+
+    const chunks = [];
+    let off = 2;
+    let remaining = nlen;
+    while (remaining > 0) {
+      const sz = Math.min(0x3B, remaining);
+      const r = await this.drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, (off >> 8) & 0xFF, off & 0xFF, sz]));
+      if (!ok(r)) break;
+      const piece = r.data.slice(0, -2);
+      chunks.push(piece);
+      off += piece.length;
+      remaining -= piece.length;
+      if (!piece.length) break;
+    }
+    const ndef = concatBytes(...chunks);
+    result.ndef_hex = fmtHex(ndef);
+    result.used_bytes = ndef.length;
+    result.records = decodeRecords(ndef);
+  }
+
+  async _readMifareClassic(tg, uid, sak, result, customKeys = []) {
+    result.family = 'mifare_classic';
+    const is4k = sak === 0x18;
+    result.chip = is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K';
+    result.user_bytes = is4k ? 3440 : 752;
+    result.writable = true;
+
+    const keys = [...customKeys, ...DEFAULT_MIFARE_KEYS].map((k) => parseHex(k));
+    const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
+    const ndefChunks = [];
+
+    for (let sec = 0; sec < 16; sec++) {
+      const firstBlk = sec * 4;
+      let authed = false;
+      let usedKey = '';
+      for (const key of keys) {
+        const { status } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
+        if (status === 0) { authed = true; usedKey = fmtHexCompact(key); break; }
+      }
+      const blocks = [];
+      if (authed) {
+        for (let b = 0; b < 4; b++) {
+          const blk = firstBlk + b;
+          const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, blk]));
+          if (status === 0 && data.length >= 16) {
+            const b16 = data.slice(0, 16);
+            blocks.push({
+              block: blk,
+              hex: fmtHex(b16),
+              ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+              is_trailer: b === 3,
+            });
+            if (sec >= 1 && b < 3) ndefChunks.push(b16);
+          }
+        }
+      }
+      result.sectors.push({ sector: sec, authed, key_a: usedKey, blocks });
+    }
+    const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
+    if (ndef.length) {
+      result.ndef_hex = fmtHex(ndef);
+      result.used_bytes = ndef.length;
+      result.records = decodeRecords(ndef);
+    }
+  }
+
+  async writeNdef(records, { passwordHex = '', verify = true, timeoutMs = 1500 } = {}) {
+    const ndefBytes = encodeRecords(records);
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
+    if (!targets.length) throw new PN532Error('No NFC tag detected — tap a tag to write');
+    const t = targets[0];
+    const sak = t.sak ?? 0;
+
+    // Type 4 Tag write (ISO14443-4 UPDATE BINARY)
+    if (sak & 0x20) {
+      const ok = (r) => r.status === 0 && r.data.length >= 2 && r.data[r.data.length - 2] === 0x90 && r.data[r.data.length - 1] === 0x00;
+      if (!ok(await this.drv.inDataExchange(t.tg, parseHex('00A4040007D276000085010100')))) {
+        throw new PN532Error('Type 4 tag rejected NDEF App SELECT');
+      }
+      if (!ok(await this.drv.inDataExchange(t.tg, parseHex('00A4000C02E104')))) {
+        throw new PN532Error('Type 4 tag rejected NDEF File SELECT');
+      }
+      // Write NLEN = 0 first, then payload, then final NLEN
+      if (!ok(await this.drv.inDataExchange(t.tg, parseHex('00D60000020000')))) {
+        throw new PN532Error('Type 4 tag is read-only or rejected UPDATE BINARY');
+      }
+      let off = 2;
+      while (off - 2 < ndefBytes.length) {
+        const chunk = ndefBytes.slice(off - 2, off - 2 + 48);
+        const apdu = concatBytes(new Uint8Array([0x00, 0xD6, (off >> 8) & 0xFF, off & 0xFF, chunk.length]), chunk);
+        if (!ok(await this.drv.inDataExchange(t.tg, apdu))) throw new PN532Error(`Type 4 UPDATE BINARY failed at offset ${off}`);
+        off += chunk.length;
+      }
+      const nlen = ndefBytes.length;
+      if (!ok(await this.drv.inDataExchange(t.tg, new Uint8Array([0x00, 0xD6, 0x00, 0x00, 0x02, (nlen >> 8) & 0xFF, nlen & 0xFF])))) {
+        throw new PN532Error('Type 4 NLEN update failed');
+      }
+      this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${nlen}B) to Type 4 Tag`, { level: 'tag', category: 'ndef', tx: ndefBytes });
+      return { chip: 'ISO 14443-4 (Type 4 Tag)', uid: fmtHex(t.uid), ndef_bytes: nlen, tlv_bytes: nlen + 2, pages_written: 0, verified: true };
+    }
+
+    // Type 2 (NTAG21x / Ultralight) write
+    if (sak !== 0x00) throw new PN532Error(`Unsupported tag SAK=0x${sak.toString(16)} for NDEF write`);
+    let tlv = wrapNdefTlv(ndefBytes);
+    if (tlv.length % 4 !== 0) tlv = concatBytes(tlv, new Uint8Array(4 - (tlv.length % 4)));
+
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const cc = hdr.get(3) || new Uint8Array(4);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc);
+
+    const p2 = hdr.get(2) || new Uint8Array(4);
+    if (p2[2] !== 0 || p2[3] !== 0 || (cc[0] === 0xE1 && (cc[3] & 0x0F) === 0x0F)) {
+      throw new PN532Error('Tag is write-locked (read-only)');
+    }
+    if (tlv.length > profile.userBytes) {
+      throw new PN532Error(`NDEF payload (${tlv.length}B) exceeds ${chip} capacity (${profile.userBytes}B)`);
+    }
+    if (cc[0] !== 0xE1) {
+      await this._type2WritePage(t.tg, 3, new Uint8Array([0xE1, 0x10, profile.ccSize, 0x00]));
+    }
+
+    const numPages = tlv.length / 4;
+    for (let i = 0; i < numPages; i++) {
+      const page = profile.userStart + i;
+      if (page > profile.userEnd) throw new PN532Error('Refusing to write past user memory boundary');
+      await this._type2WritePage(t.tg, page, tlv.slice(i * 4, (i + 1) * 4));
+    }
+
+    let verified = false;
+    if (verify) {
+      const rb = await this._type2ReadPages(t.tg, profile.userStart, profile.userStart + numPages - 1);
+      const readback = concatBytes(...Array.from({ length: numPages }, (_, i) => rb.get(profile.userStart + i) || new Uint8Array(0)));
+      if (!equalBytes(readback, tlv)) throw new PN532Error('Write verification mismatch!');
+      verified = true;
+    }
+
+    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B) to ${chip} (UID: ${fmtHex(t.uid)}) — verified=${verified}`, {
+      level: 'tag', category: 'ndef', tx: tlv,
+    });
+    return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, pages_written: numPages, verified };
+  }
+
+  async writeSinglePage(page, dataHex, { passwordHex = '' } = {}) {
+    const data4 = parseHex(dataHex);
+    if (data4.length !== 4) throw new Error('Single-page write requires exactly 4 bytes (8 hex chars)');
+    if (page < 4) throw new PN532Error('Safety guard: refusing direct write to UID/Lock/CC pages (0–3)');
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NFC tag detected');
+    const t = targets[0];
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4));
+    if (page > profile.userEnd) throw new PN532Error(`Safety guard: page ${page} is in lock/config area of ${chip}`);
+    await this._type2WritePage(t.tg, page, data4);
+    this.drv.log.add(`Wrote page ${page} (${fmtHex(data4)}) on ${chip}`, { level: 'tag', category: 'tag', tx: data4 });
+    return { chip, page, hex: fmtHex(data4) };
+  }
+
+  async eraseTag({ passwordHex = '', formatNdef = true } = {}) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NFC tag detected');
+    const t = targets[0];
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const cc = hdr.get(3) || new Uint8Array(4);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc);
+    if (formatNdef && cc[0] !== 0xE1) {
+      await this._type2WritePage(t.tg, 3, new Uint8Array([0xE1, 0x10, profile.ccSize, 0x00]));
+    }
+    await this._type2WritePage(t.tg, profile.userStart, formatNdef ? new Uint8Array([0x03, 0x00, 0xFE, 0x00]) : new Uint8Array(4));
+    for (let p = profile.userStart + 1; p <= profile.userEnd; p++) {
+      await this._type2WritePage(t.tg, p, new Uint8Array(4));
+    }
+    this.drv.log.add(`Erased ${chip} (UID: ${fmtHex(t.uid)})`, { level: 'tag', category: 'tag' });
+    return { chip, uid: fmtHex(t.uid), formatted: formatNdef };
+  }
+
+  async cloneTag(sourceTag, { mode = 'ndef', passwordHex = '' } = {}) {
+    if (mode === 'ndef') {
+      return this.writeNdef(sourceTag.records || [], { passwordHex, verify: true });
+    }
+    const srcPages = (sourceTag.pages || []).filter((p) => p.region === 'user');
+    if (!srcPages.length) throw new PN532Error('Source tag has no Type 2 user memory pages to clone');
+
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No target NFC tag detected');
+    const t = targets[0];
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4));
+    if (srcPages.length * 4 > profile.userBytes) {
+      throw new PN532Error(`Source memory (${srcPages.length * 4}B) exceeds target ${chip} (${profile.userBytes}B)`);
+    }
+
+    const expected = [];
+    let written = 0;
+    for (const pInfo of srcPages) {
+      const page = Number(pInfo.page);
+      if (page < profile.userStart || page > profile.userEnd) continue;
+      const d4 = parseHex(pInfo.hex);
+      await this._type2WritePage(t.tg, page, d4);
+      expected.push(d4);
+      written++;
+    }
+    const rb = await this._type2ReadPages(t.tg, profile.userStart, profile.userStart + written - 1);
+    const readback = concatBytes(...Array.from({ length: written }, (_, i) => rb.get(profile.userStart + i) || new Uint8Array(0)));
+    if (!equalBytes(readback, concatBytes(...expected))) throw new PN532Error('Clone verification mismatch');
+
+    this.drv.log.add(`Cloned ${written} user pages to ${chip} (UID: ${fmtHex(t.uid)})`, { level: 'tag', category: 'tag' });
+    return { chip, uid: fmtHex(t.uid), pages_written: written, verified: true };
+  }
+
+  async setPassword(pwdHex, packHex = '0000', { auth0 = 4, protectRead = false, authLimit = 0, currentPwdHex = '' } = {}) {
+    const pwd = parseHex(pwdHex);
+    const pack = parseHex(packHex);
+    if (pwd.length !== 4) throw new Error('Password (PWD) must be 4 bytes (8 hex chars)');
+    if (pack.length !== 2) throw new Error('PACK must be 2 bytes (4 hex chars)');
+
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NFC tag detected');
+    const t = targets[0];
+    if (currentPwdHex) await this._type2PwdAuth(t.tg, parseHex(currentPwdHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4));
+    if (!profile.supportsPwd) throw new PN532Error(`${chip} does not support NTAG password protection`);
+
+    const cfgPages = await this._type2ReadPages(t.tg, profile.cfg0Page, profile.cfg1Page);
+    const cfg0 = new Uint8Array(cfgPages.get(profile.cfg0Page) || [0x04, 0x00, 0x00, 0xFF]);
+    const cfg1 = new Uint8Array(cfgPages.get(profile.cfg1Page) || [0x00, 0x05, 0x00, 0x00]);
+
+    await this._type2WritePage(t.tg, profile.pwdPage, pwd);
+    await this._type2WritePage(t.tg, profile.packPage, concatBytes(pack, new Uint8Array([0, 0])));
+    cfg1[0] = (protectRead ? 0x80 : 0x00) | (authLimit & 0x07); // CFGLCK bit 6 stays 0!
+    await this._type2WritePage(t.tg, profile.cfg1Page, cfg1);
+    cfg0[3] = auth0 & 0xFF;
+    await this._type2WritePage(t.tg, profile.cfg0Page, cfg0);
+
+    const gotPack = await this._type2PwdAuth(t.tg, pwd);
+    this.drv.log.add(`Password set on ${chip} (AUTH0=${auth0}, readProt=${protectRead})`, { level: 'warn', category: 'tag' });
+    return { chip, uid: fmtHex(t.uid), auth0, pack_verified: equalBytes(gotPack, pack) };
+  }
+
+  async removePassword(currentPwdHex) {
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NFC tag detected');
+    const t = targets[0];
+    if (currentPwdHex) await this._type2PwdAuth(t.tg, parseHex(currentPwdHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4));
+    if (!profile.supportsPwd) throw new PN532Error(`${chip} does not support NTAG password protection`);
+
+    const cfgPages = await this._type2ReadPages(t.tg, profile.cfg0Page, profile.cfg1Page);
+    const cfg0 = new Uint8Array(cfgPages.get(profile.cfg0Page) || [0x04, 0x00, 0x00, 0xFF]);
+    const cfg1 = new Uint8Array(cfgPages.get(profile.cfg1Page) || [0x00, 0x05, 0x00, 0x00]);
+    cfg0[3] = 0xFF;
+    cfg1[0] = 0x00;
+    await this._type2WritePage(t.tg, profile.cfg0Page, cfg0);
+    await this._type2WritePage(t.tg, profile.cfg1Page, cfg1);
+    this.drv.log.add(`Password removed from ${chip}`, { level: 'tag', category: 'tag' });
+    return { chip, uid: fmtHex(t.uid), password_protected: false };
+  }
+
+  previewLock(chipName = 'NTAG215') {
+    const profile = NTAG_PROFILES[chipName] || NTAG_PROFILES.NTAG215;
+    const writes = [
+      { page: 2, bytes: '00 00 FF FF', desc: 'Static lock bytes (pages 3–15)' },
+      { page: 3, bytes: `E1 10 ${profile.ccSize.toString(16).toUpperCase().padStart(2, '0')} 0F`, desc: 'CC byte 3 = 0x0F (NDEF read-only)' },
+    ];
+    if (profile.dynLockPage !== null) {
+      writes.push({ page: profile.dynLockPage, bytes: 'FF FF FF 00', desc: 'Dynamic lock bytes (remaining user pages)' });
+    }
+    return { chip: chipName, irreversible: true, writes };
+  }
+
+  async lockTag({ confirmIrreversible = false, confirmPhrase = '', passwordHex = '' } = {}) {
+    if (!confirmIrreversible || String(confirmPhrase).trim() !== 'LOCK') {
+      throw new PN532Error("Safety guard blocked lockTag: requires confirmIrreversible=true and confirmPhrase='LOCK'");
+    }
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No NFC tag detected');
+    const t = targets[0];
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const cc = new Uint8Array(hdr.get(3) || [0xE1, 0x10, 0x12, 0x00]);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc);
+
+    if (cc[0] === 0xE1) {
+      cc[3] = (cc[3] & 0xF0) | 0x0F;
+      await this._type2WritePage(t.tg, 3, cc);
+    }
+    if (profile.dynLockPage !== null) {
+      await this._type2WritePage(t.tg, profile.dynLockPage, new Uint8Array([0xFF, 0xFF, 0xFF, 0x00]));
+    }
+    await this._type2WritePage(t.tg, 2, new Uint8Array([0x00, 0x00, 0xFF, 0xFF]));
+    this.drv.log.add(`PERMANENTLY LOCKED ${chip} (UID: ${fmtHex(t.uid)})`, { level: 'warn', category: 'tag' });
+    return { chip, uid: fmtHex(t.uid), locked: true };
+  }
+}
+
+// =============================================================================
+// FLIPPER ZERO .NFC IMPORT / EXPORT & TAG DIFF HELPERS
+// =============================================================================
+
+export function exportFlipperNfc(tag) {
+  const lines = [
+    'Filetype: Flipper NFC device',
+    'Version: 3',
+    `# Exported by PN532 NFC Studio`,
+    `Device type: ${tag.chip || 'NTAG215'}`,
+    `UID: ${tag.uid || '00 00 00 00'}`,
+    `ATQA: ${tag.atqa || '00 44'}`,
+    `SAK: ${(tag.sak || '0x00').replace('0x', '')}`,
+  ];
+  if (tag.pages && tag.pages.length) {
+    lines.push('Data format version: 2');
+    lines.push(`Pages total: ${tag.pages.length}`);
+    lines.push(`Pages read: ${tag.pages.length}`);
+    for (const p of tag.pages) {
+      lines.push(`Page ${p.page}: ${p.hex}`);
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function importFlipperNfc(text) {
+  const pages = [];
+  let chip = 'NTAG215', uid = '', atqa = '00 44', sak = '0x00';
+  for (const rawLine of String(text).split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('Device type:')) chip = line.slice(12).trim();
+    else if (line.startsWith('UID:')) uid = line.slice(4).trim();
+    else if (line.startsWith('ATQA:')) atqa = line.slice(5).trim();
+    else if (line.startsWith('SAK:')) sak = '0x' + line.slice(4).trim().replace(/^0x/i, '');
+    else if (line.startsWith('Page ')) {
+      const m = line.match(/^Page\s+(\d+):\s*(.+)$/);
+      if (m) {
+        const page = Number(m[1]);
+        const hex = m[2].trim();
+        const bytes = parseHex(hex);
+        const ascii = Array.from(bytes, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+        pages.push({ page, hex: fmtHex(bytes), ascii, region: page < 4 ? (page === 3 ? 'cc' : page === 2 ? 'lock' : 'uid') : 'user' });
+      }
+    }
+  }
+  const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
+  const userChunks = pages
+    .filter((p) => p.page >= profile.userStart && p.page <= profile.userEnd)
+    .sort((a, b) => a.page - b.page)
+    .map((p) => parseHex(p.hex));
+  const ndef = unwrapNdefTlv(concatBytes(...userChunks));
+  return {
+    protocol: 'ISO14443-A',
+    chip,
+    family: 'type2',
+    uid,
+    uid_compact: uid.replace(/\s+/g, ''),
+    atqa,
+    sak,
+    user_bytes: profile.userBytes,
+    used_bytes: ndef.length,
+    writable: true,
+    locked: false,
+    password_protected: false,
+    cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',
+    ndef_hex: fmtHex(ndef),
+    records: decodeRecords(ndef),
+    pages,
+    sectors: [],
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export function diffTags(tagA, tagB) {
+  const diffs = [];
+  const mapA = new Map((tagA.pages || []).map((p) => [p.page, p.hex]));
+  const mapB = new Map((tagB.pages || []).map((p) => [p.page, p.hex]));
+  const allPages = new Set([...mapA.keys(), ...mapB.keys()]);
+  for (const p of Array.from(allPages).sort((a, b) => a - b)) {
+    const a = mapA.get(p) || '—';
+    const b = mapB.get(p) || '—';
+    if (a !== b) diffs.push({ page: p, a, b });
+  }
+  return {
+    sameNdef: (tagA.ndef_hex || '') === (tagB.ndef_hex || ''),
+    pageDiffs: diffs,
+  };
+}
