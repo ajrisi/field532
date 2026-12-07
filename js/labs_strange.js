@@ -1,0 +1,383 @@
+// Field532 Layer 3 ("Very Strange") Hardware Labs
+// 1. Apple ECP (Enhanced Contactless Polling) Frame Injector
+// 2. NFC Dead-Drop / Post-0xFE Steganographic Vault (AES-128-CBC + CMAC)
+// 3. Contactless Security Key (YubiKey/FIDO2/PIV/OpenPGP), ePassport (ICAO 9303) & Silicon Forensics
+// 4. FeliCa Transit Card Decoder (Suica / PASMO / ICOCA Service 0x090F)
+// 5. Dual-Card "Launch Key" Simultaneous Unlock (MaxTg=2)
+// 6. 13.56 MHz Harmonic Radio Guide & Rhythm Beacon
+// Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
+
+import {
+  fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes, sleep,
+  MIFARE_CMD_READ, MIFARE_CMD_UL_WRITE, NTAG_CMD_GET_VERSION, NTAG_CMD_READ_SIG, NTAG_PROFILES,
+} from './constants.js';
+import { PN532Error } from './pn532.js';
+import { sendRawIso14443A, unlockGen1aMagic } from './ciuhacks.js';
+import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac, verifyNxpOriginalitySignature } from './crypto_extra.js';
+
+// =============================================================================
+// 1. APPLE ECP (ENHANCED CONTACTLESS POLLING) FRAME INJECTOR
+// =============================================================================
+
+export const APPLE_ECP_PRESETS = [
+  { id: 'transit', name: 'Express Transit (Generic)', hex: '6A 02 C8 01 00 03 00 02 79 00 00 00 00 00 00', desc: 'Wakes Apple Wallet Express Transit on nearby iPhone/Watch' },
+  { id: 'vas', name: 'Apple Pay VAS', hex: '6A 01 00 00 02', desc: 'Value Added Services / Wallet pass wakeup frame' },
+  { id: 'gymkit', name: 'Apple GymKit', hex: '6A 02 C8 01 00 03 00 00 00 00 00 00 00 00 00', desc: 'Apple Watch GymKit NFC pairing wakeup frame' },
+  { id: 'access', name: 'HomeKey / Access Badge', hex: '6A 02 C8 01 00 03 02 03 00 00 00 00 00 00 00', desc: 'Apple Wallet contactless access / student ID wakeup frame' },
+];
+
+export async function sendAppleEcpFrame(drv, hexOrPresetId = 'transit') {
+  const preset = APPLE_ECP_PRESETS.find((p) => p.id === hexOrPresetId);
+  const frameHex = preset ? preset.hex : hexOrPresetId;
+  // Ensure RF field is active and transmit raw ISO 14443-A frame with standard CRC_A
+  if (!drv.rfFieldOn) await drv.setRfField(true);
+  const res = await sendRawIso14443A(drv, frameHex, { txCrc: true, rxCrc: true, txLastBits: 8 });
+  drv.log.add(`Apple ECP TX (${preset ? preset.name : 'Custom'}): ${frameHex}`, { level: 'info', category: 'pn532' });
+  return { name: preset ? preset.name : 'Custom ECP', frameHex, ...res };
+}
+
+// =============================================================================
+// 2. NFC DEAD-DROP / POST-0xFE STEGANOGRAPHIC VAULT (AES-128-CBC + CMAC)
+// =============================================================================
+
+const STEGO_MAGIC = new Uint8Array([0xF5, 0x32]);
+const STEGO_SALT = parseHex('4649454C44353332535445474F4B4559'); // "FIELD532STEGOKEY"
+
+function deriveVaultKey(passphrase) {
+  const pw = new TextEncoder().encode(String(passphrase || ''));
+  if (!pw.length) throw new Error('Passphrase cannot be empty');
+  return aes128Cmac(STEGO_SALT, pw);
+}
+
+/**
+ * Pack a plaintext string into an AES-128-CBC + CMAC authenticated stego blob:
+ * [0xF5, 0x32, lenHi, lenLo, iv(16), ciphertext(N*16), cmac4(4)]
+ */
+export function packStegoVault(plaintext, passphrase, ivOverride = null) {
+  const key = deriveVaultKey(passphrase);
+  const pt = new TextEncoder().encode(String(plaintext || ''));
+  const padLen = 16 - (pt.length % 16);
+  const padded = new Uint8Array(pt.length + padLen);
+  padded.set(pt);
+  padded.fill(padLen, pt.length); // PKCS#7 padding
+
+  const iv = ivOverride ? new Uint8Array(ivOverride) : new Uint8Array(16);
+  if (!ivOverride) {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(iv);
+    else for (let i = 0; i < 16; i++) iv[i] = Math.floor(Math.random() * 256);
+  }
+  const ct = aes128CbcEncrypt(padded, key, iv);
+  const header = concatBytes(STEGO_MAGIC, new Uint8Array([(pt.length >> 8) & 0xFF, pt.length & 0xFF]), iv, ct);
+  const mac = aes128Cmac(key, header).slice(0, 4);
+  return concatBytes(header, mac);
+}
+
+/**
+ * Locate the 0xF5 0x32 stego marker inside raw trailing bytes and decrypt + verify CMAC.
+ */
+export function unpackStegoVault(rawBytes, passphrase) {
+  const key = deriveVaultKey(passphrase);
+  let start = -1;
+  for (let i = 0; i + 26 <= rawBytes.length; i++) {
+    if (rawBytes[i] === 0xF5 && rawBytes[i + 1] === 0x32) {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) throw new Error('No Field532 hidden stego vault (0xF532) found after NDEF terminator');
+  const ptLen = (rawBytes[start + 2] << 8) | rawBytes[start + 3];
+  const ctLen = Math.ceil((ptLen + 1) / 16) * 16;
+  const bodyEnd = start + 4 + 16 + ctLen;
+  if (bodyEnd + 4 > rawBytes.length) throw new Error('Truncated stego vault payload');
+
+  const body = rawBytes.slice(start, bodyEnd);
+  const macGot = rawBytes.slice(bodyEnd, bodyEnd + 4);
+  const macExp = aes128Cmac(key, body).slice(0, 4);
+  if (!equalBytes(macGot, macExp)) throw new Error('Wrong passphrase or corrupted stego vault (CMAC mismatch)');
+
+  const iv = rawBytes.slice(start + 4, start + 20);
+  const ct = rawBytes.slice(start + 20, bodyEnd);
+  const padded = aes128CbcDecrypt(ct, key, iv);
+  const pt = padded.slice(0, ptLen);
+  return {
+    offset: start,
+    plaintext: new TextDecoder('utf-8', { fatal: false }).decode(pt),
+    byteLength: ptLen,
+    vaultBytes: body.length + 4,
+  };
+}
+
+function findNdefTerminatorOffset(userBytes) {
+  let i = 0;
+  while (i < userBytes.length) {
+    const t = userBytes[i];
+    if (t === 0x00) { i++; continue; }
+    if (t === 0xFE) return i;
+    if (i + 1 >= userBytes.length) break;
+    let len = userBytes[i + 1];
+    let hdr = 2;
+    if (len === 0xFF && i + 3 < userBytes.length) {
+      len = (userBytes[i + 2] << 8) | userBytes[i + 3];
+      hdr = 4;
+    }
+    i += hdr + len;
+  }
+  return -1;
+}
+
+export async function writeStegoVaultToTag(drv, plaintext, passphrase) {
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+  if (!targets.length) throw new PN532Error('No Type 2 NTAG tag detected');
+  const tg = targets[0].tg;
+
+  // Read CC (page 3) to determine capacity
+  const r0 = await drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, 0]));
+  if (r0.status !== 0 || r0.data.length < 16) throw new PN532Error('Failed to read tag header');
+  const ccSize = r0.data[14];
+  const profile = Object.values(NTAG_PROFILES).find((p) => p.ccSize === ccSize) || NTAG_PROFILES.NTAG215;
+
+  // Read user memory to locate 0xFE terminator
+  const userBuf = new Uint8Array(profile.userBytes);
+  for (let p = profile.userStart; p <= profile.userEnd; p += 4) {
+    const rd = await drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, p]));
+    if (rd.status !== 0 || rd.data.length < 16) break;
+    const byteOff = (p - profile.userStart) * 4;
+    const take = Math.min(16, userBuf.length - byteOff);
+    userBuf.set(rd.data.slice(0, take), byteOff);
+  }
+
+  let termOff = findNdefTerminatorOffset(userBuf);
+  if (termOff < 0) termOff = 0;
+  // Align vault start to next 4-byte page boundary strictly AFTER 0xFE
+  const startByte = Math.ceil((termOff + 2) / 4) * 4;
+  const vault = packStegoVault(plaintext, passphrase);
+  if (startByte + vault.length > userBuf.length) {
+    throw new PN532Error(`Stego vault (${vault.length}B) does not fit in ${userBuf.length - startByte}B free space after 0xFE`);
+  }
+
+  const startPage = profile.userStart + Math.floor(startByte / 4);
+  const totalPages = Math.ceil(vault.length / 4);
+  const paddedVault = new Uint8Array(totalPages * 4);
+  paddedVault.set(vault);
+
+  for (let i = 0; i < totalPages; i++) {
+    const page = startPage + i;
+    const w = await drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_UL_WRITE, page]), paddedVault.slice(i * 4, (i + 1) * 4)));
+    if (w.status !== 0) throw new PN532Error(`Stego write failed at page ${page}`);
+  }
+  drv.log.add(`Wrote ${vault.length}B AES-128 stego vault at page ${startPage} (after 0xFE terminator)`, { level: 'tag', category: 'tag' });
+  return { startPage, vaultBytes: vault.length, freeAfterFe: userBuf.length - startByte };
+}
+
+export async function readStegoVaultFromTag(drv, passphrase) {
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+  if (!targets.length) throw new PN532Error('No Type 2 NTAG tag detected');
+  const tg = targets[0].tg;
+
+  const r0 = await drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, 0]));
+  if (r0.status !== 0 || r0.data.length < 16) throw new PN532Error('Failed to read tag header');
+  const ccSize = r0.data[14];
+  const profile = Object.values(NTAG_PROFILES).find((p) => p.ccSize === ccSize) || NTAG_PROFILES.NTAG215;
+
+  const userBuf = new Uint8Array(profile.userBytes);
+  for (let p = profile.userStart; p <= profile.userEnd; p += 4) {
+    const rd = await drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, p]));
+    if (rd.status !== 0 || rd.data.length < 16) break;
+    const byteOff = (p - profile.userStart) * 4;
+    const take = Math.min(16, userBuf.length - byteOff);
+    userBuf.set(rd.data.slice(0, take), byteOff);
+  }
+  const termOff = findNdefTerminatorOffset(userBuf);
+  const searchSlice = termOff >= 0 ? userBuf.slice(termOff + 1) : userBuf;
+  return unpackStegoVault(searchSlice, passphrase);
+}
+
+// =============================================================================
+// 3. SECURITY KEY, ePASSPORT (ICAO 9303) & SILICON CLONE FORENSICS SCANNER
+// =============================================================================
+
+export const KNOWN_SMARTCARD_APPLETS = [
+  { name: 'FIDO2 / CTAP2 / U2F Security Key', aid: 'A0000006472F0001' },
+  { name: 'PIV (NIST SP 800-73 / YubiKey)', aid: 'A000000308' },
+  { name: 'OpenPGP Smartcard', aid: 'D27600012401' },
+  { name: 'YubiKey OTP', aid: 'A000000527200101' },
+  { name: 'YubiKey OATH', aid: 'A0000005272101' },
+  { name: 'ICAO 9303 ePassport / eMRTD', aid: 'A0000002471001' },
+  { name: 'NFC Forum NDEF Type 4', aid: 'D2760000850101' },
+];
+
+export async function scanSmartcardAppletsAndForensics(drv) {
+  const t0 = performance.now();
+  let targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+  if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x03, new Uint8Array(0), 500).catch(() => []);
+  const pollMs = Math.round((performance.now() - t0) * 10) / 10;
+  if (!targets.length) throw new PN532Error('No ISO 14443-A/B card, security key, or ePassport detected');
+
+  const t = targets[0];
+  const sak = t.sak ?? 0;
+  const uidHex = fmtHex(t.uid);
+  const findings = [];
+  const applets = [];
+
+  // Probe ISO 7816-4 applets (read-only SELECT by AID)
+  if ((sak & 0x20) || t.protocol === 'ISO14443-B') {
+    for (const app of KNOWN_SMARTCARD_APPLETS) {
+      const aid = parseHex(app.aid);
+      const apdu = concatBytes(new Uint8Array([0x00, 0xA4, 0x04, 0x00, aid.length]), aid, new Uint8Array([0x00]));
+      try {
+        const r = await drv.inDataExchange(t.tg, apdu, 1000);
+        if (r.status === 0 && r.data.length >= 2 && r.data[r.data.length - 2] === 0x90 && r.data[r.data.length - 1] === 0x00) {
+          const respData = r.data.slice(0, -2);
+          applets.push({
+            name: app.name,
+            aid: app.aid,
+            infoAscii: Array.from(respData, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('').slice(0, 48),
+          });
+        }
+      } catch {}
+    }
+  } else if (sak === 0x00) {
+    // Type 2 Silicon Forensics: GET_VERSION + ECDSA 0x3C
+    try {
+      const gv = await drv.inDataExchange(t.tg, new Uint8Array([NTAG_CMD_GET_VERSION]), 600);
+      if (gv.status === 0 && gv.data.length >= 8) findings.push(`GET_VERSION: ${fmtHex(gv.data.slice(0, 8))}`);
+    } catch {}
+    try {
+      const sig = await drv.inDataExchange(t.tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]), 600);
+      if (sig.status === 0 && sig.data.length >= 32) {
+        const v = verifyNxpOriginalitySignature(t.uid, sig.data.slice(0, 32));
+        findings.push(v.verified ? `Genuine NXP Silicon (${v.keyName})` : 'READ_SIG present but unverified (possible compatible/clone)');
+      }
+    } catch {}
+  } else if ([0x08, 0x18].includes(sak)) {
+    // MIFARE Classic Gen1a backdoor fingerprint
+    try {
+      const ul = await unlockGen1aMagic(drv);
+      findings.push(ul.unlocked ? 'Gen1a Magic Clone Detected (0x40/0x43 backdoor ACK)' : 'Standard MIFARE Classic / Non-Gen1a');
+    } catch {}
+  }
+
+  let classification = t.protocol;
+  if (applets.some((a) => a.aid === 'A0000002471001')) classification = 'ICAO 9303 ePassport / National ID';
+  else if (applets.some((a) => a.aid.startsWith('A000000647') || a.aid.startsWith('A000000527'))) classification = 'Hardware Security Key (YubiKey / FIDO2)';
+  else if (pollMs > 25 && (sak & 0x20)) classification = 'Possible Phone HCE / Active Emulator (High Latency)';
+  else if (findings.some((f) => f.includes('Genuine NXP'))) classification = 'Genuine NXP Passive Silicon';
+  else if (findings.some((f) => f.includes('Gen1a'))) classification = 'Gen1a Magic MIFARE Clone';
+
+  return { uid: uidHex, protocol: t.protocol, sak: `0x${sak.toString(16).toUpperCase().padStart(2, '0')}`, pollMs, classification, applets, findings };
+}
+
+// =============================================================================
+// 4. FELICA TRANSIT CARD DECODER (SUICA / PASMO / ICOCA SERVICE 0x090F)
+// =============================================================================
+
+const FELICA_TRANSIT_TYPES = {
+  0x01: 'Rail / Ticket Gate',
+  0x02: 'Charge / Top-Up',
+  0x03: 'Ticket Purchase',
+  0x04: 'Fare Adjustment',
+  0x07: 'New Card Issue',
+  0x14: 'Auto-Charge',
+  0x15: 'Auto-Charge',
+  0x46: 'Bus / Tram',
+  0xC7: 'POS / Store Purchase',
+  0xC8: 'Vending Machine',
+};
+
+export function decodeFeliCaTransitBlock(block16) {
+  if (!block16 || block16.length < 16) return null;
+  const empty = block16.every((b) => b === 0x00);
+  if (empty) return null;
+  const proc = block16[1];
+  const dateWord = (block16[4] << 8) | block16[5];
+  const year = 2000 + ((dateWord >> 9) & 0x7F);
+  const month = (dateWord >> 5) & 0x0F;
+  const day = dateWord & 0x1F;
+  const balanceYen = block16[10] | (block16[11] << 8); // Little-endian uint16
+  return {
+    date: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+    type: FELICA_TRANSIT_TYPES[proc] || `Code 0x${proc.toString(16).toUpperCase().padStart(2, '0')}`,
+    balanceYen,
+    rawHex: fmtHex(block16),
+  };
+}
+
+export async function readFeliCaTransitHistory(drv, count = 6) {
+  let targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0x00, 0x03, 0x01, 0x00]), 1200);
+  if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
+  if (!targets.length) throw new PN532Error('No FeliCa transit card (Suica/PASMO/ICOCA) detected');
+  const t = targets[0];
+  const idm = t.uid.slice(0, 8);
+  const rides = [];
+  for (let b = 0; b < count; b++) {
+    // Service 0x090F -> LE bytes [0x0F, 0x09]
+    const body = concatBytes(new Uint8Array([0x06]), idm, new Uint8Array([0x01, 0x0F, 0x09, 0x01, 0x80, b & 0xFF]));
+    const r = await drv.inDataExchange(t.tg, concatBytes(new Uint8Array([body.length + 1]), body), 1200);
+    if (r.status === 0 && r.data.length >= 29 && r.data[10] === 0x00) {
+      const dec = decodeFeliCaTransitBlock(r.data.slice(13, 29));
+      if (dec) rides.push({ block: b, ...dec });
+    }
+  }
+  return { idm: fmtHex(idm), latestBalanceYen: rides.length ? rides[0].balanceYen : null, rides };
+}
+
+// =============================================================================
+// 5. DUAL-CARD "LAUNCH KEY" SIMULTANEOUS UNLOCK (MaxTg = 2)
+// =============================================================================
+
+export async function checkDualLaunchKey(drv, uidAHex, uidBHex) {
+  const norm = (s) => String(s || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+  const a = norm(uidAHex);
+  const b = norm(uidBHex);
+  if (!a || !b) throw new Error('Enter both Key A UID and Key B UID');
+  const targets = await drv.inListPassiveTarget(2, 0x00, new Uint8Array(0), 1200);
+  const present = targets.map((t) => fmtHexCompact(t.uid));
+  const hasA = present.includes(a);
+  const hasB = present.includes(b);
+  return {
+    unlocked: hasA && hasB,
+    hasA,
+    hasB,
+    presentUids: present,
+  };
+}
+
+// =============================================================================
+// 6. 13.56 MHz HARMONIC RADIO GUIDE & RHYTHM BEACON
+// =============================================================================
+
+export const HARMONIC_FREQUENCIES = [
+  { n: 1, mhz: '13.560', band: 'Fundamental (22m Shortwave AM / ISM)' },
+  { n: 2, mhz: '27.120', band: '2nd Harmonic (11m CB / ISM)' },
+  { n: 3, mhz: '40.680', band: '3rd Harmonic (VHF Low ISM)' },
+  { n: 4, mhz: '54.240', band: '4th Harmonic (6m Amateur / VHF)' },
+  { n: 6, mhz: '81.360', band: '6th Harmonic (VHF Mid)' },
+  { n: 7, mhz: '94.920', band: '7th Harmonic (FM Broadcast Band!)' },
+  { n: 8, mhz: '108.480', band: '8th Harmonic (Airband / Upper FM)' },
+];
+
+export const RHYTHM_PATTERNS = {
+  heartbeat: { name: 'Heartbeat (Lub-Dub)', seq: [1, 0, 1, 0, 0, 0, 0, 0] },
+  sos: { name: 'SOS Beacon', seq: [1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0] },
+  lighthouse: { name: 'Lighthouse Sweep', seq: [1, 1, 1, 0, 0, 0, 0, 0] },
+  chirp: { name: 'Fast Radar Ping', seq: [1, 0, 0, 0, 1, 0, 0, 0] },
+};
+
+export async function transmitRhythmBeacon(drv, patternKey = 'heartbeat', { unitMs = 90, cycles = 2, shouldStop = () => false } = {}) {
+  const pat = RHYTHM_PATTERNS[patternKey] || RHYTHM_PATTERNS.heartbeat;
+  let pulses = 0;
+  try {
+    await drv.setRfField(false);
+    for (let c = 0; c < cycles && !shouldStop(); c++) {
+      for (const step of pat.seq) {
+        if (shouldStop()) break;
+        await drv.setRfField(step === 1);
+        if (step === 1) pulses++;
+        await sleep(unitMs);
+      }
+    }
+  } finally {
+    await drv.setRfField(true).catch(() => {});
+  }
+  return { pattern: pat.name, pulses, cycles };
+}

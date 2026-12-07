@@ -1273,15 +1273,124 @@
       </div>
 
       <!-- 9. NTAG 213 TT Tag Tamper Loop Inspector -->
-      <div class="card" style="grid-column:1/-1">
-        <h3>9. NTAG 213 TT Tag Tamper Loop Continuity Inspector (<code>READ_TT_STATUS 0xA4</code>)</h3>
+      <div class="card">
+        <h3>9. NTAG 213 TT Tag Tamper Loop (<code>0xA4</code>)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Reads the physical tamper-loop continuity bit on NXP <b>NTAG 213 TT</b> anti-tamper seals (factory-closed loop vs broken/opened seal).</p>
         <div class="row" style="margin-bottom:8px">
-          <span class="muted" style="font-size:12px;flex:1">Reads the physical tamper-loop continuity bit on NXP <b>NTAG 213 TT</b> anti-tamper seals (factory-closed loop vs broken/opened seal).</span>
           <button class="btn-sm btn-primary" @click="checkTagTamper()" :disabled="!connected || busy" title="Send NXP READ_TT_STATUS (0xA4 0x00) to inspect the physical tamper-loop state on an NTAG 213 TT tag.">Check Tamper Loop</button>
         </div>
         <div class="kv mono" style="font-size:12px" x-show="tamperResult">
           <span class="pill" :class="tamperResult && tamperResult.intact ? 'pill-green' : 'pill-red'" x-text="tamperResult ? tamperResult.state : ''"></span>
-          <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + tamperResult.uid + ' · Raw 0xA4: ' + tamperResult.rawHex) : ''"></span>
+          <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + tamperResult.uid + ' · Raw: ' + tamperResult.rawHex) : ''"></span>
+        </div>
+      </div>
+
+      <!-- 10. Apple ECP Frame Injector -->
+      <div class="card">
+        <h3>10. Apple ECP Frame Injector (Wallet Wakeup)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Transmits raw ISO 14443-A Apple Enhanced Contactless Polling (<code>0x6A</code>) frames to wake Apple Wallet / Express Mode on a sleeping iPhone or Apple Watch.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <select x-model="ecpSelected" style="flex:1" title="Choose an Apple ECP polling frame preset to transmit over ISO 14443-A.">
+            <template x-for="p in ecpPresets" :key="p.id">
+              <option :value="p.id" x-text="p.name + ' - ' + p.desc"></option>
+            </template>
+          </select>
+          <button class="btn-sm btn-primary" @click="fireAppleEcp()" :disabled="!connected || busy" title="Send the selected raw Apple ECP frame via InCommunicateThru with CRC_A enabled.">Send ECP Frame</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="ecpResult" x-text="ecpResult"></div>
+      </div>
+
+      <!-- 11. NFC Dead-Drop / Post-0xFE Stego Vault -->
+      <div class="card">
+        <h3>11. NFC Dead-Drop / Post-<code>0xFE</code> Stego Vault (AES-128)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Hides an AES-128-CBC + CMAC encrypted secret in the unused Type 2 pages <b>after</b> the NDEF <code>0xFE</code> terminator. Phones only see your normal decoy URL.</p>
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0"><label class="tip-label" title="Secret text to encrypt and tuck into trailing pages after the NDEF 0xFE terminator.">Hidden Secret</label><input type="text" x-model="stegoSecret" placeholder="Secret message"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Passphrase used to derive the AES-128 encryption & CMAC integrity key (never stored on the tag).">Passphrase</label><input type="password" x-model="stegoPassphrase" placeholder="Vault passphrase"></div>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="writeStegoVault()" :disabled="!connected || busy" title="Encrypt secret with AES-128-CBC + CMAC and write after 0xFE on an NTAG213/215/216 without altering the visible NDEF record.">Hide After 0xFE</button>
+          <button class="btn-sm btn-blue" @click="readStegoVault()" :disabled="!connected || busy" title="Scan trailing pages after 0xFE for the 0xF532 vault marker, verify CMAC, and decrypt.">Extract &amp; Decrypt</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="stegoResult" x-text="stegoResult"></div>
+      </div>
+
+      <!-- 12. Security Key, ePassport & Silicon Forensics Scanner -->
+      <div class="card">
+        <h3>12. Security Key, ePassport &amp; Silicon Forensics</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Read-only probe for YubiKey/FIDO2/PIV/OpenPGP applets, ICAO 9303 ePassports, NXP ECDSA originality, Gen1a clones, and HCE latency fingerprinting.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="runForensicsScan()" :disabled="!connected || busy" title="Run read-only applet SELECT probes (FIDO2, PIV, OpenPGP, YubiKey, ePassport) and timing/silicon forensics.">Scan Card / Key / Passport</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="forensicsResult">
+          <div class="kv-label" x-text="forensicsResult ? (forensicsResult.classification + ' · ' + forensicsResult.pollMs + 'ms · UID ' + forensicsResult.uid) : ''"></div>
+          <template x-for="a in (forensicsResult ? forensicsResult.applets : [])" :key="a.aid">
+            <div x-text="'✓ Applet: ' + a.name + ' [' + a.aid + ']'"></div>
+          </template>
+          <template x-for="(f, fi) in (forensicsResult ? forensicsResult.findings : [])" :key="fi">
+            <div x-text="'• ' + f"></div>
+          </template>
+        </div>
+      </div>
+
+      <!-- 13. FeliCa Transit Card Decoder (Suica/PASMO/ICOCA) -->
+      <div class="card">
+        <h3>13. FeliCa Transit Decoder (Suica / PASMO / ICOCA)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Reads public unencrypted Service <code>0x090F</code> ride history blocks and decodes dates, transaction types, and exact Yen (¥) balance.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-blue" @click="readTransitHistory()" :disabled="!connected || busy" title="Read the 6 most recent Service 0x090F transit blocks from a Japanese FeliCa IC card.">Read Transit Balance &amp; Rides</button>
+          <span class="pill pill-green" x-show="transitResult && transitResult.latestBalanceYen !== null" x-text="transitResult ? ('Balance: ¥' + transitResult.latestBalanceYen) : ''"></span>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="transitResult">
+          <template x-for="r in (transitResult ? transitResult.rides : [])" :key="r.block">
+            <div x-text="r.date + '  ·  ' + r.type + '  ·  ¥' + r.balanceYen"></div>
+          </template>
+        </div>
+      </div>
+
+      <!-- 14. Dynamic Self-Mutating Tag Emulator -->
+      <div class="card">
+        <h3>14. Dynamic Self-Mutating Emulator (Next-Per-Tap)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Serves the next URL or text line automatically on every phone tap. Supports <code>{{COUNT}}</code> and <code>{{TIME}}</code> placeholders.</p>
+        <div class="field" style="margin-bottom:8px">
+          <label class="tip-label" title="One URL or text message per line. Each phone tap advances to the next line automatically; {{COUNT}} and {{TIME}} are replaced live.">Rotating Payload Queue (1 per line)</label>
+          <textarea rows="3" x-model="dynEmuQueue" class="mono"></textarea>
+        </div>
+        <div class="row">
+          <button :class="dynEmuActive ? 'btn-danger' : 'btn-green'" @click="toggleDynamicEmulator()" :disabled="!connected" x-text="dynEmuActive ? ('■ Stop (Tap #' + (emulation.tapCount || 0) + ', Next idx ' + dynEmuIndex + ')') : '▶ Start Rotating Emulator'" title="Start Type 4 emulation and automatically advance to the next payload line after each reader tap."></button>
+        </div>
+      </div>
+
+      <!-- 15. Dual-Card Launch Key (MaxTg=2) -->
+      <div class="card">
+        <h3>15. Dual-Card "Launch Key" Simultaneous Unlock (<code>MaxTg=2</code>)</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Requires <b>two specific ISO 14443-A tags stacked together</b> on the antenna at the exact same instant to unlock (fires Watchdog Webhook, Chime, or armed GPIO rule).</p>
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0"><label class="tip-label" title="First required tag UID (hex, spaces optional).">Key A UID</label><input type="text" x-model="launchKeyA" class="mono" placeholder="04112233445566"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Second required tag UID (hex, spaces optional) that must be stacked simultaneously with Key A.">Key B UID</label><input type="text" x-model="launchKeyB" class="mono" placeholder="04AABBCCDDEEFF"></div>
+        </div>
+        <div class="row">
+          <button class="btn-sm btn-primary" @click="runDualLaunchCheck()" :disabled="!connected || busy" title="Poll MaxTg=2 anti-collision and verify both Key A and Key B are present at the same time.">Verify Dual-Key Stack</button>
+          <span class="pill" x-show="launchResult" :class="launchResult && launchResult.unlocked ? 'pill-green' : 'pill-red'" x-text="launchResult ? (launchResult.unlocked ? 'UNLOCKED (BOTH PRESENT)' : 'LOCKED') : ''"></span>
+        </div>
+      </div>
+
+      <!-- 16. 13.56 MHz Harmonic Radio Guide & Rhythm Beacon -->
+      <div class="card">
+        <h3>16. 13.56 MHz Harmonic Radio Guide &amp; Rhythm Beacon</h3>
+        <p class="muted" style="margin-top:0;font-size:12px">Tune a pocket AM/SW/FM radio or SDR to any harmonic below and key rhythmic carrier patterns via <code>RFConfiguration 0x01</code>.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <select x-model="rhythmSelected" style="flex:1" title="Choose a rhythmic carrier keying pattern for short-range radio experiments.">
+            <template x-for="[k, p] in Object.entries(rhythmPatterns)" :key="k">
+              <option :value="k" x-text="p.name"></option>
+            </template>
+          </select>
+          <button :class="rhythmRunning ? 'btn-danger' : 'btn-blue'" class="btn-sm" @click="runRhythmBeacon()" :disabled="!connected" x-text="rhythmRunning ? '■ Stop Beacon' : '▶ Key Rhythm Beacon'" title="Key the 13.56 MHz carrier ON/OFF in the chosen rhythm pattern (2 cycles)."></button>
+        </div>
+        <div class="kv mono" style="font-size:11px">
+          <template x-for="h in harmonics" :key="h.n">
+            <div x-text="h.mhz + ' MHz  (' + h.band + ')'"></div>
+          </template>
         </div>
       </div>
     </div>

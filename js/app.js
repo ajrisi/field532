@@ -27,6 +27,12 @@ import {
   readNtagI2cSram, writeNtagI2cSram, triggerGpioRule, harvestCardEntropy,
   playGeigerClick, playTone, benchmarkRfCoupling, readTagTamperStatus, testWalletShielding,
 } from './labs.js';
+import {
+  APPLE_ECP_PRESETS, sendAppleEcpFrame,
+  writeStegoVaultToTag, readStegoVaultFromTag,
+  scanSmartcardAppletsAndForensics, readFeliCaTransitHistory,
+  checkDualLaunchKey, HARMONIC_FREQUENCIES, RHYTHM_PATTERNS, transmitRhythmBeacon,
+} from './labs_strange.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -199,6 +205,24 @@ window.pn532App = function () {
     benchResult: null,
     walletResult: null,
     tamperResult: null,
+    ecpPresets: APPLE_ECP_PRESETS,
+    ecpSelected: 'transit',
+    ecpResult: '',
+    stegoSecret: '',
+    stegoPassphrase: '',
+    stegoResult: '',
+    forensicsResult: null,
+    transitResult: null,
+    dynEmuQueue: 'https://example.com/clue-1\nhttps://example.com/clue-2\nTap #{{COUNT}} at {{TIME}}',
+    dynEmuActive: false,
+    dynEmuIndex: 0,
+    launchKeyA: '',
+    launchKeyB: '',
+    launchResult: null,
+    harmonics: HARMONIC_FREQUENCIES,
+    rhythmPatterns: RHYTHM_PATTERNS,
+    rhythmSelected: 'heartbeat',
+    rhythmRunning: false,
 
     // PWA Install
     installPrompt: null,
@@ -1671,6 +1695,124 @@ window.pn532App = function () {
         this.notify(`NTAG 213 TT: ${this.tamperResult.state}`, this.tamperResult.intact ? 'ok' : 'err');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    async fireAppleEcp() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await sendAppleEcpFrame(driver, this.ecpSelected);
+        this.ecpResult = `Sent ${r.name} [${r.frameHex}] -> ${r.statusText}${r.dataHex ? (' RX: ' + r.dataHex) : ''}`;
+        this.notify(`Sent Apple ECP (${r.name})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async writeStegoVault() {
+      if (!window.confirm('Write AES-128 encrypted stego vault into unused Type 2 pages AFTER the 0xFE NDEF terminator? Existing visible NDEF records remain untouched.')) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await writeStegoVaultToTag(driver, this.stegoSecret, this.stegoPassphrase);
+        this.stegoResult = `Hidden ${r.vaultBytes}B vault at Page ${r.startPage} (${r.freeAfterFe}B available after 0xFE)`;
+        this.notify('Wrote hidden post-0xFE stego vault!');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async readStegoVault() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await readStegoVaultFromTag(driver, this.stegoPassphrase);
+        this.stegoResult = `Decrypted (${r.byteLength}B): ${r.plaintext}`;
+        this.notify('Decrypted hidden stego vault!');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async runForensicsScan() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.forensicsResult = await scanSmartcardAppletsAndForensics(driver);
+        this.notify(`Forensics: ${this.forensicsResult.classification}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async readTransitHistory() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.transitResult = await readFeliCaTransitHistory(driver, 6);
+        this.notify(`FeliCa Transit: ${this.transitResult.rides.length} record(s), Balance ¥${this.transitResult.latestBalanceYen ?? '?'}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    _encodeDynamicLine(line, tapNum) {
+      const rendered = String(line || '')
+        .replace(/\{\{COUNT\}\}/g, String(tapNum))
+        .replace(/\{\{TIME\}\}/g, new Date().toTimeString().slice(0, 8));
+      if (/^https?:\/\//i.test(rendered)) {
+        const isHttps = /^https:\/\//i.test(rendered);
+        return encodeRecords([{ kind: 'uri', prefix: isHttps ? 'https://' : 'http://', uri: rendered.replace(/^https?:\/\//i, '') }]);
+      }
+      return encodeRecords([{ kind: 'text', lang: 'en', text: rendered }]);
+    },
+    async toggleDynamicEmulator() {
+      if (this.dynEmuActive) {
+        emulator.onTapComplete = null;
+        this.dynEmuActive = false;
+        await emulator.stop();
+        this.notify('Dynamic rotating emulator stopped', 'info');
+        return;
+      }
+      const lines = this.dynEmuQueue.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      if (!lines.length) { this.notify('Add at least one line to the rotating payload queue', 'err'); return; }
+      this.autoRead = false;
+      this.dynEmuIndex = 0;
+      this.dynEmuActive = true;
+      emulator.onTapComplete = (tapCount) => {
+        this.dynEmuIndex = tapCount % lines.length;
+        return this._encodeDynamicLine(lines[this.dynEmuIndex], tapCount + 1);
+      };
+      try {
+        await emulator.start(this._encodeDynamicLine(lines[0], 1), { protocol: 'type4', uidHex: this.emuUid, writable: false });
+        this.notify(`Dynamic Emulator active (${lines.length} rotating payloads) - tap phone!`);
+      } catch (e) {
+        emulator.onTapComplete = null;
+        this.dynEmuActive = false;
+        this.notify(e.message, 'err');
+      }
+    },
+    async runDualLaunchCheck() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.launchResult = await checkDualLaunchKey(driver, this.launchKeyA, this.launchKeyB);
+        if (this.launchResult.unlocked) {
+          if (this.presenceAudio) playTone(1180, 140, 0.12);
+          if (this.presenceWebhook.trim()) {
+            fetch(this.presenceWebhook.trim(), {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ event: 'dual_launch_unlock', uids: this.launchResult.presentUids, ts: new Date().toISOString() }),
+            }).catch(() => {});
+          }
+          if (this.gpioRule.armed) await triggerGpioRule(driver, this.gpioRule).catch(() => {});
+          this.notify('DUAL-KEY LAUNCH UNLOCKED! Both tags present simultaneously!');
+        } else {
+          this.notify(`Dual-Key Locked (Key A=${this.launchResult.hasA ? 'OK' : 'Missing'}, Key B=${this.launchResult.hasB ? 'OK' : 'Missing'})`, 'info');
+        }
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async runRhythmBeacon() {
+      if (this.rhythmRunning) { this.rhythmRunning = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.rhythmRunning = true;
+      try {
+        const r = await transmitRhythmBeacon(driver, this.rhythmSelected, { unitMs: 90, cycles: 2, shouldStop: () => !this.rhythmRunning });
+        this.notify(`Harmonic Beacon "${r.pattern}" done (${r.pulses} carrier pulses)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.rhythmRunning = false; this.rfFieldOn = driver.rfFieldOn; }
     },
   };
 };

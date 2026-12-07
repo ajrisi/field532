@@ -180,6 +180,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **Zero-Arduino USB-to-GPIO Automation:** Fires `P30–P35` hardware rules automatically on tag UID entry.
 * **Smartcard Hardware TRNG Entropy Harvester:** Harvests certified hardware random bytes (`RndB`) from any DESFire / NTAG 424 DNA / Ultralight C card with no key required.
 * **RF Coupling Benchmarker, Wallet Shielding Tester & NTAG 213 TT Tamper Inspector:** Benchmarks tag coupling across `33–48 dB`, tests RFID-blocking wallets / stacked-card clashes at `48 dB`, and reads NTAG 213 TT physical tamper-loop continuity (`0xA4`).
+* **Strange Labs Pack:** Apple ECP Wallet wakeup injector, Post-`0xFE` AES-128 Steganographic Dead-Drop Vault, YubiKey/FIDO2/PIV/OpenPGP/ePassport & Silicon Forensics Scanner, FeliCa Suica/PASMO Transit Balance Decoder (`0x090F`), Dynamic Next-Payload-Per-Tap Emulator, Dual-Card Launch Key (`MaxTg=2`), and 13.56 MHz Harmonic Radio Guide & Rhythm Beacon.
 
 ---
 
@@ -229,7 +230,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (36 tests across 15 suites):
+Run the automated JavaScript test suite (38 tests across 16 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -260,6 +261,7 @@ field532/
 │   ├── ciuhacks.js              # RF Gain Boost, Gen1a/Gen2 Magic UID, Raw ISO 14443-A
 │   ├── selftest.js              # 12-point safe PN532 hardware diagnostic & report engine
 │   ├── labs.js                  # Layer 3 Labs: RF sniffer, OOK radio, radar, dimmer, SRAM, TRNG
+│   ├── labs_strange.js          # Layer 3 Strange Labs: ECP, stego vault, forensics, transit, dual-key
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
 │   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine

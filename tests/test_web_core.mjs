@@ -26,6 +26,11 @@ import {
   readNtagI2cSram, writeNtagI2cSram, triggerGpioRule, harvestCardEntropy, shannonEntropy,
   benchmarkRfCoupling, readTagTamperStatus, testWalletShielding,
 } from '../js/labs.js';
+import {
+  sendAppleEcpFrame, packStegoVault, unpackStegoVault, writeStegoVaultToTag, readStegoVaultFromTag,
+  scanSmartcardAppletsAndForensics, decodeFeliCaTransitBlock, readFeliCaTransitHistory,
+  checkDualLaunchKey, HARMONIC_FREQUENCIES, transmitRhythmBeacon,
+} from '../js/labs_strange.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
 describe('PN532 HSU Framing', () => {
@@ -1360,5 +1365,113 @@ describe('v1.1.0 Suite 11: Layer 3 Labs (All 7 Creative Hardware Misuse Tools)',
     // OOK Receiver graceful timeout/abort
     const rx = await receiveOokMessage(drv, { bitMs: 2, maxBits: 11, shouldStop: () => true });
     assert.equal(rx.synced, false);
+  });
+});
+
+describe('v1.1.0 Suite 12: Layer 3 Strange Labs (ECP, Stego Vault, Forensics, Transit, Dual-Key, Harmonics)', () => {
+  it('hides and decrypts an AES-128 post-0xFE stego vault on NTAG215 without disturbing visible NDEF', async () => {
+    const t = new MockPN532Transport(new MockNTAG215());
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    // Write visible decoy URL first
+    await mgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'boring-decoy.example' }]);
+    // Tuck hidden AES-128 vault strictly AFTER 0xFE terminator
+    const wr = await writeStegoVaultToTag(drv, 'Meet at pier 7', 's3cr3t!');
+    assert.ok(wr.startPage >= 10);
+
+    // Standard NDEF reader STILL only sees the boring decoy URL!
+    const visible = await mgr.readTag();
+    assert.equal(visible.records.length, 1);
+    assert.equal(visible.records[0].full_uri, 'https://boring-decoy.example');
+
+    // Stego reader extracts and decrypts the hidden vault with right passphrase, rejects wrong passphrase
+    const dec = await readStegoVaultFromTag(drv, 's3cr3t!');
+    assert.equal(dec.plaintext, 'Meet at pier 7');
+    await assert.rejects(() => readStegoVaultFromTag(drv, 'wrong-pass'), /CMAC mismatch/);
+
+    // Pure codec round-trip check
+    const blob = packStegoVault('TopSecret', 'pw123');
+    assert.equal(unpackStegoVault(blob, 'pw123').plaintext, 'TopSecret');
+  });
+
+  it('tests Apple ECP injector, YubiKey/ePassport forensics, FeliCa Suica decoder, Dual-Key unlock, and Harmonic Beacon', async () => {
+    // 1. FeliCa Suica/PASMO block decoder: 2026-12-07, Rail(0x01), ¥1500 (0x05DC -> LE DC 05)
+    const blk = new Uint8Array(16);
+    blk[1] = 0x01; // Rail
+    const dateWord = ((26 & 0x7F) << 9) | ((12 & 0x0F) << 5) | (7 & 0x1F);
+    blk[4] = (dateWord >> 8) & 0xFF;
+    blk[5] = dateWord & 0xFF;
+    blk[10] = 0xDC; blk[11] = 0x05; // 1500 Yen LE
+    const ride = decodeFeliCaTransitBlock(blk);
+    assert.equal(ride.date, '2026-12-07');
+    assert.equal(ride.balanceYen, 1500);
+    assert.ok(ride.type.includes('Rail'));
+
+    // 2. Mock PN532 serving FIDO2 YubiKey, Dual-Key MaxTg=2, FeliCa transit, and ECP/Beacon
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        const maxTg = p.payload[1];
+        const brTy = p.payload[2];
+        if (maxTg === 2) {
+          const tg1 = concatBytes(new Uint8Array([0x01, 0x00, 0x44, 0x00, 0x04]), parseHex('11112222'));
+          const tg2 = concatBytes(new Uint8Array([0x02, 0x00, 0x44, 0x00, 0x04]), parseHex('33334444'));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x02]), tg1, tg2));
+          return;
+        }
+        if (brTy === 0x01) {
+          const idm = parseHex('0102030405060708');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 18, 0x01]), idm, new Uint8Array(8)));
+          return;
+        }
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x20, 0x04]), parseHex('AABBCCDD')));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        // FIDO2 AID A0000006472F0001
+        if (d[1] === 0xA4 && fmtHex(d.slice(5, 13)).replace(/\s+/g, '') === 'A0000006472F0001') {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), new TextEncoder().encode('U2F_V2'), parseHex('9000')));
+          return;
+        }
+        // FeliCa Check 0x06
+        if (d[1] === 0x06) {
+          const idm = parseHex('0102030405060708');
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 29, 0x07]), idm, new Uint8Array([0x00, 0x00, 0x01]), blk));
+          return;
+        }
+        t._enqueue(cmd, parseHex('006A82'));
+        return;
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    const ecp = await sendAppleEcpFrame(drv, 'transit');
+    assert.equal(ecp.status, 0);
+
+    const foren = await scanSmartcardAppletsAndForensics(drv);
+    assert.ok(foren.classification.includes('Security Key'));
+    assert.equal(foren.applets[0].aid, 'A0000006472F0001');
+
+    const transit = await readFeliCaTransitHistory(drv, 2);
+    assert.equal(transit.latestBalanceYen, 1500);
+
+    const dualOk = await checkDualLaunchKey(drv, '11112222', '33334444');
+    assert.equal(dualOk.unlocked, true);
+    const dualNo = await checkDualLaunchKey(drv, '11112222', '99999999');
+    assert.equal(dualNo.unlocked, false);
+
+    assert.ok(HARMONIC_FREQUENCIES.some((h) => h.mhz === '94.920'));
+    const beacon = await transmitRhythmBeacon(drv, 'chirp', { unitMs: 1, cycles: 1 });
+    assert.equal(beacon.pulses, 2);
   });
 });

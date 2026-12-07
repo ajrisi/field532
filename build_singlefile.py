@@ -19,6 +19,7 @@ MODULES = [
     "js/ciuhacks.js",
     "js/selftest.js",
     "js/labs.js",
+    "js/labs_strange.js",
     "js/tags.js",
     "js/emulator.js",
     "js/memdocs.js",

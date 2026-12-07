@@ -20,6 +20,7 @@ export class CardEmulator {
     this.lastEvent = 'Idle';
     this._loopPromise = null;
     this.onUpdate = null;
+    this.onTapComplete = null;
   }
 
   buildCcFile() {
@@ -191,6 +192,12 @@ export class CardEmulator {
           const st2 = await this.drv.tgSetData(reply, 1500);
           if (st2 !== 0) break;
         } catch { break; }
+      }
+      if (!this._stopRequested && typeof this.onTapComplete === 'function') {
+        try {
+          const nextNdef = this.onTapComplete(this.tapCount);
+          if (nextNdef instanceof Uint8Array) this.ndefBytes = nextNdef;
+        } catch {}
       }
     }
     this.running = false;
