@@ -21,9 +21,10 @@ import { runPn532SelfTest, formatSelfTestReport } from '../js/selftest.js';
 import { encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary } from '../js/mifare_tools.js';
 import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1 } from '../js/crypto_extra.js';
 import {
-  sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, decodeOokBitStream,
+  sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, decodeOokBitStream, receiveOokMessage,
   sweepAntennaImpedance, getCwConductance, setCwConductance,
   readNtagI2cSram, writeNtagI2cSram, triggerGpioRule, harvestCardEntropy, shannonEntropy,
+  benchmarkRfCoupling, readTagTamperStatus, testWalletShielding,
 } from '../js/labs.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
@@ -1313,5 +1314,51 @@ describe('v1.1.0 Suite 11: Layer 3 Labs (All 7 Creative Hardware Misuse Tools)',
     assert.equal(ent.bytes.length, 24);
     assert.ok(ent.shannonEntropy > 3.5);
     assert.equal(shannonEntropy(new Uint8Array(16)), 0);
+  });
+
+  it('tests RF Coupling Benchmarker, Wallet Shielding Tester, NTAG 213 TT Tamper Loop, and OOK Receiver', async () => {
+    const t = new MockPN532Transport(new MockNTAG215());
+    const origW = t.write.bind(t);
+    let ttByte = 0x00;
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_DATA_EXCHANGE && p.payload[2] === 0xA4) {
+        t._enqueue(cmd, new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x00, ttByte]));
+        return;
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    // RF Coupling Benchmarker (sweep 33..48 dB and restore original gain)
+    const origGain = t.registers[CIU_RF_CFG];
+    const bench = await benchmarkRfCoupling(drv, { trials: 2, sweepGains: true });
+    assert.equal(bench.results.length, 4);
+    assert.equal(bench.best.successPct, 100);
+    assert.equal(t.registers[CIU_RF_CFG], origGain);
+
+    // Wallet Shielding & Multi-Card Clash Tester
+    const wUnshielded = await testWalletShielding(drv);
+    assert.equal(wUnshielded.totalFound, 1);
+    assert.ok(wUnshielded.verdict.includes('UNSHIELDED'));
+    t.tag = null;
+    const wShielded = await testWalletShielding(drv);
+    assert.equal(wShielded.totalFound, 0);
+    assert.ok(wShielded.verdict.includes('SHIELDED'));
+
+    // NTAG 213 TT Tag Tamper Loop (0xA4): closed (intact) & open (tampered)
+    t.tag = new MockNTAG215();
+    const ttIntact = await readTagTamperStatus(drv);
+    assert.equal(ttIntact.intact, true);
+    ttByte = 0x01;
+    const ttBroken = await readTagTamperStatus(drv);
+    assert.equal(ttBroken.intact, false);
+
+    // OOK Receiver graceful timeout/abort
+    const rx = await receiveOokMessage(drv, { bitMs: 2, maxBits: 11, shouldStop: () => true });
+    assert.equal(rx.synced, false);
   });
 });

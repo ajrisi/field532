@@ -172,13 +172,14 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ### Labs Tab (Layer 3 Hardware Experiments)
-* **Passive 13.56 MHz RF Field Sniffer:** Turns PN532 TX OFF and samples the internal RF Level Detector to spot nearby NFC readers, phones, or skimmers.
-* **13.56 MHz OOK Radio Terminal & ITU Morse Beacon:** Keys the 13.56 MHz ISM carrier ON/OFF to transmit Morse code or 8N1 OOK data receivable on an SDR, AM radio, or a second PN532.
-* **Inductive Proximity Radar & Presence Watchdog:** Sweeps `Diagnose 0x07` across 16 antenna impedance thresholds to detect nearby metal/phones/hands, plus a UID enter/leave watchdog.
+* **Passive 13.56 MHz RF Field Sniffer & Geiger Counter:** Turns PN532 TX OFF and samples the internal RF Level Detector with optional Web Audio Geiger clicks to spot nearby NFC readers, phones, or skimmers.
+* **13.56 MHz OOK Radio Terminal & ITU Morse Beacon:** Keys the 13.56 MHz ISM carrier ON/OFF to transmit Morse code or 8N1 OOK data, plus a live **Listen & Decode OOK** receiver for 2-PN532 radio chat.
+* **Inductive Proximity Radar, Presence Watchdog & Desktop Macros:** Sweeps `Diagnose 0x07` across 16 antenna impedance thresholds to detect nearby metal/phones/hands, plus a UID enter/leave watchdog with chimes, auto-copy UID, and HTTP Webhook POST triggers.
 * **Wireless Power & NFC LED Dimmer:** Modulates `CIU_CWGsP` (`0x6318`, 64 steps) to dim or breathe passive NFC LED stickers.
 * **Through-Glass NTAG I2C Plus SRAM Bridge:** Streams up to 64 bytes wirelessly through the volatile SRAM pass-through buffer (`0xF0–0xFF`).
 * **Zero-Arduino USB-to-GPIO Automation:** Fires `P30–P35` hardware rules automatically on tag UID entry.
 * **Smartcard Hardware TRNG Entropy Harvester:** Harvests certified hardware random bytes (`RndB`) from any DESFire / NTAG 424 DNA / Ultralight C card with no key required.
+* **RF Coupling Benchmarker, Wallet Shielding Tester & NTAG 213 TT Tamper Inspector:** Benchmarks tag coupling across `33–48 dB`, tests RFID-blocking wallets / stacked-card clashes at `48 dB`, and reads NTAG 213 TT physical tamper-loop continuity (`0xA4`).
 
 ---
 
@@ -228,7 +229,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (35 tests across 15 suites):
+Run the automated JavaScript test suite (36 tests across 15 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```

@@ -22,9 +22,10 @@ import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
 import { DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary } from './mifare_tools.js';
 import { verifyNtag424Sun } from './desfire.js';
 import {
-  sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData,
+  sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, receiveOokMessage,
   sweepAntennaImpedance, getCwConductance, setCwConductance,
   readNtagI2cSram, writeNtagI2cSram, triggerGpioRule, harvestCardEntropy,
+  playGeigerClick, playTone, benchmarkRfCoupling, readTagTamperStatus, testWalletShielding,
 } from './labs.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
@@ -168,17 +169,22 @@ window.pn532App = function () {
 
     // Layer 3 Labs
     rfSnifferRunning: false,
+    rfSnifferAudio: false,
     rfSnifferSamples: [],
     rfSnifferHits: 0,
     ookText: 'CQ FIELD532',
     ookMode: 'morse', // 'morse' | 'data'
     ookSpeedMs: 70,
     ookRunning: false,
+    ookRxRunning: false,
     ookLastInfo: '',
     radarBaseline: null,
     radarResult: null,
     presenceRunning: false,
+    presenceAudio: false,
     presenceUid: '',
+    presenceWebhook: '',
+    presenceCopyUid: false,
     presenceState: 'idle',
     presenceLog: [],
     cwLevel: 63,
@@ -189,6 +195,10 @@ window.pn532App = function () {
     gpioRule: { uid: '', pinBit: 2, action: 'pulse', pulseMs: 500, armed: false },
     trngBytes: 32,
     trngResult: null,
+    benchSweepGains: true,
+    benchResult: null,
+    walletResult: null,
+    tamperResult: null,
 
     // PWA Install
     installPrompt: null,
@@ -1447,7 +1457,10 @@ window.pn532App = function () {
         this.rfFieldOn = false;
         while (this.rfSnifferRunning && this.connected) {
           const s = await sampleExternalRfField(driver);
-          if (s.detected) this.rfSnifferHits++;
+          if (s.detected) {
+            this.rfSnifferHits++;
+            if (this.rfSnifferAudio) playGeigerClick();
+          }
           this.rfSnifferSamples.push(s.detected ? 1 : 0);
           if (this.rfSnifferSamples.length > 60) this.rfSnifferSamples.shift();
           await sleep(50);
@@ -1481,6 +1494,26 @@ window.pn532App = function () {
       finally {
         this.ookRunning = false;
         await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
+      }
+    },
+    async runOokReceive() {
+      if (this.ookRxRunning) { this.ookRxRunning = false; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.ookRxRunning = true;
+      this.ookLastInfo = 'Listening for 13.56 MHz OOK start bit (up to 4s)…';
+      try {
+        const r = await receiveOokMessage(driver, { bitMs: this.ookSpeedMs, maxBits: 88, shouldStop: () => !this.ookRxRunning });
+        if (!r.synced) {
+          this.ookLastInfo = 'No external 13.56 MHz OOK carrier detected within 4s.';
+        } else {
+          this.ookLastInfo = `RX (${r.bits.length} bits): "${r.text}" [${r.hex}]`;
+          this.notify(`Decoded OOK RX: ${r.text || r.hex}`);
+        }
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally {
+        this.ookRxRunning = false;
         this.rfFieldOn = driver.rfFieldOn;
       }
     },
@@ -1519,12 +1552,22 @@ window.pn532App = function () {
           if (present && this.presenceState !== 'present') {
             this.presenceState = 'present';
             this.presenceLog.unshift(`${ts}  ENTER  UID=${gotUid}`);
+            if (this.presenceAudio) playTone(980, 90, 0.1);
+            if (this.presenceCopyUid && navigator.clipboard) navigator.clipboard.writeText(gotUid).catch(() => {});
+            if (this.presenceWebhook.trim()) {
+              fetch(this.presenceWebhook.trim(), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ event: 'enter', uid: gotUid, ts: new Date().toISOString() }),
+              }).catch(() => {});
+            }
             if (this.gpioRule.armed && (!this.gpioRule.uid || gotUid === this.gpioRule.uid.replace(/[^0-9a-fA-F]/g, '').toUpperCase())) {
               await triggerGpioRule(driver, this.gpioRule).catch(() => {});
             }
           } else if (!present && this.presenceState === 'present') {
             this.presenceState = 'absent';
             this.presenceLog.unshift(`${ts}  LEAVE`);
+            if (this.presenceAudio) playTone(440, 110, 0.08);
           }
           if (this.presenceLog.length > 25) this.presenceLog.pop();
         } catch {}
@@ -1599,6 +1642,33 @@ window.pn532App = function () {
       try {
         this.trngResult = await harvestCardEntropy(driver, this.trngBytes);
         this.notify(`Harvested ${this.trngResult.bytes.length}B TRNG entropy (H=${this.trngResult.shannonEntropy} bits/B)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async runRfBenchmark() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.benchResult = await benchmarkRfCoupling(driver, { trials: 10, sweepGains: this.benchSweepGains });
+        this.notify(`RF Benchmark best: ${this.benchResult.best.label} (${this.benchResult.best.successPct}%)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async runWalletTest() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.walletResult = await testWalletShielding(driver);
+        this.notify(this.walletResult.verdict, this.walletResult.totalFound ? 'info' : 'ok');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async checkTagTamper() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.tamperResult = await readTagTamperStatus(driver);
+        this.notify(`NTAG 213 TT: ${this.tamperResult.state}`, this.tamperResult.intact ? 'ok' : 'err');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },

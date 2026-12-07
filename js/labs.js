@@ -10,6 +10,7 @@
 
 import { fmtHex, fmtHexCompact, parseHex, concatBytes, sleep, MIFARE_CMD_READ, MIFARE_CMD_UL_WRITE } from './constants.js';
 import { PN532Error } from './pn532.js';
+import { CIU_RF_CFG, getRfGain, setRfGain } from './ciuhacks.js';
 
 export const CIU_STATUS1 = 0x6307;
 export const CIU_CW_GS_P = 0x6318; // P-driver CW conductance (0x00..0x3F)
@@ -328,3 +329,170 @@ export async function harvestCardEntropy(drv, numBytes = 32) {
     shannonEntropy: entropy,
   };
 }
+
+// =============================================================================
+// 8. WEB AUDIO GEIGER COUNTER & PROXIMITY CHIME (Zero Dependencies)
+// =============================================================================
+
+let _audioCtx = null;
+function getAudioCtx() {
+  if (typeof window === 'undefined') return null;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  if (!_audioCtx) _audioCtx = new Ctx();
+  if (_audioCtx.state === 'suspended') _audioCtx.resume().catch(() => {});
+  return _audioCtx;
+}
+
+export function playTone(freqHz = 880, durationMs = 45, gainVal = 0.08) {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freqHz;
+    g.gain.value = gainVal;
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + durationMs / 1000);
+  } catch {}
+}
+
+export function playGeigerClick() {
+  playTone(1900, 12, 0.12);
+}
+
+// =============================================================================
+// 9. LIVE OOK RECEIVER / AUTO-DECODER (2-PN532 13.56 MHz Radio Chat)
+// =============================================================================
+
+export async function receiveOokMessage(drv, { bitMs = 70, maxBits = 88, shouldStop = () => false } = {}) {
+  const samples = [];
+  try {
+    await drv.setRfField(false);
+    // Wait for first carrier-ON start bit (up to 4 seconds)
+    const waitDeadline = Date.now() + 4000;
+    let synced = false;
+    while (!shouldStop() && Date.now() < waitDeadline) {
+      const s = await sampleExternalRfField(drv);
+      if (s.detected) {
+        samples.push(1);
+        synced = true;
+        break;
+      }
+      await sleep(Math.max(10, Math.floor(bitMs / 3)));
+    }
+    if (!synced) return { synced: false, bits: [], text: '', hex: '' };
+    await sleep(bitMs);
+    for (let i = 1; i < maxBits && !shouldStop(); i++) {
+      const s = await sampleExternalRfField(drv);
+      samples.push(s.detected ? 1 : 0);
+      await sleep(bitMs);
+    }
+  } finally {
+    await drv.setRfField(true).catch(() => {});
+  }
+  const decoded = decodeOokBitStream(samples);
+  return { synced: true, bits: samples, ...decoded };
+}
+
+// =============================================================================
+// 10. RF COUPLING & ANTENNA SWEET-SPOT BENCHMARKER
+// =============================================================================
+
+export async function benchmarkRfCoupling(drv, { trials = 12, sweepGains = false } = {}) {
+  const runBatch = async (label) => {
+    let ok = 0;
+    const times = [];
+    for (let i = 0; i < trials; i++) {
+      const t0 = performance.now();
+      try {
+        const tgs = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 250);
+        if (tgs.length) {
+          ok++;
+          times.push(Math.round((performance.now() - t0) * 10) / 10);
+        }
+      } catch {}
+    }
+    const avgMs = times.length ? Math.round((times.reduce((a, b) => a + b, 0) / times.length) * 10) / 10 : null;
+    const minMs = times.length ? Math.min(...times) : null;
+    const maxMs = times.length ? Math.max(...times) : null;
+    return { label, trials, ok, successPct: Math.round((ok / trials) * 100), avgMs, minMs, maxMs };
+  };
+
+  if (!sweepGains) {
+    const single = await runBatch('Current Gain');
+    return { results: [single], best: single };
+  }
+
+  const orig = await getRfGain(drv);
+  const levels = [
+    { code: 0x40, label: '33 dB (Default)' },
+    { code: 0x50, label: '38 dB' },
+    { code: 0x60, label: '43 dB (High)' },
+    { code: 0x70, label: '48 dB (Max)' },
+  ];
+  const results = [];
+  try {
+    for (const lv of levels) {
+      await setRfGain(drv, lv.code);
+      results.push(await runBatch(lv.label));
+    }
+  } finally {
+    await setRfGain(drv, orig.code).catch(() => {});
+  }
+  const best = [...results].sort((a, b) => (b.successPct - a.successPct) || ((a.avgMs ?? 9999) - (b.avgMs ?? 9999)))[0];
+  return { results, best };
+}
+
+// =============================================================================
+// 11. NTAG 213 TT (TAG TAMPER LOOP) CONTINUITY INSPECTOR (0xA4)
+// =============================================================================
+
+export async function readTagTamperStatus(drv) {
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+  if (!targets.length) throw new PN532Error('No NTAG 213 TT tag detected');
+  const t = targets[0];
+  // NXP NTAG 213 TT READ_TT_STATUS: [0xA4, 0x00] -> returns 5 bytes (4B status/message + 1B live loop state: 0x00=closed/intact, 0x01=open/broken)
+  const r = await drv.inDataExchange(t.tg, new Uint8Array([0xA4, 0x00]), 1200);
+  if (r.status !== 0 || r.data.length < 1) {
+    throw new PN532Error('Tag did not respond to READ_TT_STATUS (0xA4) - is this an NTAG 213 TT?');
+  }
+  const liveByte = r.data[r.data.length - 1];
+  const intact = liveByte === 0x00;
+  return {
+    uid: fmtHex(t.uid),
+    intact,
+    state: intact ? 'INTACT (Loop Closed / Sealed)' : 'TAMPERED (Loop Open / Broken)',
+    rawHex: fmtHex(r.data),
+  };
+}
+
+// =============================================================================
+// 12. WALLET SHIELDING & MULTI-CARD CLASH TESTER
+// =============================================================================
+
+export async function testWalletShielding(drv) {
+  const orig = await getRfGain(drv);
+  try {
+    await setRfGain(drv, 0x70); // Test at 48 dB max receiver sensitivity
+    const aTargets = await drv.inListPassiveTarget(2, 0x00, new Uint8Array(0), 600).catch(() => []);
+    const autoTargets = await drv.inAutoPoll(1, 1, new Uint8Array([0x00, 0x03, 0x01]), 800).catch(() => []);
+    const totalFound = Math.max(aTargets.length, autoTargets.length);
+    let verdict = 'SHIELDED (No 13.56 MHz cards readable at 48 dB)';
+    if (totalFound === 1) verdict = 'UNSHIELDED (1 card readable through sleeve/wallet)';
+    else if (totalFound >= 2) verdict = `UNSHIELDED / MULTI-CARD CLASH (${totalFound} cards detected simultaneously)`;
+    return {
+      totalFound,
+      verdict,
+      uids: aTargets.map((t) => fmtHex(t.uid)),
+      autoPollCount: autoTargets.length,
+    };
+  } finally {
+    await setRfGain(drv, orig.code).catch(() => {});
+  }
+}
+
+export { CIU_RF_CFG };
