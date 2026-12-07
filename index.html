@@ -1274,6 +1274,23 @@
           <div class="kv mono" style="font-size:11px;max-height:84px;overflow-y:auto" x-show="p2pChatLog.length">
             <template x-for="(ln, i) in p2pChatLog" :key="i"><div x-text="ln"></div></template>
           </div>
+          <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:8px">
+            <div class="row" style="gap:6px;margin-bottom:6px">
+              <span class="tip-label" style="font-size:11.5px;font-weight:700" title="Continuous 2-unit DEP docking & coil-alignment sensor. Put Unit B in Beacon mode and Unit A in Sensor mode; tracks alignment quality (0-100%) and optional pitch tone as antennas move closer or rotate.">Docking / Alignment Sensor:</span>
+              <button class="btn-sm" :class="dockingRunning ? 'btn-danger' : 'btn-primary'" @click="toggleDockingSensor()" :disabled="!connected || dockingBeaconRunning" x-text="dockingRunning ? '■ Stop Sensor' : '▶ Start Sensor (Unit A)'" title="Continuously ping a Docking Beacon PN532 over DEP to measure live coil alignment and docking status."></button>
+              <button class="btn-sm" :class="dockingBeaconRunning ? 'btn-danger' : 'btn-green'" @click="toggleDockingBeacon()" :disabled="!connected || dockingRunning" x-text="dockingBeaconRunning ? ('■ Stop Beacon (' + dockingBeaconCount + ')') : '◎ Docking Beacon (Unit B)'" title="Continuously answer incoming DEP docking pings from Unit A."></button>
+              <label class="row" style="font-size:11.5px" title="Play a rising Web Audio pitch tone proportional to coil alignment quality (0-100%)."><input type="checkbox" x-model="dockingAudio"> Pitch</label>
+            </div>
+            <div class="row" style="gap:8px;margin-bottom:4px" x-show="dockingRunning || dockingHistory.length">
+              <span class="pill" :class="dockingQuality >= 75 ? 'pill-green' : (dockingQuality > 0 ? 'pill-amber' : 'pill-red')" x-text="dockingState + ' (' + dockingQuality + '%)'"></span>
+              <span class="mono muted" style="font-size:11px" x-text="dockingMs !== null ? (dockingMs + ' ms RTT') : 'No link'"></span>
+            </div>
+            <div style="display:flex;gap:2px;align-items:flex-end;height:32px;padding:4px;border:1px solid var(--border);border-radius:6px;background:var(--card2)" x-show="dockingHistory.length">
+              <template x-for="(q, qi) in dockingHistory" :key="qi">
+                <div style="flex:1;min-width:3px;border-radius:2px" :style="'height:' + Math.max(10, q) + '%;background:' + (q >= 75 ? 'var(--green)' : (q > 0 ? 'var(--amber)' : 'var(--red)'))"></div>
+              </template>
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -355,3 +355,47 @@ export async function respondTwoUnitPing(drv, { count = 8, shouldStop = () => fa
   }
   return { echoed };
 }
+
+/**
+ * Dual-Unit Contactless Docking / Alignment Sensor (Initiator single step):
+ * Sends one 16-byte DEP PING and scores alignment quality (0-100%) from link lock & latency.
+ */
+export async function dockingPingStep(drv, { baudCode = 2, seq = 0 } = {}) {
+  const t0 = performance.now();
+  try {
+    const tg = await connectDepInitiator(drv, baudCode);
+    const resp = await exchangeDep(drv, tg, encodeDepPacket(PKT_PING, seq, new Uint8Array(16).fill(0xD0)), 1);
+    await drv.inRelease(tg).catch(() => {});
+    const ms = Math.round((performance.now() - t0) * 10) / 10;
+    if (resp.type === PKT_PONG) {
+      // Score 100% for <=25ms down to 25% for >=180ms
+      const qualityPct = Math.max(25, Math.min(100, Math.round(100 - Math.max(0, ms - 25) * 0.48)));
+      const state = qualityPct >= 75 ? 'DOCKED / ALIGNED' : 'WEAK / MISALIGNED';
+      return { docked: true, ms, qualityPct, state };
+    }
+  } catch {}
+  return { docked: false, ms: null, qualityPct: 0, state: 'UNDOCKED / NO LINK' };
+}
+
+/**
+ * Dual-Unit Contactless Docking Beacon (Target side):
+ * Continuously answers incoming DEP PING frames until shouldStop() returns true.
+ */
+export async function runDockingBeaconTarget(drv, { maxPings = 0, onPing = null, shouldStop = () => false } = {}) {
+  let count = 0;
+  while (!shouldStop() && (maxPings === 0 || count < maxPings)) {
+    try {
+      await drv.tgInitAsTarget({ mode: 0x00, timeoutMs: 1500 });
+      const r = await drv.tgGetData(1500);
+      if (r.status === 0) {
+        const pkt = decodeDepPacket(r.data);
+        if (pkt && pkt.type === PKT_PING) {
+          await drv.tgSetData(encodeDepPacket(PKT_PONG, pkt.seq, pkt.payload));
+          count++;
+          if (onPing) onPing(count);
+        }
+      }
+    } catch {}
+  }
+  return { count };
+}

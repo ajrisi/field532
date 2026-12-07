@@ -38,6 +38,7 @@ import {
   sendFileOverDep, receiveFileOverDep,
   sendChatOverDep, receiveChatOverDep,
   benchmarkTwoUnitLink, respondTwoUnitPing,
+  dockingPingStep, runDockingBeaconTarget,
 } from '../js/p2p_link.js';
 import { CMD_IN_JUMP_FOR_DEP, CMD_TG_SET_DATA } from '../js/constants.js';
 import { inspectFido2Card, inspectOpenPgpCard, inspectPivCard, inspectEPassportCard, inspectSecurityCardDeep } from '../js/security_cards.js';
@@ -1857,5 +1858,14 @@ describe('v1.1.0 Suite 16: 2-Unit Air-Gapped 13.56 MHz DEP File Transfer, Encryp
     assert.equal(bench.ok, 5);
     assert.equal(bench.lossPct, 0);
     assert.equal(resp.echoed, 5);
+
+    // Dual-Unit Contactless Docking / Alignment Ping Sensor
+    const [dockRes, beaconRes] = await Promise.all([
+      dockingPingStep(drvA, { baudCode: 2, seq: 1 }),
+      runDockingBeaconTarget(drvB, { maxPings: 1 }),
+    ]);
+    assert.equal(dockRes.docked, true);
+    assert.ok(dockRes.qualityPct >= 25);
+    assert.equal(beaconRes.count, 1);
   });
 });

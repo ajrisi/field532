@@ -38,6 +38,7 @@ import {
   sendFileOverDep, receiveFileOverDep,
   sendChatOverDep, receiveChatOverDep,
   benchmarkTwoUnitLink, respondTwoUnitPing,
+  dockingPingStep, runDockingBeaconTarget,
 } from './p2p_link.js';
 import {
   FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
@@ -267,6 +268,14 @@ window.pn532App = function () {
     p2pChatReply: 'Received OK',
     p2pChatLog: [],
     p2pBenchResult: null,
+    dockingRunning: false,
+    dockingBeaconRunning: false,
+    dockingAudio: false,
+    dockingState: 'IDLE',
+    dockingQuality: 0,
+    dockingMs: null,
+    dockingHistory: [],
+    dockingBeaconCount: 0,
 
     // PWA Install
     installPrompt: null,
@@ -451,6 +460,8 @@ window.pn532App = function () {
       this.fmRxRunning = false;
       this.p2pAbort = true;
       this.p2pRunning = false;
+      this.dockingRunning = false;
+      this.dockingBeaconRunning = false;
       if (emulator.running) await emulator.stop();
       await driver.disconnect();
       this.connected = false;
@@ -2087,6 +2098,42 @@ window.pn532App = function () {
         this.notify('2-Unit RF Link test complete');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.p2pRunning = false; }
+    },
+    async toggleDockingSensor() {
+      if (this.dockingRunning) { this.dockingRunning = false; this.dockingState = 'IDLE'; return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.dockingRunning = true;
+      this.dockingHistory = [];
+      let seq = 0;
+      while (this.dockingRunning && this.connected) {
+        const r = await dockingPingStep(driver, { baudCode: this.p2pBaud, seq: seq++ });
+        this.dockingState = r.state;
+        this.dockingQuality = r.qualityPct;
+        this.dockingMs = r.ms;
+        this.dockingHistory.push(r.qualityPct);
+        if (this.dockingHistory.length > 32) this.dockingHistory.shift();
+        if (this.dockingAudio && r.docked) playTone(380 + r.qualityPct * 7, 35, 0.08);
+        await sleep(220);
+      }
+      this.dockingRunning = false;
+    },
+    async toggleDockingBeacon() {
+      if (this.dockingBeaconRunning) {
+        this.dockingBeaconRunning = false;
+        driver.sendAck().catch(() => {});
+        return;
+      }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.dockingBeaconRunning = true;
+      this.dockingBeaconCount = 0;
+      try {
+        await runDockingBeaconTarget(driver, {
+          shouldStop: () => !this.dockingBeaconRunning || !this.connected,
+          onPing: (c) => { this.dockingBeaconCount = c; },
+        });
+      } finally { this.dockingBeaconRunning = false; }
     },
   };
 };
