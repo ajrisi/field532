@@ -387,7 +387,7 @@
             <button class="btn-sm" @click="moveRecord(idx, 1)" :disabled="idx === writeRecords.length - 1">↓</button>
             <button class="btn-sm" @click="openEditRecord(idx)">Edit</button>
             <button class="btn-sm" @click="duplicateRecord(idx)">Dup</button>
-            <button class="btn-sm" @click="removeRecord(idx)" style="color:var(--red)"></button>
+            <button class="btn-sm" @click="removeRecord(idx)" style="color:var(--red)" title="Delete record">&times;</button>
           </div>
         </div>
       </template>
@@ -425,7 +425,7 @@
             <span style="font-weight:700" x-text="p.name"></span>
             <span class="muted" style="font-size:11px" x-text="p.records.length + ' rec'"></span>
             <button class="btn-sm" @click="applyProfile(p)">Load</button>
-            <button class="btn-sm" @click="deleteProfile(i)" style="color:var(--red)"></button>
+            <button class="btn-sm" @click="deleteProfile(i)" style="color:var(--red)" title="Delete profile">&times;</button>
           </div>
         </template>
       </div>
@@ -688,7 +688,7 @@
   <div class="modal">
     <h3 style="margin-top:0">
       <span x-text="(editIdx === -1 ? 'Add ' : 'Edit ') + recordMeta(draft.kind).label + ' Record'"></span>
-      <button class="btn-sm" @click="modalOpen=false"></button>
+      <button class="btn-sm" @click="modalOpen=false" title="Close">&times;</button>
     </h3>
 
     <template x-if="draft.kind === 'text'">
@@ -899,7 +899,7 @@
       <div class="row">
         <button class="btn-sm" :class="helpModalTab==='about' && 'btn-primary'" @click="helpModalTab='about'">About</button>
         <button class="btn-sm" :class="helpModalTab==='guide' && 'btn-primary'" @click="helpModalTab='guide'">Quick Guide</button>
-        <button class="btn-sm" @click="helpModalOpen=false"></button>
+        <button class="btn-sm" @click="helpModalOpen=false" title="Close">&times;</button>
       </div>
     </div>
 
