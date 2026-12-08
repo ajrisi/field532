@@ -235,7 +235,7 @@ window.pn532App = function () {
     ndefBoundaryVectors: NDEF_BOUNDARY_VECTORS,
     selectedBoundaryVec: 'empty_record',
     boundaryPreview: null,
-    // Pillar 4B: Relay Timing Profiler, 2D RF Shmoo Plotter & RF Perimeter Logger (Lab #21)
+    // Pillar 4B: Relay Timing Profiler (Lab #24), 2D RF Shmoo Plotter (Lab #25) & RF Perimeter Logger (Lab #26)
     timingSamples: 30,
     timingProbeMode: 'poll',
     timingRunning: false,
@@ -1095,12 +1095,12 @@ window.pn532App = function () {
       rd.onload = () => {
         const parsed = parseKeyDictionary(rd.result);
         if (!parsed.length) { this.notify(`No valid 12-hex MIFARE keys found in ${f.name}`, 'err'); return; }
-        // Large dictionaries (>32 keys) would slow down everyday Tap & Read Tag; route them to the cancellable Lab #19 Scanner!
+        // Large dictionaries (>32 keys) would slow down everyday Tap & Read Tag; route them to the cancellable Lab #21 Scanner!
         if (parsed.length > 32) {
           this.keyScanCustomKeys = parsed;
           this.keyScanCustomName = f.name;
           this.keyScanPreset = 'custom';
-          this.notify(`Loaded ${parsed.length} keys from ${f.name} into Lab #19 Key Dictionary Scanner (keeps normal Tap & Read fast)`, 'info');
+          this.notify(`Loaded ${parsed.length} keys from ${f.name} into Lab #21 Key Dictionary Scanner (keeps normal Tap & Read fast)`, 'info');
           return;
         }
         let added = 0;
@@ -1114,7 +1114,7 @@ window.pn532App = function () {
       ev.target.value = '';
     },
 
-    // --- Offline MIFARE Classic Key Dictionary Scanner (Read quick-scan + Lab #19) ---
+    // --- Offline MIFARE Classic Key Dictionary Scanner (Read quick-scan + Lab #21) ---
     activeKeyScanList(presetOverride = null) {
       const p = presetOverride || this.keyScanPreset;
       if (p === 'custom') return this.keyScanCustomKeys;
@@ -2196,7 +2196,11 @@ window.pn532App = function () {
       this.labsOpen[id] = !this.labsOpen[id];
     },
     setAllLabs(open) {
-      const ids = ['p2p', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8', 'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17', 'lab19', 'lab20', 'lab21'];
+      const ids = [
+        'lab1', 'lab2', 'lab3', 'lab_watchdog', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8',
+        'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17',
+        'p2p', 'lab_docking', 'lab19', 'lab_kdf', 'lab20', 'lab21', 'lab_shmoo', 'lab_perimeter',
+      ];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);
       this.labsOpen = next;
