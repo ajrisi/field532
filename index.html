@@ -1432,21 +1432,21 @@
       <h3>
         <span>PN532 Full Device Health Check &amp; Diagnostic Report (100% Safe)</span>
         <div class="row">
-          <span class="pill" x-show="selfTestReport" :class="selfTestReport && selfTestReport.verdict === 'PASS' ? 'pill-green' : (selfTestReport && selfTestReport.verdict === 'FAIL' ? 'pill-red' : 'pill-amber')" x-text="selfTestReport ? (selfTestReport.verdict + ' (' + selfTestReport.summary.passed + '/' + selfTestReport.summary.total + ')') : ''"></span>
-          <button class="btn-sm" x-show="selfTestReport" @click="exportSelfTestReport('txt')">Export .txt</button>
-          <button class="btn-sm" x-show="selfTestReport" @click="exportSelfTestReport('json')">Export .json</button>
-          <button class="btn-primary" @click="runDeviceCheck()" :disabled="!connected || busy">
+          <span class="pill" x-show="selfTestReport" :class="selfTestReport && selfTestReport.verdict === 'PASS' ? 'pill-green' : (selfTestReport && selfTestReport.verdict === 'FAIL' ? 'pill-red' : 'pill-amber')" x-text="selfTestReport ? (selfTestReport.verdict + ' (' + selfTestReport.summary.passed + '/' + selfTestReport.summary.total + ')') : ''" title="Overall 12-point diagnostic verdict (PASS, PASS_WITH_WARNINGS, or FAIL). Hover any check row below for test details and expected output."></span>
+          <button class="btn-sm" x-show="selfTestReport" @click="exportSelfTestReport('txt')" title="Download the 12-point PN532 diagnostic report as plain text (.txt).">Export .txt</button>
+          <button class="btn-sm" x-show="selfTestReport" @click="exportSelfTestReport('json')" title="Download the 12-point PN532 diagnostic report as structured JSON.">Export .json</button>
+          <button class="btn-primary" @click="runDeviceCheck()" :disabled="!connected || busy" title="Run all 12 non-destructive PN532 hardware checks (takes ~2 seconds; restores all CIU registers and RF state automatically).">
             <span x-text="selfTestRunning ? 'Running 12-Point Check…' : '▶ Run Full PN532 Device Check'"></span>
           </button>
         </div>
       </h3>
-      <p class="muted" style="margin-top:0">Safely tests all 12 PN532 subsystems (HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore, GPIO read-only, RF carrier toggle, Antenna self-test, InAutoPoll, and Target Emulation readiness). Never writes to any tag, never toggles GPIO outputs, and restores all registers automatically.</p>
+      <p class="muted" style="margin-top:0">Safely tests all 12 PN532 subsystems (HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore, GPIO read-only, RF carrier toggle, Antenna self-test, InAutoPoll, and Target Emulation readiness). Hover any check row below to view test details and expected output.</p>
       <template x-if="selfTestReport">
         <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-top:8px">
           <template x-for="c in selfTestReport.checks" :key="c.id">
-            <div style="display:grid;grid-template-columns:72px 240px 1fr 68px;gap:10px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--border);font-size:12px">
+            <div :title="c.tooltip || ''" style="display:grid;grid-template-columns:72px 240px 1fr 68px;gap:10px;align-items:center;padding:7px 12px;border-bottom:1px solid var(--border);font-size:12px">
               <span class="pill" :class="c.status === 'pass' ? 'pill-green' : (c.status === 'fail' ? 'pill-red' : 'pill-amber')" x-text="c.status.toUpperCase()"></span>
-              <span style="font-weight:600" x-text="c.name"></span>
+              <span class="tip-label" style="font-weight:600" :title="c.tooltip || ''" x-text="c.name"></span>
               <span class="mono muted" x-text="c.detail"></span>
               <span class="mono muted" style="text-align:right" x-text="c.ms + 'ms'"></span>
             </div>

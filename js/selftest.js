@@ -6,6 +6,67 @@ import { fmtHex, equalBytes, CMD_TG_GET_TARGET_STATUS } from './constants.js';
 import { CIU_RF_CFG } from './ciuhacks.js';
 
 /**
+ * Detailed hover documentation for each of the 12 PN532 hardware diagnostic checks
+ * (what the test executes, expected healthy output, and common real-world hardware notes).
+ */
+export const SELF_TEST_DOCS = {
+  sam_config: {
+    what: 'Sends SAMConfiguration (0x14, Mode=0x01 Normal, Timeout=0x14, IRQ=0x01) to wake the PN532 out of Virtual Card / PowerDown state and configure standard host-controlled operation.',
+    expected: 'Empty success response (D5 15) within ~20 ms, confirming HSU UART framing, checksums, and wake-up.',
+  },
+  firmware: {
+    what: 'Sends GetFirmwareVersion (0x02) to read IC identifier, firmware version/revision, and supported RF protocol bitmask.',
+    expected: 'IC=0x32 (PN532), FW v1.6, Support: ISO/IEC 14443-A, ISO/IEC 14443-B, ISO 18092 (FeliCa/DEP).',
+  },
+  diag_comm: {
+    what: 'Sends Diagnose Communication Line Test (0x00, NumTst=0x00) with an 8-byte alternating bit pattern (55 AA 01 02 03 04 F0 0F) to test full-duplex UART loopback integrity.',
+    expected: 'Bit-exact echo of all 8 bytes (55 AA 01 02 03 04 F0 0F). Any mismatch indicates baud drift, noise, or faulty USB-UART wiring.',
+  },
+  diag_rom: {
+    what: 'Sends Diagnose ROM Checksum Test (0x00, NumTst=0x01). The PN532 80C51 core computes an internal checksum over its 40 KB mask ROM (~1.5-1.7 s).',
+    expected: '0x00 on genuine NXP factory mask-ROM silicon. 0xFF (WARN) means the ROM checksum did not match original NXP ROM bytes - common on compatible/third-party PN532 clone silicon or patched-firmware modules and non-fatal when Comm Echo (0x00) and RAM Test (0x02) pass.',
+  },
+  diag_ram: {
+    what: 'Sends Diagnose RAM Integrity Test (0x00, NumTst=0x02) to run a non-destructive read/write pattern test across internal SRAM.',
+    expected: '0x00 (OK). Non-zero indicates faulty internal controller RAM.',
+  },
+  gen_status: {
+    what: 'Sends GetGeneralStatus (0x04) to inspect the last controller error register, external 13.56 MHz field detector flag, active target count, and SAM status.',
+    expected: 'Clean 4+ byte status frame with Err=0x00 (or prior RF error code), ExtField=0 (unless held near another reader), Targets=0.',
+  },
+  ciu_reg: {
+    what: 'Reads CIU_RFCfg (0x6316), toggles the RX gain nibble (0x40 <-> 0x50) via WriteRegister (0x08), reads it back via ReadRegister (0x06) to verify Contactless Interface Unit bus access, and restores the exact original value.',
+    expected: 'Readback matches written test byte exactly and original register value is restored cleanly.',
+  },
+  gpio_read: {
+    what: 'Sends ReadGPIO (0x0C) to sample current logic levels of Ports P3 (P30-P35), P7 (P71-P72), and interface select pins I0/I1 without changing any pin output.',
+    expected: '3 status bytes (P3, P7, I0I1). For HSU UART mode, I0=0 and I1=0.',
+  },
+  rf_toggle: {
+    what: 'Sends RFConfiguration Item 0x01 (RF Field) to switch the 13.56 MHz carrier driver OFF (0x00) and cleanly back ON (0x01).',
+    expected: 'Both RFConfiguration commands succeed cleanly with no controller reset or power brownout.',
+  },
+  diag_antenna: {
+    what: 'Sends Diagnose Antenna Self-Test (0x00, NumTst=0x07, Threshold=0x11) to check antenna impedance/current against the PN532 internal upper/lower comparators.',
+    expected: '0x00 on reference NXP antenna circuits with an empty pad. Non-zero (WARN) is normal on many breakout boards lacking calibration resistors or when metal/a tag is near the coil.',
+  },
+  rf_poll: {
+    what: 'Sends InAutoPoll (0x60) for 1 brief sweep across Type A, Type B, FeliCa 212k, and Jewel/Topaz to verify the initiator RF analog front-end and demodulator.',
+    expected: 'Clean completion returning 0 targets (empty pad) or 1+ detected tag(s) without RF timeout errors.',
+  },
+  tg_status: {
+    what: 'Sends TgGetTargetStatus (0x8A) to verify the PN532 Card Emulation / ISO 14443-4 Target state machine responds cleanly.',
+    expected: '2-byte status response (typically state=0x00 when idle/initiator mode).',
+  },
+};
+
+function buildCheckTooltip(id) {
+  const doc = SELF_TEST_DOCS[id];
+  if (!doc) return '';
+  return `Test: ${doc.what}\nExpected: ${doc.expected}`;
+}
+
+/**
  * Run a 12-point non-destructive diagnostic check on a connected PN532 controller.
  * Always restores CIU_RFCfg and RF Field state on exit.
  */
@@ -15,11 +76,12 @@ export async function runPn532SelfTest(drv, { onProgress = null } = {}) {
 
   const runCheck = async (id, name, category, fn) => {
     const t0 = performance.now();
+    const tooltip = buildCheckTooltip(id);
     try {
       const res = await fn();
       const ms = Math.round((performance.now() - t0) * 10) / 10;
       const entry = {
-        id, name, category,
+        id, name, category, tooltip,
         status: res.status || 'pass', // 'pass' | 'warn' | 'fail'
         detail: res.detail || 'OK',
         ms,
@@ -30,7 +92,7 @@ export async function runPn532SelfTest(drv, { onProgress = null } = {}) {
     } catch (e) {
       const ms = Math.round((performance.now() - t0) * 10) / 10;
       const entry = {
-        id, name, category,
+        id, name, category, tooltip,
         status: 'fail',
         detail: e.message || String(e),
         ms,
@@ -73,17 +135,22 @@ export async function runPn532SelfTest(drv, { onProgress = null } = {}) {
 
   // 4. Diagnose: Internal ROM Checksum (0x00, test 0x01)
   await runCheck('diag_rom', 'Diagnose Internal ROM Test (0x01)', 'Diagnostics', async () => {
-    const resp = await drv.diagnose(0x01);
-    const ok = resp.length >= 1 && resp[0] === 0x00;
-    return {
-      status: ok ? 'pass' : 'fail',
-      detail: ok ? 'ROM checksum verified (0x00 OK)' : `ROM test returned ${fmtHex(resp)}`,
-    };
+    const resp = await drv.diagnose(0x01, new Uint8Array(0), 3500);
+    if (resp.length >= 1 && resp[0] === 0x00) {
+      return { status: 'pass', detail: 'ROM checksum verified against NXP mask ROM (0x00 OK)' };
+    }
+    if (resp.length >= 1 && resp[0] === 0xFF) {
+      return {
+        status: 'warn',
+        detail: 'ROM checksum mismatch (0xFF) - common on third-party/clone PN532 silicon or patched firmware; non-fatal if Comm Echo & RAM pass',
+      };
+    }
+    return { status: 'fail', detail: `ROM test returned unexpected response ${fmtHex(resp)}` };
   });
 
   // 5. Diagnose: Internal RAM Test (0x00, test 0x02)
   await runCheck('diag_ram', 'Diagnose Internal RAM Test (0x02)', 'Diagnostics', async () => {
-    const resp = await drv.diagnose(0x02);
+    const resp = await drv.diagnose(0x02, new Uint8Array(0), 3500);
     const ok = resp.length >= 1 && resp[0] === 0x00;
     return {
       status: ok ? 'pass' : 'fail',

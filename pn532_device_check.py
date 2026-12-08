@@ -138,8 +138,12 @@ def run_device_check(port: str, baudrate: int = 115200) -> dict:
 
         # 4. Diagnose ROM Test (0x01)
         def chk_rom():
-            r = send_cmd(ser, 0x00, bytes([0x01]), timeout=2.5)
-            return ("pass", "ROM checksum verified (0x00 OK)") if (r and r[0] == 0x00) else ("fail", f"ROM test returned {r.hex(' ')}")
+            r = send_cmd(ser, 0x00, bytes([0x01]), timeout=3.5)
+            if r and r[0] == 0x00:
+                return "pass", "ROM checksum verified against NXP mask ROM (0x00 OK)"
+            if r and r[0] == 0xFF:
+                return "warn", "ROM checksum mismatch (0xFF) - common on third-party/clone PN532 silicon or patched firmware; non-fatal if Comm Echo & RAM pass"
+            return "fail", f"ROM test returned unexpected response {r.hex(' ')}"
         run_one("diag_rom", "Diagnose Internal ROM Test (0x01)", "Diagnostics", chk_rom)
 
         # 5. Diagnose RAM Test (0x02)

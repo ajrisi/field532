@@ -985,12 +985,34 @@ describe('v1.1.0 Suite 8: Blind-Spot Coverage & 12-Point Safe PN532 Device Self-
     assert.equal(report.summary.total, 12);
     assert.equal(report.summary.passed, 12);
     assert.equal(report.summary.failed, 0);
+    // Verify every check includes a self-documenting tooltip with Test & Expected output
+    for (const c of report.checks) {
+      assert.ok(c.tooltip && c.tooltip.includes('Test:') && c.tooltip.includes('Expected:'), `Missing tooltip on ${c.id}`);
+    }
     // Verify CIU_RFCfg was restored to its exact original value
     assert.equal(t.registers[CIU_RF_CFG], origRfCfg);
     const txt = formatSelfTestReport(report);
     assert.ok(txt.includes('PN532 Hardware Diagnostic & Self-Test Report'));
     assert.ok(txt.includes('Verdict   : PASS'));
     assert.ok(txt.includes('[PASS] Diagnose Internal ROM Test (0x01)'));
+
+    // Verify third-party/clone PN532 returning 0xFF on ROM checksum produces WARN (PASS_WITH_WARNINGS), not hard FAIL
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      try {
+        const p = parsePn532Frame(bytes);
+        if (p.payload[0] === 0x00 && p.payload[1] === 0x01) {
+          t._enqueue(0x00, new Uint8Array([0xFF]));
+          return;
+        }
+      } catch {}
+      return origW(bytes);
+    };
+    const cloneReport = await runPn532SelfTest(drv);
+    assert.equal(cloneReport.verdict, 'PASS_WITH_WARNINGS');
+    const romChk = cloneReport.checks.find((c) => c.id === 'diag_rom');
+    assert.equal(romChk.status, 'warn');
+    assert.ok(romChk.detail.includes('0xFF'));
   });
 });
 
