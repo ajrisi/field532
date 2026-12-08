@@ -5,7 +5,7 @@
 import { parseHex, concatBytes } from './constants.js';
 import { sha256Hex } from './crypto_extra.js';
 
-export const FIELD532_VERSION = '1.3.0';
+export const FIELD532_VERSION = '1.3.1';
 
 const PCAP_CAT_CODES = {
   pn532: 0x01,
@@ -74,9 +74,10 @@ export function buildPcapFromLogs(entries) {
  * Deterministic JSON serialization (recursive sorted keys) so SHA-256 seals verify identically anywhere.
  */
 function canonicalJson(val) {
+  if (val === undefined) return 'null';
   if (val === null || typeof val !== 'object') return JSON.stringify(val);
-  if (Array.isArray(val)) return '[' + val.map(canonicalJson).join(',') + ']';
-  const keys = Object.keys(val).sort();
+  if (Array.isArray(val)) return '[' + val.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',') + ']';
+  const keys = Object.keys(val).filter((k) => val[k] !== undefined).sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(val[k])).join(',') + '}';
 }
 

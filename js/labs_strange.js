@@ -1,9 +1,9 @@
-// Field532 Layer 3 ("Very Strange") Hardware Labs
+// Field532 Extended RF, Protocol & Hardware Labs
 // 1. Apple ECP (Enhanced Contactless Polling) Frame Injector
-// 2. NFC Dead-Drop / Post-0xFE Steganographic Vault (AES-128-CBC + CMAC)
+// 2. Post-0xFE Stego Vault (Optional AES-128-CBC + CMAC)
 // 3. Contactless Security Key (YubiKey/FIDO2/PIV/OpenPGP), ePassport (ICAO 9303) & Silicon Forensics
 // 4. FeliCa Transit Card Decoder (Suica / PASMO / ICOCA Service 0x090F)
-// 5. Dual-Card "Launch Key" Simultaneous Unlock (MaxTg=2)
+// 5. Dual-Card Simultaneous Presence Verification (MaxTg=2)
 // 6. 13.56 MHz Harmonic Radio Guide & Rhythm Beacon
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
@@ -246,13 +246,20 @@ function findNdefTerminatorOffset(userBytes) {
 export async function writeStegoVaultToTag(drv, plaintext, passphrase = '') {
   const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
   if (!targets.length) throw new PN532Error('No Type 2 NTAG tag detected');
+  if ((targets[0].sak ?? 0) !== 0x00) {
+    throw new PN532Error(`Post-0xFE Stego Vault requires an NFC Forum Type 2 (NTAG/Ultralight) tag (detected SAK=0x${(targets[0].sak ?? 0).toString(16).padStart(2, '0')})`);
+  }
   const tg = targets[0].tg;
 
-  // Read CC (page 3) to determine capacity
+  // Read CC (page 3) to determine capacity safely (never guess NTAG215 on unknown CC!)
   const r0 = await drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, 0]));
   if (r0.status !== 0 || r0.data.length < 16) throw new PN532Error('Failed to read tag header');
+  const ccMagic = r0.data[12];
   const ccSize = r0.data[14];
-  const profile = Object.values(NTAG_PROFILES).find((p) => p.ccSize === ccSize) || NTAG_PROFILES.NTAG215;
+  const profile = ccMagic === 0xE1 ? Object.values(NTAG_PROFILES).find((p) => p.ccSize === ccSize) : null;
+  if (!profile) {
+    throw new PN532Error(`Unrecognized Type 2 Capability Container (CC=${fmtHex(r0.data.slice(12, 16))}) - format the tag as NDEF first so capacity is known and lock/config pages cannot be overwritten`);
+  }
 
   // Read user memory to locate 0xFE terminator
   const userBuf = new Uint8Array(profile.userBytes);
@@ -369,10 +376,11 @@ export async function scanSmartcardAppletsAndForensics(drv) {
       }
     } catch {}
   } else if ([0x08, 0x18].includes(sak)) {
-    // MIFARE Classic Gen1a backdoor fingerprint
+    // MIFARE Classic Gen1a backdoor fingerprint (always restore CIU & cycle RF to exit backdoor mode)
     try {
       const ul = await unlockGen1aMagic(drv);
       findings.push(ul.unlocked ? 'Gen1a Magic Clone Detected (0x40/0x43 backdoor ACK)' : 'Standard MIFARE Classic / Non-Gen1a');
+      if (ul.unlocked && ul.restore) await ul.restore();
     } catch {}
   }
 
@@ -441,7 +449,7 @@ export async function readFeliCaTransitHistory(drv, count = 6) {
 }
 
 // =============================================================================
-// 5. DUAL-CARD "LAUNCH KEY" SIMULTANEOUS UNLOCK (MaxTg = 2)
+// 5. DUAL-CARD SIMULTANEOUS PRESENCE VERIFICATION (MaxTg = 2)
 // =============================================================================
 
 export async function checkDualLaunchKey(drv, uidAHex, uidBHex) {

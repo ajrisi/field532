@@ -63,20 +63,35 @@ class SerialBridge:
         return ports[0]["device"] if ports else None
 
     def open(self, port: str | None = None, baudrate: int = 115200) -> str:
+        old_thread: threading.Thread | None = None
         with self._lock:
-            self._close_locked()
+            old_thread = self._close_locked()
+        if old_thread is not None and old_thread.is_alive():
+            old_thread.join(timeout=0.5)
+        with self._lock:
             target = port or self.auto_detect()
             if not target:
                 raise RuntimeError("No serial port found")
-            self._ser = serial.Serial(target, baudrate=baudrate, timeout=0.05)
+            ser = serial.Serial(target, baudrate=baudrate, timeout=0.05)
+            stop_ev = threading.Event()
+            self._ser = ser
             self.port = target
-            self._stop.clear()
-            self._reader_thread = threading.Thread(target=self._read_loop, daemon=True)
+            self._stop = stop_ev
+            self._reader_thread = threading.Thread(target=self._read_loop, args=(ser, stop_ev), daemon=True)
             self._reader_thread.start()
             return target
 
-    def _close_locked(self) -> None:
+    def set_baudrate(self, baudrate: int) -> int:
+        with self._lock:
+            if self._ser is None or not self._ser.is_open:
+                raise RuntimeError("Serial port is not open")
+            self._ser.baudrate = int(baudrate)
+            return int(self._ser.baudrate)
+
+    def _close_locked(self) -> threading.Thread | None:
         self._stop.set()
+        old_thread = self._reader_thread
+        self._reader_thread = None
         if self._ser is not None:
             try:
                 self._ser.close()
@@ -84,10 +99,13 @@ class SerialBridge:
                 pass
             self._ser = None
             self.port = None
+        return old_thread
 
     def close(self) -> None:
         with self._lock:
-            self._close_locked()
+            old_thread = self._close_locked()
+        if old_thread is not None and old_thread.is_alive():
+            old_thread.join(timeout=0.5)
 
     def write(self, data: bytes) -> None:
         with self._lock:
@@ -112,9 +130,8 @@ class SerialBridge:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
-    def _read_loop(self) -> None:
-        while not self._stop.is_set():
-            ser = self._ser
+    def _read_loop(self, ser: Any, stop_ev: threading.Event) -> None:
+        while not stop_ev.is_set():
             if ser is None or not ser.is_open:
                 break
             try:
@@ -220,6 +237,10 @@ def make_handler(bridge: SerialBridge, web_dir: str):
                 if self.path == "/bridge/flush":
                     bridge.flush()
                     self._send_json({"ok": True})
+                    return
+                if self.path == "/bridge/baud":
+                    baud = bridge.set_baudrate(int(body.get("baudrate", 115200)))
+                    self._send_json({"ok": True, "baudrate": baud})
                     return
                 if self.path == "/bridge/close":
                     bridge.close()

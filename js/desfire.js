@@ -296,15 +296,24 @@ export async function desfireWriteData(drv, tg, aidHex, fileId, offset = 0, data
     const aid = parseHex(aidHex);
     if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
   }
+  const MAX_FIRST = 48;
+  const MAX_CONT = 54;
+  const firstChunk = data.slice(0, MAX_FIRST);
   const params = concatBytes(
     new Uint8Array([
       fileId & 0xFF,
       offset & 0xFF, (offset >> 8) & 0xFF, (offset >> 16) & 0xFF,
       data.length & 0xFF, (data.length >> 8) & 0xFF, (data.length >> 16) & 0xFF,
     ]),
-    data,
+    firstChunk,
   );
-  const r = await desfireExchange(drv, tg, 0x3D, params);
+  let r = await desfireExchange(drv, tg, 0x3D, params, false);
+  let sent = firstChunk.length;
+  while (sent < data.length && r.sw === 0x91AF) {
+    const nextChunk = data.slice(sent, sent + MAX_CONT);
+    r = await desfireExchange(drv, tg, 0xAF, nextChunk, false);
+    sent += nextChunk.length;
+  }
   if (!r.ok) throw new Error(`DESFire WriteData failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
   return { fileId, offset, bytesWritten: data.length };
 }
@@ -388,6 +397,15 @@ export function buildNtag424SdmSettings({
 } = {}) {
   const access = parseHex(accessHex);
   if (access.length !== 2) throw new Error('NTAG 424 Access Rights must be 2 bytes (4 hex chars, e.g. E0EE)');
+  if ((access[0] & 0x0F) === 0x0F) {
+    throw new Error('Refusing Change Access Right = 0xF (Never) - this permanently freezes NTAG 424 File 02 settings');
+  }
+  if (piccDataOffset < 0 || sdmMacInputOffset < 0 || sdmMacOffset < 0 || piccDataOffset > 256 || sdmMacInputOffset > 256 || sdmMacOffset > 256) {
+    throw new Error('NTAG 424 SDM offsets must be within 0..256 bytes of File 02');
+  }
+  if (sdmFileReadKeyNo !== 0x0F && sdmMacOffset < sdmMacInputOffset) {
+    throw new Error('SDMMACOffset must be >= SDMMACInputOffset');
+  }
   const fileOption = (commMode & 0x03) | 0x40; // Bit 6 = SDM & Mirroring enabled
   const sdmOptions = (uidMirror ? 0x80 : 0x00) | (ctrMirror ? 0x40 : 0x00) | (asciiEncoding ? 0x01 : 0x00);
   // SDMAccessRights (2 bytes): [RFU(4)|SDMCtrRet(4)], [SDMMetaRead(4)|SDMFileRead(4)]

@@ -246,7 +246,7 @@ export class PN532Driver {
     return { raw, ...parsed };
   }
 
-  async sendCommand(cmd, params = new Uint8Array(0), { timeoutMs = 1200, expectResponse = true, logSummary = null, category = 'pn532' } = {}) {
+  async sendCommand(cmd, params = new Uint8Array(0), { timeoutMs = 1200, expectResponse = true, logSummary = null, category = 'pn532', afterResponse = null } = {}) {
     return this._withLock(async () => {
       this._ensureConnected();
       const t0 = Date.now();
@@ -306,6 +306,7 @@ export class PN532Driver {
       }
 
       const data = resp.payload.slice(1);
+      if (typeof afterResponse === 'function') await afterResponse(data);
       this.log.add(logSummary || `${cmdName} -> OK (${data.length}B)`, {
         level: 'rx', category, tx: frame, rx: fullRx, ms: Date.now() - t0,
       });
@@ -415,8 +416,19 @@ export class PN532Driver {
   async setSerialBaudRate(baud) {
     const code = BAUD_RATE_CODES[baud];
     if (code === undefined) throw new Error(`Unsupported baud rate: ${baud}`);
-    await this.sendCommand(CMD_SET_SERIAL_BAUD_RATE, new Uint8Array([code]), { logSummary: `SetSerialBaudRate (${baud})` });
-    await this.sendAck();
+    await this.sendCommand(CMD_SET_SERIAL_BAUD_RATE, new Uint8Array([code]), {
+      logSummary: `SetSerialBaudRate (${baud})`,
+      afterResponse: async () => {
+        // Send confirmation ACK and switch host serial port baud atomically inside _withLock
+        await this.transport.write(ACK_FRAME);
+        await sleep(25);
+        if (typeof this.transport.setBaudRate === 'function') {
+          await this.transport.setBaudRate(baud);
+          await sleep(20);
+          await this.transport.flushInput();
+        }
+      },
+    });
   }
 
   async setParameters(flags) {
@@ -449,7 +461,7 @@ export class PN532Driver {
     await this.rfConfiguration(0x01, new Uint8Array([(autoRfca ? 0x02 : 0x00) | (on ? 0x01 : 0x00)]));
   }
 
-  async setMaxRetries(atr = 0xFF, psl = 0x01, passiveActivation = 0x20) {
+  async setMaxRetries(atr = 0x20, psl = 0x01, passiveActivation = 0x20) {
     await this.rfConfiguration(0x05, new Uint8Array([atr & 0xFF, psl & 0xFF, passiveActivation & 0xFF]));
   }
 

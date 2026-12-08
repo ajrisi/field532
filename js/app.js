@@ -207,28 +207,28 @@ window.pn532App = function () {
 
     // Clone & Other collapsible cards (#1 Clone and #2 Erase default to open)
     cloneCardsOpen: { clone_dup: true, clone_erase: true },
-    // Layer 3 Labs
+    // Labs
     labsOpen: {},
     appVersion: FIELD532_VERSION,
-    // Pillar 1: Reader Interrogator & APDU Honeypot
+    // Section: External Reader Interrogator & APDU Honeypot
     honeypotState: { running: false, mode: 'audit_reject', uid: '08 53 20 01', sessions: [], summary: { sessionCount: 0, totalApdus: 0, uidOnlySessions: 0, probedTargets: [], findings: [] } },
     honeypotMode: 'audit_reject',
     honeypotUid: '532001',
     honeypotRulesText: '# Scripted APDU Responder Rules (PREFIX_HEX -> REPLY_HEX)\n00A4040007D2760000850101 -> 9000\n9060 -> 04010112001A059100\n* -> 6A82',
-    // Pillar 2: Forensic Case Workspace, Fleet Auditor, Sealed Bundles & Air-Gap Integrity
+    // Section: Forensic Case Workspace, Fleet Auditor, Sealed Bundles & Air-Gap Integrity
     caseMeta: { caseId: '', analyst: '', notes: '' },
     caseFleet: [],
     fleetAudit: null,
     bundleVerifyResult: null,
     airGapAudit: null,
-    // Pillar 3: Offline Tier 5 KDF Workbench & Optional #3 (NTAG 424 SDM + ePassport BAC)
+    // Section: Offline KDF Workbench, NTAG 424 SDM & ePassport BAC
     kdfForm: { method: 'an10922', masterKeyHex: '00112233445566778899AABBCCDDEEFF', uidHex: '', aidHex: '3042F5', systemIdHex: '', sector: 1 },
     kdfResult: null,
     sdmCfgForm: { accessHex: 'E0EE', uidMirror: true, ctrMirror: true, piccDataOffset: 32, sdmMacInputOffset: 64, sdmMacOffset: 64, sdmMetaReadKeyNo: 0, sdmFileReadKeyNo: 0 },
     bacForm: { docNumber: '', dob: '', expiry: '' },
     bacDerived: null,
     bacAuthResult: null,
-    // Pillar 4A: Multi-Step Protocol Sequencer & NDEF Boundary Vector Generator
+    // Section: Multi-Step Protocol Sequencer & NDEF Boundary Vector Generator
     sequencerPresets: SEQUENCER_PRESETS,
     seqScript: SEQUENCER_PRESETS[0].script,
     seqRunning: false,
@@ -237,7 +237,7 @@ window.pn532App = function () {
     ndefBoundaryVectors: NDEF_BOUNDARY_VECTORS,
     selectedBoundaryVec: 'empty_record',
     boundaryPreview: null,
-    // Pillar 4B: Relay Timing Profiler (Lab #24), 2D RF Shmoo Plotter (Lab #25) & RF Perimeter Logger (Lab #26)
+    // Section: Relay Timing Profiler (Lab #5), 2D RF Shmoo Plotter (Lab #12) & RF Perimeter Logger (Lab #9)
     timingSamples: 30,
     timingProbeMode: 'poll',
     timingRunning: false,
@@ -251,8 +251,6 @@ window.pn532App = function () {
     perimRunning: false,
     perimPollCard: false,
     perimEvents: [],
-    perimLastState: null,
-    mifarePublicKeyLists: MIFARE_PUBLIC_KEY_LISTS,
     otherChipDefaults: OTHER_CHIP_FACTORY_DEFAULTS,
     tier4KeyCount: MIFARE_TIER4_KEY_COUNT,
     keyScanPreset: 'all_public',
@@ -319,7 +317,6 @@ window.pn532App = function () {
     launchKeyA: '',
     launchKeyB: '',
     launchResult: null,
-    harmonics: HARMONIC_FREQUENCIES,
     rhythmPatterns: RHYTHM_PATTERNS,
     rhythmSelected: 'heartbeat',
     rhythmRunning: false,
@@ -356,9 +353,6 @@ window.pn532App = function () {
     dockingMs: null,
     dockingHistory: [],
     dockingBeaconCount: 0,
-
-    // PWA Install
-    installPrompt: null,
 
     toast: { show: false, msg: '', kind: 'info', _t: null },
 
@@ -541,29 +535,54 @@ window.pn532App = function () {
       await this.connect();
     },
 
-    async installPwa() {
-      if (!this.installPrompt) return;
-      this.installPrompt.prompt();
-      const res = await this.installPrompt.userChoice;
-      if (res && res.outcome === 'accepted') this.installPrompt = null;
+    _hasActiveBackgroundLoop() {
+      return Boolean(
+        honeypot.running || this.batchWriteRunning || this.batchCloneRunning ||
+        this.rfSnifferRunning || this.ookRunning || this.ookRxRunning ||
+        this.presenceRunning || this.cwBreathing || this.ecpLoopRunning ||
+        this.rhythmRunning || this.fmRunning || this.fmRxRunning ||
+        this.p2pRunning || this.dockingRunning || this.dockingBeaconRunning ||
+        this.perimRunning || this.keyScanRunning || this.seqRunning ||
+        this.timingRunning || this.shmooRunning
+      );
     },
 
-    async disconnect() {
-      this.autoRead = false;
+    async _stopAllBackgroundLoops() {
       this.batchWriteRunning = false;
       this.batchCloneRunning = false;
       this.rfSnifferRunning = false;
       this.ookRunning = false;
+      this.ookRxRunning = false;
       this.presenceRunning = false;
+      this.presenceState = 'idle';
       this.cwBreathing = false;
       this.ecpLoopRunning = false;
+      this.rhythmRunning = false;
       this.fmRunning = false;
       this.fmRxRunning = false;
       this.p2pAbort = true;
       this.p2pRunning = false;
       this.dockingRunning = false;
       this.dockingBeaconRunning = false;
+      this.dockingState = 'IDLE';
+      this.perimRunning = false;
+      this.keyScanAbort = true;
+      this.seqAbort = true;
+      this.timingAbort = true;
+      this.shmooAbort = true;
+      this.dynEmuActive = false;
+      emulator.onTapComplete = null;
       if (emulator.running) await emulator.stop();
+      if (honeypot.running) await honeypot.stop();
+    },
+
+    async disconnect() {
+      this.autoRead = false;
+      await this._stopAllBackgroundLoops();
+      this.keyScanRunning = false;
+      this.seqRunning = false;
+      this.timingRunning = false;
+      this.shmooRunning = false;
       await driver.disconnect();
       this.connected = false;
       this.firmware = null;
@@ -572,8 +591,7 @@ window.pn532App = function () {
     },
 
     async _stopEmuIfRunning() {
-      if (emulator.running) await emulator.stop();
-      if (honeypot.running) await honeypot.stop();
+      await this._stopAllBackgroundLoops();
     },
 
     _initDefaultInspector(tag) {
@@ -704,32 +722,37 @@ window.pn532App = function () {
       if (this._autoReadActive) return;
       this._autoReadActive = true;
       let lastUid = '';
-      while (this.autoRead && this.connected) {
-        if (!this.busy && !emulator.running) {
-          try {
-            const t = await tags.readTag({
-              passwordHex: this.readPassword,
-              ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
-              customKeys: this.customKeys,
-              timeoutMs: 400,
-            });
-            if (t && (t.uid_compact !== lastUid || !this.lastTag)) {
-              lastUid = t.uid_compact;
-              this.lastTag = t;
-              this.inspectPinned = false;
-              this._initDefaultInspector(t);
-              this.notify(`Auto-read ${t.chip} (${t.uid})`, 'info');
+      try {
+        while (this.autoRead && this.connected) {
+          if (!this.busy && !emulator.running && !this._hasActiveBackgroundLoop()) {
+            try {
+              const t = await tags.readTag({
+                passwordHex: this.readPassword,
+                ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+                customKeys: this.customKeys,
+                timeoutMs: 400,
+              });
+              if (t && (t.uid_compact !== lastUid || !this.lastTag)) {
+                lastUid = t.uid_compact;
+                this.lastTag = t;
+                this.inspectPinned = false;
+                this._initDefaultInspector(t);
+                this.notify(`Auto-read ${t.chip} (${t.uid})`, 'info');
+              }
+            } catch {
+              lastUid = '';
             }
-          } catch {
-            lastUid = '';
           }
+          await sleep(500);
         }
-        await sleep(500);
+      } finally {
+        this._autoReadActive = false;
       }
-      this._autoReadActive = false;
     },
 
     async savePageEdit(page) {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
       this.busy = true;
       try {
         await tags.writeSinglePage(page, this.editPageHex, { passwordHex: this.readPassword });
@@ -903,8 +926,8 @@ window.pn532App = function () {
     },
 
     async writeToTag() {
-      if (this.writeHiddenMode === 'stego' && (!this.writeHiddenText || !this.writeHiddenPassphrase)) {
-        this.notify('Enter both hidden secret text and passphrase for AES-128 Stego Vault', 'err'); return;
+      if (this.writeHiddenMode === 'stego' && !this.writeHiddenText) {
+        this.notify('Enter hidden payload text for Post-0xFE Stego Vault', 'err'); return;
       }
       await this._stopEmuIfRunning();
       this.busy = true;
@@ -939,27 +962,32 @@ window.pn532App = function () {
 
     async toggleBatchWrite() {
       if (this.batchWriteRunning) { this.batchWriteRunning = false; return; }
+      if (!this.connected) return;
+      this.autoRead = false;
       await this._stopEmuIfRunning();
       this.batchWriteRunning = true;
       this.batchWriteCount = 0;
       let lastUid = '';
       this.notify('Batch Write active - tap tags one after another', 'info');
-      while (this.batchWriteRunning && this.connected) {
-        try {
-          const found = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400);
-          if (!found.length) { lastUid = ''; await sleep(250); continue; }
-          const uid = fmtHex(found[0].uid);
-          if (uid === lastUid) { await sleep(300); continue; }
-          await tags.writeNdef(this.writeRecords, { passwordHex: this.writePassword, verify: this.writeVerify });
-          lastUid = uid;
-          this.batchWriteCount++;
-          this.notify(`Batch #${this.batchWriteCount} written (${uid})`);
-        } catch (e) {
-          this.notify(`Batch write error: ${e.message}`, 'err');
-          await sleep(800);
+      try {
+        while (this.batchWriteRunning && this.connected) {
+          try {
+            const found = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400);
+            if (!found.length) { lastUid = ''; await sleep(250); continue; }
+            const uid = fmtHex(found[0].uid);
+            if (uid === lastUid) { await sleep(300); continue; }
+            await tags.writeNdef(this.writeRecords, { passwordHex: this.writePassword, verify: this.writeVerify });
+            lastUid = uid;
+            this.batchWriteCount++;
+            this.notify(`Batch #${this.batchWriteCount} written (${uid})`);
+          } catch (e) {
+            this.notify(`Batch write error: ${e.message}`, 'err');
+            await sleep(800);
+          }
         }
+      } finally {
+        this.batchWriteRunning = false;
       }
-      this.batchWriteRunning = false;
     },
 
     // Profiles (localStorage)
@@ -997,28 +1025,32 @@ window.pn532App = function () {
 
     async toggleBatchClone() {
       if (this.batchCloneRunning) { this.batchCloneRunning = false; return; }
-      if (!this.lastTag) return;
+      if (!this.lastTag || !this.connected) return;
+      this.autoRead = false;
       await this._stopEmuIfRunning();
       this.batchCloneRunning = true;
       this.batchCloneCount = 0;
       let lastUid = '';
       this.notify('Batch Clone active - tap target tags one after another', 'info');
-      while (this.batchCloneRunning && this.connected) {
-        try {
-          const found = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400);
-          if (!found.length) { lastUid = ''; await sleep(250); continue; }
-          const uid = fmtHex(found[0].uid);
-          if (uid === lastUid) { await sleep(300); continue; }
-          await tags.cloneTag(this.lastTag, { mode: this.cloneMode, passwordHex: this.clonePassword });
-          lastUid = uid;
-          this.batchCloneCount++;
-          this.notify(`Cloned #${this.batchCloneCount} (${uid})`);
-        } catch (e) {
-          this.notify(`Batch clone error: ${e.message}`, 'err');
-          await sleep(800);
+      try {
+        while (this.batchCloneRunning && this.connected) {
+          try {
+            const found = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400);
+            if (!found.length) { lastUid = ''; await sleep(250); continue; }
+            const uid = fmtHex(found[0].uid);
+            if (uid === lastUid) { await sleep(300); continue; }
+            await tags.cloneTag(this.lastTag, { mode: this.cloneMode, passwordHex: this.clonePassword });
+            lastUid = uid;
+            this.batchCloneCount++;
+            this.notify(`Cloned #${this.batchCloneCount} (${uid})`);
+          } catch (e) {
+            this.notify(`Batch clone error: ${e.message}`, 'err');
+            await sleep(800);
+          }
         }
+      } finally {
+        this.batchCloneRunning = false;
       }
-      this.batchCloneRunning = false;
     },
 
     async eraseTag() {
@@ -1097,12 +1129,12 @@ window.pn532App = function () {
       rd.onload = () => {
         const parsed = parseKeyDictionary(rd.result);
         if (!parsed.length) { this.notify(`No valid 12-hex MIFARE keys found in ${f.name}`, 'err'); return; }
-        // Large dictionaries (>32 keys) would slow down everyday Tap & Read Tag; route them to the cancellable Lab #21 Scanner!
+        // Large dictionaries (>32 keys) would slow down everyday Tap & Read Tag; route them to the cancellable Lab #1 Scanner!
         if (parsed.length > 32) {
           this.keyScanCustomKeys = parsed;
           this.keyScanCustomName = f.name;
           this.keyScanPreset = 'custom';
-          this.notify(`Loaded ${parsed.length} keys from ${f.name} into Lab #21 Key Dictionary Scanner (keeps normal Tap & Read fast)`, 'info');
+          this.notify(`Loaded ${parsed.length} keys from ${f.name} into Lab #1 Key Dictionary Scanner (keeps normal Tap & Read fast)`, 'info');
           return;
         }
         let added = 0;
@@ -1116,7 +1148,7 @@ window.pn532App = function () {
       ev.target.value = '';
     },
 
-    // --- Offline MIFARE Classic Key Dictionary Scanner (Read quick-scan + Lab #21) ---
+    // --- Offline MIFARE Classic Key Dictionary Scanner (Read quick-scan + Lab #1) ---
     activeKeyScanList(presetOverride = null) {
       const p = presetOverride || this.keyScanPreset;
       if (p === 'custom') return this.keyScanCustomKeys;
@@ -1262,10 +1294,11 @@ window.pn532App = function () {
       if (h.startsWith('Invalid')) { this.notify(h, 'err'); return; }
       this.mfcBlockForm.hex = h.replace(/\s+/g, '');
       this.cloneCardsOpen.clone_magic = true;
-      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer (#8)', 'info');
+      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer (#9)', 'info');
     },
     async formatMifareMadNdef() {
-      if (!window.confirm('WARNING: Format MIFARE Classic 1K as NFC Forum MAD1 NDEF?\n\nThis overwrites Sector 0 Blocks 1-3 (MAD1, Key A = A0A1A2A3A4A5) and Sector 1..15 trailers (Key A = D3F7D3F7D3F7) so phones natively read NDEF. Continue?')) return;
+      const k = (this.vbForm.keyHex || 'FFFFFFFFFFFF').trim().toUpperCase();
+      if (!window.confirm(`WARNING: Format MIFARE Classic 1K as NFC Forum MAD1 NDEF?\n\nThis overwrites Sector 0 Blocks 1-3 (MAD1, Key A = A0A1A2A3A4A5) and Sector 1..15 trailers (Key A = D3F7D3F7D3F7) and sets admin Key B = ${k} (from the Auth Key field). Continue?`)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -1496,7 +1529,9 @@ window.pn532App = function () {
     },
 
     async startEmulation() {
+      if (!this.connected) { this.notify('Connect a PN532 reader first', 'err'); return; }
       this.autoRead = false;
+      await this._stopEmuIfRunning();
       try {
         let ndefBytes = new Uint8Array(0);
         if (this.emuSource === 'write_tab') ndefBytes = encodeRecords(this.writeRecords);
@@ -1522,6 +1557,7 @@ window.pn532App = function () {
 
     // Terminal (PN532 Payload | ISO 7816-4 APDU | Raw Serial)
     async sendTerminal() {
+      if (!this.connected || this.busy) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       const ts = new Date().toTimeString().slice(0, 8);
@@ -1592,7 +1628,7 @@ window.pn532App = function () {
       this.notify(`Exported Wireshark .pcap (${pcap.length.toLocaleString()} bytes)`);
     },
 
-    // --- Pillar 1: Reader Interrogator & APDU Honeypot ---
+    // --- External Reader Interrogator & APDU Honeypot ---
     async startReaderHoneypot() {
       if (!this.connected) return;
       await this._stopEmuIfRunning();
@@ -1617,7 +1653,7 @@ window.pn532App = function () {
       this.downloadBlob(JSON.stringify(this.honeypotState, null, 2), 'field532-reader-interrogation.json', 'application/json');
     },
 
-    // --- Pillar 2: Forensic Case Workspace, Badge Fleet, Sealed Bundles, Air-Gap & Zeroize ---
+    // --- Forensic Case Workspace, Badge Fleet, Sealed Bundles, Air-Gap & Zeroize ---
     addCurrentTagToFleet() {
       if (!this.lastTag) { this.notify('Scan a tag first before adding to Case Fleet', 'err'); return; }
       const label = `Card #${this.caseFleet.length + 1} (${this.lastTag.chip})`;
@@ -1651,7 +1687,7 @@ window.pn532App = function () {
         deviceInfo: { firmware: this.firmware, connectionLabel: this.connectionLabel, transportMode: this.transportMode },
         selfTestReport: this.selfTestReport,
         fleetTags: this.caseFleet,
-        forensicsReport: this.forensicsReport,
+        forensicsReport: this.forensicsResult,
         honeypotSessions: this.honeypotState.sessions,
         logs: this.logs,
       });
@@ -1679,9 +1715,8 @@ window.pn532App = function () {
     },
     async zeroizeLabSession() {
       if (!window.confirm('ZEROIZE LAB SESSION?\n\nThis permanently wipes all locally saved custom MIFARE keys, NDEF profiles, Case Fleet dumps, Activity Logs, Forensics reports, Honeypot sessions, and Terminal history from this browser. Continue?')) return;
-      await this._stopEmuIfRunning();
       this.autoRead = false;
-      this.keyScanAbort = true;
+      await this._stopAllBackgroundLoops();
       for (const k of [PROFILES_KEY, WELCOME_KEY, CUSTOM_KEYS_STORAGE]) {
         try { localStorage.removeItem(k); } catch {}
       }
@@ -1703,7 +1738,7 @@ window.pn532App = function () {
       this.caseFleet = [];
       this.fleetAudit = null;
       this.bundleVerifyResult = null;
-      this.forensicsReport = null;
+      this.forensicsResult = null;
       this.selfTestReport = null;
       this.kdfResult = null;
       this.bacForm = { docNumber: '', dob: '', expiry: '' };
@@ -1719,7 +1754,7 @@ window.pn532App = function () {
       this.notify('Lab session zeroized - all local keys, dumps, and logs wiped', 'info');
     },
 
-    // --- Pillar 3: Offline Tier 5 KDF / Key Diversification Workbench ---
+    // --- Offline KDF / Key Diversification Workbench ---
     computeKdfKey() {
       try {
         const uidHex = this.kdfForm.uidHex || (this.lastTag ? this.lastTag.uid_compact : '');
@@ -1744,7 +1779,7 @@ window.pn532App = function () {
       this.notify(`Added derived 6B key ${k} to Read custom keys`);
     },
 
-    // --- Optional #3: NTAG 424 DNA SDM Configurator & Offline ePassport BAC ---
+    // --- NTAG 424 DNA SDM Configurator & Offline ePassport BAC ---
     sdmPreviewHex() {
       try { return buildNtag424SdmSettings(this.sdmCfgForm).payloadHex; }
       catch (e) { return `Invalid: ${e.message}`; }
@@ -1780,9 +1815,10 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
 
-    // --- Pillar 4A: Multi-Step Protocol Sequencer & NDEF Boundary Vector Generator ---
+    // --- Multi-Step Protocol Sequencer & NDEF Boundary Vector Generator ---
     async runSequencer() {
       if (!this.connected || this.seqRunning) return;
+      this.autoRead = false;
       await this._stopEmuIfRunning();
       this.seqRunning = true;
       this.seqAbort = false;
@@ -1826,22 +1862,26 @@ window.pn532App = function () {
     },
     async emulateBoundaryVector() {
       if (!this.connected) return;
-      const v = buildNdefBoundaryVector(this.selectedBoundaryVec);
-      this.boundaryPreview = v;
-      this.emuProtocol = 'type4';
-      this.emuSource = 'custom_hex';
-      this.emuCustomHex = v.ndefHex;
-      this.tab = 'emulate';
-      await this.startEmulation();
-      this.notify(`Emulating NDEF boundary vector "${v.id}" (${v.ndefLen}B)`, 'info');
+      try {
+        const v = buildNdefBoundaryVector(this.selectedBoundaryVec);
+        this.boundaryPreview = v;
+        this.emuProtocol = 'type4';
+        this.emuSource = 'custom_hex';
+        this.emuCustomHex = v.ndefHex;
+        this.tab = 'emulate';
+        await this.startEmulation();
+        this.notify(`Emulating NDEF boundary vector "${v.id}" (${v.ndefLen}B)`, 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
     },
     downloadBoundaryVector() {
-      const v = buildNdefBoundaryVector(this.selectedBoundaryVec);
-      this.boundaryPreview = v;
-      this.downloadBlob(v.ndefBytes, `field532-boundary-${v.id}.ndef`, 'application/octet-stream');
+      try {
+        const v = buildNdefBoundaryVector(this.selectedBoundaryVec);
+        this.boundaryPreview = v;
+        this.downloadBlob(v.ndefBytes, `field532-boundary-${v.id}.ndef`, 'application/octet-stream');
+      } catch (e) { this.notify(e.message, 'err'); }
     },
 
-    // --- Pillar 4B: Relay Timing Profiler, 2D RF Shmoo Plotter & Perimeter Anomaly Logger ---
+    // --- Relay Timing Profiler, 2D RF Shmoo Plotter & Perimeter Anomaly Logger ---
     async runTimingProfile() {
       if (!this.connected || this.timingRunning) return;
       await this._stopEmuIfRunning();
@@ -1889,53 +1929,53 @@ window.pn532App = function () {
     async togglePerimeterLogger() {
       if (this.perimRunning) {
         this.perimRunning = false;
-        await driver.setRfField(true).catch(() => {});
-        this.rfFieldOn = driver.rfFieldOn;
         return;
       }
       if (!this.connected) return;
-      await this._stopEmuIfRunning();
       this.autoRead = false;
+      await this._stopEmuIfRunning();
       this.perimRunning = true;
       let prevExt = false;
       let prevUid = '';
-      if (!this.perimPollCard) await driver.setRfField(false).catch(() => {});
-      this.perimEvents.unshift({ utc: new Date().toISOString(), type: 'MONITOR_START', externalField: false, status1Hex: '-', cardUid: '', detail: `Mode: ${this.perimPollCard ? 'External RF + Card Poll' : 'Passive External RF Only'}` });
-      while (this.perimRunning && this.connected) {
-        try {
-          const s = await samplePerimeterStatus(driver, { pollCard: this.perimPollCard });
-          this.perimLastState = s;
-          if (s.externalField !== prevExt) {
-            this.perimEvents.unshift({
-              utc: s.utc,
-              type: s.externalField ? 'EXTERNAL_RF_DETECTED' : 'EXTERNAL_RF_CLEARED',
-              externalField: s.externalField,
-              status1Hex: s.status1Hex,
-              cardUid: s.cardUid,
-              detail: s.externalField ? 'External 13.56 MHz carrier appeared near antenna' : 'External 13.56 MHz carrier turned off',
-            });
-            prevExt = s.externalField;
-          }
-          if (s.cardUid && s.cardUid !== prevUid) {
-            this.perimEvents.unshift({
-              utc: s.utc,
-              type: 'UNEXPECTED_CARD_PRESENT',
-              externalField: s.externalField,
-              status1Hex: s.status1Hex,
-              cardUid: s.cardUid,
-              detail: `Card detected on coil: ${s.cardUid}`,
-            });
-            prevUid = s.cardUid;
-          } else if (!s.cardUid) {
-            prevUid = '';
-          }
-          if (this.perimEvents.length > 500) this.perimEvents.length = 500;
-        } catch {}
-        await sleep(300);
+      try {
+        if (!this.perimPollCard) await driver.setRfField(false).catch(() => {});
+        this.perimEvents.unshift({ utc: new Date().toISOString(), type: 'MONITOR_START', externalField: false, status1Hex: '-', cardUid: '', detail: `Mode: ${this.perimPollCard ? 'External RF + Card Poll' : 'Passive External RF Only'}` });
+        while (this.perimRunning && this.connected) {
+          try {
+            const s = await samplePerimeterStatus(driver, { pollCard: this.perimPollCard });
+            if (s.externalField !== prevExt) {
+              this.perimEvents.unshift({
+                utc: s.utc,
+                type: s.externalField ? 'EXTERNAL_RF_DETECTED' : 'EXTERNAL_RF_CLEARED',
+                externalField: s.externalField,
+                status1Hex: s.status1Hex,
+                cardUid: s.cardUid,
+                detail: s.externalField ? 'External 13.56 MHz carrier appeared near antenna' : 'External 13.56 MHz carrier turned off',
+              });
+              prevExt = s.externalField;
+            }
+            if (s.cardUid && s.cardUid !== prevUid) {
+              this.perimEvents.unshift({
+                utc: s.utc,
+                type: 'UNEXPECTED_CARD_PRESENT',
+                externalField: s.externalField,
+                status1Hex: s.status1Hex,
+                cardUid: s.cardUid,
+                detail: `Card detected on coil: ${s.cardUid}`,
+              });
+              prevUid = s.cardUid;
+            } else if (!s.cardUid) {
+              prevUid = '';
+            }
+            if (this.perimEvents.length > 500) this.perimEvents.length = 500;
+          } catch {}
+          await sleep(300);
+        }
+      } finally {
+        this.perimRunning = false;
+        await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
       }
-      this.perimRunning = false;
-      await driver.setRfField(true).catch(() => {});
-      this.rfFieldOn = driver.rfFieldOn;
     },
     exportPerimeter(fmt) {
       if (!this.perimEvents.length) return;
@@ -2055,69 +2095,105 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
     async applyRetries() {
-      try { await driver.setMaxRetries(0xFF, 0x01, this.rfRetries); this.notify(`Set passive retries = 0x${this.rfRetries.toString(16)}`); }
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try { await driver.setMaxRetries(0x20, 0x01, this.rfRetries); this.notify(`Set passive retries = 0x${this.rfRetries.toString(16)}`); }
       catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async applyParameters() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try { await driver.setParameters(this.paramFlags); this.notify(`SetParameters = 0x${this.paramFlags.toString(16)}`); }
       catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async readReg() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
         const vals = await driver.readRegister([a]);
         this.regVal = (vals[a] ?? 0).toString(16).toUpperCase().padStart(2, '0');
         this.hwResult = `Register 0x${a.toString(16).toUpperCase()} = 0x${this.regVal}`;
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async writeReg() {
+      if (!this.connected || this.busy) return;
       const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
       const v = parseInt(this.regVal.replace(/^0x/i, ''), 16);
       const msg = `WARNING: Writing PN532 hardware register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}.\n\nWriting invalid CIU or SFR registers can hang the PN532 until power-cycled or put the RF transmitter out of spec. Continue?`;
       if (!window.confirm(msg)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         await driver.writeRegister([[a, v]]);
         this.hwResult = `Wrote Register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}`;
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async readGpio() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try { this.gpio = await driver.readGPIO(); }
       catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async toggleGpioP3(bit) {
-      if (!this.gpio) return;
+      if (!this.connected || this.busy || !this.gpio) return;
       if (!this.hwGpioArmed) { this.notify('Check "Arm GPIO Outputs" first to prevent accidental pin changes', 'err'); return; }
       if (!window.confirm(`ELECTRICAL WARNING: Toggle PN532 3.3V CMOS pin P3${bit}?\n\nEnsure nothing drawing >10mA or wired to IRQ/Reset is connected directly to P3${bit}. Continue?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         await driver.writeGPIO(this.gpio.p3 ^ (1 << bit), null);
         this.gpio = await driver.readGPIO();
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async readRfGain() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         const g = await getRfGain(driver);
         this.rfGainCode = g.code;
         this.rfGainLabel = `${g.label} (0x${g.raw.toString(16).toUpperCase().padStart(2, '0')})`;
         this.hwResult = `CIU_RFCfg (0x6316) = 0x${g.raw.toString(16).toUpperCase()} (${g.label})`;
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async applyRfGain() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         const g = await setRfGain(driver, this.rfGainCode);
         this.rfGainLabel = `${g.label} (0x${g.raw.toString(16).toUpperCase().padStart(2, '0')})`;
         this.hwResult = `Set CIU_RFCfg (0x6316) to ${g.label}`;
         this.notify(`RF Receiver Gain set to ${g.label}`);
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async applyHighSpeedBaud() {
-      const msg = `WARNING: Switching PN532 HSU serial baud rate to ${this.hsBaud} bps.\n\nIf your USB-to-UART adapter does not support ${this.hsBaud} bps or you do not reconnect at the matching baud rate, communication will drop until you unplug and replug the PN532. Continue?`;
+      if (!this.connected || this.busy) return;
+      const msg = `WARNING: Switching PN532 HSU serial baud rate to ${this.hsBaud} bps.\n\nField532 will automatically re-open the host serial port at ${this.hsBaud} bps. If your USB-to-UART adapter does not support ${this.hsBaud} bps, unplug and replug the PN532 to reset to 115200 bps. Continue?`;
       if (!window.confirm(msg)) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         await driver.setSerialBaudRate(this.hsBaud);
         this.baudrate = this.hsBaud;
-        this.hwResult = `PN532 SetSerialBaudRate -> ${this.hsBaud} bps`;
-        this.notify(`PN532 switched to ${this.hsBaud} bps (reconnect serial if needed)`, 'info');
+        this.hwResult = `PN532 + Host Serial switched to ${this.hsBaud} bps`;
+        this.notify(`PN532 & host serial switched to ${this.hsBaud} bps`);
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async runDeviceCheck() {
       await this._stopEmuIfRunning();
@@ -2142,30 +2218,42 @@ window.pn532App = function () {
       }
     },
     async applySamMode() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         await driver.samConfiguration(this.samMode, 0x14, 0x01);
         this.hwResult = `SAMConfiguration mode = 0x0${this.samMode}`;
         this.notify(`SAM mode set to 0x0${this.samMode}`);
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async applyAnalogPreset() {
+      if (!this.connected || this.busy) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         if (this.analogPreset === 'timings') {
           await driver.rfConfiguration(0x02, new Uint8Array([0x00, 0x0B, 0x0A]));
           this.hwResult = 'RFConfiguration(0x02) Various Timings applied (ATR=102.4ms, Retry=51.2ms)';
         } else if (this.analogPreset === 'high_sens') {
-          // 106k Type A analog tuning (item 0x0A, 11 bytes per UM0701-02 §7.3.1)
-          await driver.rfConfiguration(0x0A, new Uint8Array([0x59, 0xF4, 0x3F, 0x11, 0x4D, 0x85, 0x61, 0x6F, 0x26, 0x62, 0x87]));
-          this.hwResult = 'RFConfiguration(0x0A) 106k Type A High-Sensitivity Analog Profile applied';
+          // 106k Type A high-sensitivity tuning (item 0x0A, 11 bytes per UM0701-02 §7.3.1: lower RxThreshold 0x55 & max RFCfg 0x79)
+          await driver.rfConfiguration(0x0A, new Uint8Array([0x79, 0xF4, 0x3F, 0x11, 0x4D, 0x55, 0x61, 0x6F, 0x26, 0x62, 0x87]));
+          this.hwResult = 'RFConfiguration(0x0A) 106k Type A High-Sensitivity Analog Profile applied (RFCfg=0x79, RxThreshold=0x55)';
         } else {
           await driver.rfConfiguration(0x0A, new Uint8Array([0x59, 0xF4, 0x3F, 0x11, 0x4D, 0x85, 0x61, 0x6F, 0x26, 0x62, 0x87]));
           this.hwResult = 'RFConfiguration(0x0A) Default 106k Type A Analog Profile applied';
         }
         this.notify('Applied RFConfiguration preset');
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async testPowerDown() {
+      if (!this.connected || this.busy) return;
       if (!window.confirm('Put PN532 into PowerDown (0x16) sleep mode with HSU wakeup enabled and immediately wake it back up?')) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         const st = await driver.powerDown(0x10); // Bit 4 = HSU wakeup
         await sleep(80);
@@ -2173,15 +2261,24 @@ window.pn532App = function () {
         await driver.samConfiguration(0x01, 0x14, 0x01);
         this.hwResult = `PowerDown(0x16) status=0x${st.toString(16)} -> Woke up cleanly via HSU`;
         this.notify('PN532 PowerDown & HSU Wakeup succeeded');
-      } catch (e) { this.notify(e.message, 'err'); }
+      } catch (e) {
+        await driver.wakeup().catch(() => {});
+        this.notify(e.message, 'err');
+      }
+      finally { this.busy = false; }
     },
     async runRfRegTest() {
+      if (!this.connected || this.busy) return;
       if (!window.confirm('RF COMPLIANCE WARNING: RFRegulationTest (0x58) emits a continuous 13.56 MHz unmodulated carrier wave for RF lab testing. Stop by toggling RF OFF or sending any command. Continue?')) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
       try {
         await driver.rfRegulationTest(0x00);
         this.hwResult = 'RFRegulationTest (0x58) started (continuous 106k Type A wave). Click RF OFF to stop.';
         this.notify('RFRegulationTest active - click RF OFF when done', 'info');
       } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
     },
     async probeP2pDep() {
       await this._stopEmuIfRunning();
@@ -2209,7 +2306,7 @@ window.pn532App = function () {
       this.cloneCardsOpen = next;
     },
 
-    // ==================== LAYER 3 LABS ====================
+    // ==================== LABS ====================
     toggleLab(id) {
       this.labsOpen[id] = !this.labsOpen[id];
     },
@@ -2226,8 +2323,6 @@ window.pn532App = function () {
     async toggleRfSniffer() {
       if (this.rfSnifferRunning) {
         this.rfSnifferRunning = false;
-        await driver.setRfField(true).catch(() => {});
-        this.rfFieldOn = driver.rfFieldOn;
         return;
       }
       this.autoRead = false;
@@ -2326,37 +2421,41 @@ window.pn532App = function () {
       this.presenceRunning = true;
       this.presenceState = 'absent';
       const wantUid = this.presenceUid.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
-      while (this.presenceRunning && this.connected) {
-        try {
-          const tgs = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 250);
-          const gotUid = tgs.length ? fmtHex(tgs[0].uid).replace(/\s+/g, '') : '';
-          const present = Boolean(gotUid && (!wantUid || gotUid === wantUid));
-          const ts = new Date().toTimeString().slice(0, 8);
-          if (present && this.presenceState !== 'present') {
-            this.presenceState = 'present';
-            this.presenceLog.unshift(`${ts}  ENTER  UID=${gotUid}`);
-            if (this.presenceAudio) playTone(980, 90, 0.1);
-            if (this.presenceCopyUid && navigator.clipboard) navigator.clipboard.writeText(gotUid).catch(() => {});
-            if (this.presenceWebhook.trim()) {
-              fetch(this.presenceWebhook.trim(), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ event: 'enter', uid: gotUid, ts: new Date().toISOString() }),
-              }).catch(() => {});
+      try {
+        while (this.presenceRunning && this.connected) {
+          try {
+            const tgs = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 250);
+            const gotUid = tgs.length ? fmtHex(tgs[0].uid).replace(/\s+/g, '') : '';
+            const present = Boolean(gotUid && (!wantUid || gotUid === wantUid));
+            const ts = new Date().toTimeString().slice(0, 8);
+            if (present && this.presenceState !== 'present') {
+              this.presenceState = 'present';
+              this.presenceLog.unshift(`${ts}  ENTER  UID=${gotUid}`);
+              if (this.presenceAudio) playTone(980, 90, 0.1);
+              if (this.presenceCopyUid && navigator.clipboard) navigator.clipboard.writeText(gotUid).catch(() => {});
+              if (this.presenceWebhook.trim()) {
+                fetch(this.presenceWebhook.trim(), {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ event: 'enter', uid: gotUid, ts: new Date().toISOString() }),
+                }).catch(() => {});
+              }
+              if (this.gpioRule.armed && (!this.gpioRule.uid || gotUid === this.gpioRule.uid.replace(/[^0-9a-fA-F]/g, '').toUpperCase())) {
+                await triggerGpioRule(driver, this.gpioRule).catch(() => {});
+              }
+            } else if (!present && this.presenceState === 'present') {
+              this.presenceState = 'absent';
+              this.presenceLog.unshift(`${ts}  LEAVE`);
+              if (this.presenceAudio) playTone(440, 110, 0.08);
             }
-            if (this.gpioRule.armed && (!this.gpioRule.uid || gotUid === this.gpioRule.uid.replace(/[^0-9a-fA-F]/g, '').toUpperCase())) {
-              await triggerGpioRule(driver, this.gpioRule).catch(() => {});
-            }
-          } else if (!present && this.presenceState === 'present') {
-            this.presenceState = 'absent';
-            this.presenceLog.unshift(`${ts}  LEAVE`);
-            if (this.presenceAudio) playTone(440, 110, 0.08);
-          }
-          if (this.presenceLog.length > 25) this.presenceLog.pop();
-        } catch {}
-        await sleep(300);
+            if (this.presenceLog.length > 25) this.presenceLog.pop();
+          } catch {}
+          await sleep(300);
+        }
+      } finally {
+        this.presenceRunning = false;
+        this.presenceState = 'idle';
       }
-      this.presenceRunning = false;
     },
     async readCwPower() {
       try {
@@ -2483,17 +2582,20 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.ecpLoopRunning = true;
       this.ecpResult = 'Polling with Apple ECP wakeup + Type A detection… Hold iPhone/Watch near PN532.';
-      while (this.ecpLoopRunning && this.connected) {
-        try {
-          const r = await sendEcpAndPollCycle(driver, this.ecpCustomHex);
-          if (r.wokeDevice) {
-            this.ecpResult = `WOKE DEVICE! UID=${r.uid} · ATQA=${r.atqa} · SAK=${r.sak}`;
-            this.notify(`Apple ECP woke device (UID ${r.uid})`);
-          }
-        } catch {}
-        await sleep(180);
+      try {
+        while (this.ecpLoopRunning && this.connected) {
+          try {
+            const r = await sendEcpAndPollCycle(driver, this.ecpCustomHex);
+            if (r.wokeDevice) {
+              this.ecpResult = `WOKE DEVICE! UID=${r.uid} · ATQA=${r.atqa} · SAK=${r.sak}`;
+              this.notify(`Apple ECP woke device (UID ${r.uid})`);
+            }
+          } catch {}
+          await sleep(180);
+        }
+      } finally {
+        this.ecpLoopRunning = false;
       }
-      this.ecpLoopRunning = false;
     },
     async writeStegoVault() {
       const encMode = Boolean(String(this.stegoPassphrase || '').length);
@@ -2564,6 +2666,7 @@ window.pn532App = function () {
       const lines = this.dynEmuQueue.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       if (!lines.length) { this.notify('Add at least one line to the rotating payload queue', 'err'); return; }
       this.autoRead = false;
+      await this._stopEmuIfRunning();
       this.dynEmuIndex = 0;
       this.dynEmuActive = true;
       emulator.onTapComplete = (tapCount) => {
@@ -2757,7 +2860,7 @@ window.pn532App = function () {
       this.downloadBlob(this.p2pReceivedFile.bytes, this.p2pReceivedFile.filename, this.p2pReceivedFile.mime);
     },
     async runP2pSendChat() {
-      if (!this.p2pChatInput.trim()) return;
+      if (!this.connected || this.p2pRunning || !this.p2pChatInput.trim()) return;
       this.autoRead = false;
       await this._stopEmuIfRunning();
       this.p2pRunning = true;
@@ -2801,22 +2904,29 @@ window.pn532App = function () {
     },
     async toggleDockingSensor() {
       if (this.dockingRunning) { this.dockingRunning = false; this.dockingState = 'IDLE'; return; }
+      if (!this.connected) return;
       this.autoRead = false;
       await this._stopEmuIfRunning();
       this.dockingRunning = true;
       this.dockingHistory = [];
       let seq = 0;
-      while (this.dockingRunning && this.connected) {
-        const r = await dockingPingStep(driver, { baudCode: this.p2pBaud, seq: seq++ });
-        this.dockingState = r.state;
-        this.dockingQuality = r.qualityPct;
-        this.dockingMs = r.ms;
-        this.dockingHistory.push(r.qualityPct);
-        if (this.dockingHistory.length > 32) this.dockingHistory.shift();
-        if (this.dockingAudio && r.docked) playTone(380 + r.qualityPct * 7, 35, 0.08);
-        await sleep(220);
+      try {
+        while (this.dockingRunning && this.connected) {
+          try {
+            const r = await dockingPingStep(driver, { baudCode: this.p2pBaud, seq: seq++ });
+            this.dockingState = r.state;
+            this.dockingQuality = r.qualityPct;
+            this.dockingMs = r.ms;
+            this.dockingHistory.push(r.qualityPct);
+            if (this.dockingHistory.length > 32) this.dockingHistory.shift();
+            if (this.dockingAudio && r.docked) playTone(380 + r.qualityPct * 7, 35, 0.08);
+          } catch {}
+          await sleep(220);
+        }
+      } finally {
+        this.dockingRunning = false;
+        this.dockingState = 'IDLE';
       }
-      this.dockingRunning = false;
     },
     async toggleDockingBeacon() {
       if (this.dockingBeaconRunning) {

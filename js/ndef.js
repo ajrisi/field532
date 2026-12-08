@@ -444,7 +444,8 @@ export function encodeRecordDict(rec) {
     const payload = rec.as_hex ? parseHex(rec.payload || '') : textEnc.encode(rec.payload || '');
     return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode(rec.ext_type || 'example.com:custom'), payload, recId };
   }
-  const payload = rec.payload_hex ? parseHex(rec.payload_hex) : textEnc.encode(rec.payload || '');
+  const payloadHex = rec.payload_hex || rec.raw_hex || '';
+  const payload = payloadHex ? parseHex(payloadHex) : textEnc.encode(rec.payload || '');
   return { tnf: Number(rec.tnf ?? TNF_EMPTY), typeBytes: textEnc.encode(rec.type_str || ''), payload, recId };
 }
 
@@ -505,9 +506,17 @@ export function decodeRecordToDict(rec) {
       const st = textDec.decode(s.typeBytes);
       if (s.tnf === TNF_WELL_KNOWN && st === 'U') sp.uri = decodeUriPayload(s.payload).full;
       else if (s.tnf === TNF_WELL_KNOWN && st === 'T' && s.payload.length) {
+        const isUtf16 = Boolean(s.payload[0] & 0x80);
         const ll = s.payload[0] & 0x3F;
         const tLang = textDec.decode(s.payload.slice(1, 1 + ll));
-        const tText = textDec.decode(s.payload.slice(1 + ll));
+        const body = s.payload.slice(1 + ll);
+        let tText;
+        if (isUtf16) {
+          const isLe = body.length >= 2 && body[0] === 0xFF && body[1] === 0xFE;
+          tText = new TextDecoder(isLe ? 'utf-16le' : 'utf-16be').decode(body).replace(/^\uFEFF/, '');
+        } else {
+          tText = textDec.decode(body);
+        }
         sp.titles.push({ lang: tLang, text: tText });
         if (!sp.title) { sp.lang = tLang; sp.title = tText; }
       } else if (s.tnf === TNF_WELL_KNOWN && st === 'act' && s.payload.length) {

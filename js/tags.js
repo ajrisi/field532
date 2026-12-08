@@ -13,7 +13,7 @@ import { inspectDesfire, desfireAuthAes, desfireAuthLegacyDes3, desfireReadData,
 import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
 import { inspectSecurityCardDeep } from './security_cards.js';
 import { verifyNxpOriginalitySignature } from './crypto_extra.js';
-import { buildMad1NdefLayout, analyzeMifareClassic } from './mifare_tools.js';
+import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } from './mifare_tools.js';
 import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
 
@@ -130,6 +130,9 @@ export class TagManager {
         const prod = data[2];
         const storage = data[6];
         if (prod === 0x04) {
+          if (data[3] === 0x05) {
+            return { chip: storage === 0x15 ? 'NTAG I2C Plus 2K' : 'NTAG I2C Plus 1K', profile: NTAG_PROFILES.NTAG216, versionBytes };
+          }
           if (storage === 0x0B) return { chip: 'NTAG210', profile: NTAG_PROFILES.NTAG210, versionBytes };
           if (storage === 0x0E) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
           if (storage === 0x0F) return { chip: 'NTAG213', profile: NTAG_PROFILES.NTAG213, versionBytes };
@@ -273,7 +276,11 @@ export class TagManager {
     try {
       await this.drv.setRfField(false);
       await new Promise((r) => setTimeout(r, 15));
-      await this.drv.setRfField(true);
+    } catch {}
+    finally {
+      await this.drv.setRfField(true).catch(() => {});
+    }
+    try {
       await new Promise((r) => setTimeout(r, 10));
       const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
       if (targets.length) return targets[0];
@@ -360,7 +367,7 @@ export class TagManager {
 
     let loweredRetries = false;
     try {
-      await this.drv.setMaxRetries(0xFF, 0x01, 0x04);
+      await this.drv.setMaxRetries(0x20, 0x01, 0x04);
       loweredRetries = true;
     } catch {}
 
@@ -436,7 +443,7 @@ export class TagManager {
       }
     } finally {
       if (loweredRetries) {
-        await this.drv.setMaxRetries(0xFF, 0x01, 0x20).catch(() => {});
+        await this.drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
       }
     }
 
@@ -703,7 +710,7 @@ export class TagManager {
     // Lower passive retry count briefly so re-selects after failed auth are fast
     let loweredRetries = false;
     try {
-      await this.drv.setMaxRetries(0xFF, 0x01, 0x04);
+      await this.drv.setMaxRetries(0x20, 0x01, 0x04);
       loweredRetries = true;
     } catch {}
 
@@ -752,7 +759,7 @@ export class TagManager {
       }
     } finally {
       if (loweredRetries) {
-        await this.drv.setMaxRetries(0xFF, 0x01, 0x20).catch(() => {});
+        await this.drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
       }
     }
 
@@ -853,15 +860,20 @@ export class TagManager {
     // Type 1 (Jewel / Topaz) NDEF Write via WRITE-E (0x53)
     if (t.protocol === 'Jewel/Topaz') {
       const tlv = wrapNdefTlv(ndefBytes);
+      // Topaz 96 memory map: Block 0 (0x00..0x07 UID), Block 1 (0x08..0x0B CC), User data 0x0C..0x67 (92B), Block 13 (0x68..0x6F LOCK0/LOCK1/OTP)
+      if (0x0C + tlv.length > 0x68) {
+        throw new PN532Error(`NDEF TLV (${tlv.length}B) exceeds Topaz 96 user capacity (92B max before LOCK0/OTP at 0x68)`);
+      }
       const uid4 = t.uid.slice(0, 4);
-      // Ensure CC at bytes 10..13 (E1 10 0E 00 for Topaz 96)
+      // Write CC at ADD 0x08..0x0B (E1 10 0E 00 for Topaz 96)
       const ccBytes = [0xE1, 0x10, 0x0E, 0x00];
       for (let i = 0; i < 4; i++) {
-        await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0x53, 10 + i, ccBytes[i]]), uid4));
+        await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0x53, 0x08 + i, ccBytes[i]]), uid4));
       }
       for (let i = 0; i < tlv.length; i++) {
-        const { status } = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0x53, 14 + i, tlv[i]]), uid4));
-        if (status !== 0) throw new PN532Error(`Topaz WRITE-E failed at byte ${14 + i}: ${errorName(status)}`, status);
+        const addr = 0x0C + i;
+        const { status } = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0x53, addr, tlv[i]]), uid4));
+        if (status !== 0) throw new PN532Error(`Topaz WRITE-E failed at address 0x${addr.toString(16)}: ${errorName(status)}`, status);
       }
       this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B) to Type 1 (Topaz)`, { level: 'tag', category: 'ndef', tx: tlv });
       return { chip: 'NFC Forum Type 1 (Jewel/Topaz)', uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, pages_written: tlv.length, verified: true };
@@ -881,12 +893,29 @@ export class TagManager {
           throw new PN532Error(`FeliCa Update failed on block ${blkNum}`);
         }
       };
+      // Read existing Block 0 AIB if available to preserve Nbr/Nbw/Nmaxb and enforce capacity
+      let nbr = 0x04, nbw = 0x01, nmaxb = 14;
+      try {
+        const chkBody = concatBytes(new Uint8Array([0x06]), idm, new Uint8Array([0x01, 0x0B, 0x00, 0x01, 0x80, 0x00]));
+        const chk = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([chkBody.length + 1]), chkBody));
+        if (chk.status === 0 && chk.data.length >= 29 && chk.data[10] === 0x00) {
+          const curAib = chk.data.slice(13, 29);
+          if (curAib[1] > 0) nbr = curAib[1];
+          if (curAib[2] > 0) nbw = curAib[2];
+          const curMax = (curAib[3] << 8) | curAib[4];
+          if (curMax > 0) nmaxb = curMax;
+        }
+      } catch {}
+      const numBlocks = Math.max(1, Math.ceil(ndefBytes.length / 16));
+      if (numBlocks > nmaxb) {
+        throw new PN532Error(`NDEF (${ndefBytes.length}B, ${numBlocks} blocks) exceeds FeliCa Type 3 capacity (${nmaxb} blocks)`);
+      }
       const buildAib = (nlen, writeFlag) => {
         const aib = new Uint8Array(16);
         aib[0] = 0x10; // Ver 1.0
-        aib[1] = 0x04; // Nbr
-        aib[2] = 0x01; // Nbw
-        aib[3] = 0x00; aib[4] = 0x0E; // Nmaxb = 14
+        aib[1] = nbr;
+        aib[2] = nbw;
+        aib[3] = (nmaxb >> 8) & 0xFF; aib[4] = nmaxb & 0xFF;
         aib[9] = writeFlag;
         aib[10] = 0x01; // RW flag = read/write
         aib[11] = (nlen >> 16) & 0xFF;
@@ -901,7 +930,6 @@ export class TagManager {
       // 1. Set WriteFlag = 0x0F (writing in progress)
       await updateBlk(0, buildAib(0, 0x0F));
       // 2. Write 16-byte NDEF blocks starting at block 1
-      const numBlocks = Math.max(1, Math.ceil(ndefBytes.length / 16));
       for (let b = 0; b < numBlocks; b++) {
         const chunk = new Uint8Array(16);
         chunk.set(ndefBytes.slice(b * 16, (b + 1) * 16));
@@ -921,7 +949,30 @@ export class TagManager {
       if (!ok(await this.drv.inDataExchange(t.tg, parseHex('00A4040007D276000085010100')))) {
         throw new PN532Error('Type 4 tag rejected NDEF App SELECT');
       }
-      if (!ok(await this.drv.inDataExchange(t.tg, parseHex('00A4000C02E104')))) {
+      // Read CC (E103) when available to obtain actual NDEF File ID, max size, and MLc
+      let ndefFid = parseHex('E104');
+      let maxChunk = 48;
+      try {
+        if (ok(await this.drv.inDataExchange(t.tg, parseHex('00A4000C02E103')))) {
+          const ccR = await this.drv.inDataExchange(t.tg, parseHex('00B000000F'));
+          if (ok(ccR) && ccR.data.length >= 17) {
+            const cc = ccR.data.slice(0, -2);
+            const mlc = (cc[5] << 8) | cc[6];
+            if (mlc >= 16 && mlc <= 240) maxChunk = Math.min(mlc, 48);
+            if (cc[7] === 0x04 && cc[8] >= 6) {
+              ndefFid = cc.slice(9, 11);
+              const maxNdef = (cc[11] << 8) | cc[12];
+              if (cc[14] === 0xFF) throw new PN532Error('Type 4 tag CC indicates read-only (WriteAccess=0xFF)');
+              if (maxNdef > 0 && ndefBytes.length + 2 > maxNdef) {
+                throw new PN532Error(`NDEF (${ndefBytes.length + 2}B) exceeds Type 4 file capacity (${maxNdef}B)`);
+              }
+            }
+          }
+        }
+      } catch (e) {
+        if (e instanceof PN532Error) throw e;
+      }
+      if (!ok(await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0x00, 0xA4, 0x00, 0x0C, 0x02]), ndefFid)))) {
         throw new PN532Error('Type 4 tag rejected NDEF File SELECT');
       }
       // Write NLEN = 0 first, then payload, then final NLEN
@@ -930,7 +981,7 @@ export class TagManager {
       }
       let off = 2;
       while (off - 2 < ndefBytes.length) {
-        const chunk = ndefBytes.slice(off - 2, off - 2 + 48);
+        const chunk = ndefBytes.slice(off - 2, off - 2 + maxChunk);
         const apdu = concatBytes(new Uint8Array([0x00, 0xD6, (off >> 8) & 0xFF, off & 0xFF, chunk.length]), chunk);
         if (!ok(await this.drv.inDataExchange(t.tg, apdu))) throw new PN532Error(`Type 4 UPDATE BINARY failed at offset ${off}`);
         off += chunk.length;
@@ -957,6 +1008,7 @@ export class TagManager {
       let offset = 0;
       let blocksWritten = 0;
       for (let sec = 1; sec < totalSectors && offset < tlv.length; sec++) {
+        if (is4k && sec === 16) continue; // Preserve MAD2 directory in Sector 16 on MIFARE Classic 4K
         const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
         const dataBlks = sec < 32 ? 3 : 15;
         const auth = await this._authMifareSector(tgRef, firstBlk, uid4, keyHexList);
@@ -1056,6 +1108,9 @@ export class TagManager {
     const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
+    if ((t.sak ?? 0) !== 0x00) {
+      throw new PN532Error(`Erase Tag only supports NFC Forum Type 2 (NTAG/Ultralight) tags (detected SAK=0x${(t.sak ?? 0).toString(16).padStart(2, '0')})`);
+    }
     if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
     else if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
     const hdr = await this._type2ReadPages(t.tg, 0, 3);
@@ -1074,7 +1129,7 @@ export class TagManager {
 
   async cloneTag(sourceTag, { mode = 'ndef', passwordHex = '', ulcKeyHex = '' } = {}) {
     if (mode === 'ndef') {
-      return this.writeNdef(sourceTag.records || [], { passwordHex, verify: true });
+      return this.writeNdef(sourceTag.records || [], { passwordHex, ulcKeyHex, verify: true });
     }
     const srcPages = (sourceTag.pages || []).filter((p) => p.region === 'user');
     if (!srcPages.length) throw new PN532Error('Source tag has no Type 2 user memory pages to clone');
@@ -1113,10 +1168,19 @@ export class TagManager {
     const pack = parseHex(packHex);
     if (pwd.length !== 4) throw new Error('Password (PWD) must be 4 bytes (8 hex chars)');
     if (pack.length !== 2) throw new Error('PACK must be 2 bytes (4 hex chars)');
+    const auth0Num = (auth0 === '' || auth0 === null || auth0 === undefined) ? NaN : Number(auth0);
+    if (!Number.isInteger(auth0Num) || auth0Num < 4 || auth0Num > 255) {
+      throw new Error('AUTH0 must be an integer between 4 and 255 (pages 0-3 hold UID/Lock/CC and must not be locked)');
+    }
+    const authLimNum = Number(authLimit);
+    if (!Number.isInteger(authLimNum) || authLimNum < 0 || authLimNum > 7) {
+      throw new Error('AUTHLIM must be an integer between 0 (unlimited) and 7');
+    }
 
     const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
+    if ((t.sak ?? 0) !== 0x00) throw new PN532Error(`Password protection requires an NTAG21x Type 2 tag (detected SAK=0x${(t.sak ?? 0).toString(16).padStart(2, '0')})`);
     if (currentPwdHex) await this._type2PwdAuth(t.tg, parseHex(currentPwdHex));
     const hdr = await this._type2ReadPages(t.tg, 0, 3);
     const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4));
@@ -1128,14 +1192,14 @@ export class TagManager {
 
     await this._type2WritePage(t.tg, profile.pwdPage, pwd);
     await this._type2WritePage(t.tg, profile.packPage, concatBytes(pack, new Uint8Array([0, 0])));
-    cfg1[0] = (protectRead ? 0x80 : 0x00) | (authLimit & 0x07); // CFGLCK bit 6 stays 0!
+    cfg1[0] = (protectRead ? 0x80 : 0x00) | (authLimNum & 0x07); // CFGLCK bit 6 stays 0!
     await this._type2WritePage(t.tg, profile.cfg1Page, cfg1);
-    cfg0[3] = auth0 & 0xFF;
+    cfg0[3] = auth0Num & 0xFF;
     await this._type2WritePage(t.tg, profile.cfg0Page, cfg0);
 
     const gotPack = await this._type2PwdAuth(t.tg, pwd);
-    this.drv.log.add(`Password set on ${chip} (AUTH0=${auth0}, readProt=${protectRead})`, { level: 'warn', category: 'tag' });
-    return { chip, uid: fmtHex(t.uid), auth0, pack_verified: equalBytes(gotPack, pack) };
+    this.drv.log.add(`Password set on ${chip} (AUTH0=${auth0Num}, readProt=${protectRead})`, { level: 'warn', category: 'tag' });
+    return { chip, uid: fmtHex(t.uid), auth0: auth0Num, pack_verified: equalBytes(gotPack, pack) };
   }
 
   async removePassword(currentPwdHex) {
@@ -1201,34 +1265,59 @@ export class TagManager {
   async setUltralightCKey(newKeyHex, { auth0 = 4, auth1 = 0, currentKeyHex = ULTRALIGHT_C_DEFAULT_KEY } = {}) {
     const newKey = parseHex(newKeyHex);
     if (newKey.length !== 16) throw new Error('Ultralight C 3DES key must be 16 bytes (32 hex chars)');
+    const auth0Num = Number(auth0);
+    if (!Number.isInteger(auth0Num) || auth0Num < 3 || auth0Num > 48) {
+      throw new Error('Ultralight C AUTH0 must be an integer between 3 and 48 (48 disables auth)');
+    }
+    const auth1Num = Number(auth1) ? 1 : 0;
     const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
-    if (currentKeyHex) await this.ultralightCAuth(t.tg, currentKeyHex);
-    // Ultralight C stores 3DES key in pages 44..47 (key bytes reversed in 4-byte pages per NXP spec)
-    for (let i = 0; i < 4; i++) {
-      await this._type2WritePage(t.tg, 44 + i, newKey.slice(i * 4, (i + 1) * 4));
+    if ((t.sak ?? 0) !== 0x00) {
+      throw new PN532Error(`MIFARE Ultralight C key write requires a Type 2 tag (detected SAK=0x${(t.sak ?? 0).toString(16).padStart(2, '0')})`);
     }
-    await this._type2WritePage(t.tg, 42, new Uint8Array([auth0 & 0xFF, 0x00, 0x00, 0x00]));
-    await this._type2WritePage(t.tg, 43, new Uint8Array([auth1 & 0x01, 0x00, 0x00, 0x00]));
-    this.drv.log.add(`Updated Ultralight C 3DES key & AUTH0=${auth0}, AUTH1=${auth1}`, { level: 'warn', category: 'tag' });
-    return { chip: 'MIFARE Ultralight C', uid: fmtHex(t.uid), auth0, auth1 };
+    if (currentKeyHex) await this.ultralightCAuth(t.tg, currentKeyHex);
+    // Per NXP MF0ICU2 §7.5.7, each 8-byte 3DES key half is stored reversed across pages 44..47:
+    // Page 44 = K1[7..4], Page 45 = K1[3..0], Page 46 = K2[7..4], Page 47 = K2[3..0]
+    const keyPages = [
+      new Uint8Array([newKey[7], newKey[6], newKey[5], newKey[4]]),
+      new Uint8Array([newKey[3], newKey[2], newKey[1], newKey[0]]),
+      new Uint8Array([newKey[15], newKey[14], newKey[13], newKey[12]]),
+      new Uint8Array([newKey[11], newKey[10], newKey[9], newKey[8]]),
+    ];
+    for (let i = 0; i < 4; i++) {
+      await this._type2WritePage(t.tg, 44 + i, keyPages[i]);
+    }
+    // Verify authentication with the newly written key BEFORE enabling AUTH0/AUTH1 to prevent lockout
+    await this.ultralightCAuth(t.tg, newKeyHex);
+    await this._type2WritePage(t.tg, 42, new Uint8Array([auth0Num & 0xFF, 0x00, 0x00, 0x00]));
+    await this._type2WritePage(t.tg, 43, new Uint8Array([auth1Num, 0x00, 0x00, 0x00]));
+    this.drv.log.add(`Updated & verified Ultralight C 3DES key (AUTH0=${auth0Num}, AUTH1=${auth1Num})`, { level: 'warn', category: 'tag' });
+    return { chip: 'MIFARE Ultralight C', uid: fmtHex(t.uid), auth0: auth0Num, auth1: auth1Num, verified: true };
   }
 
   async writeMifareBlock(blockNum, dataHex, { keyHex = 'FFFFFFFFFFFF', keyType = 'A', allowTrailer = false } = {}) {
     const data = parseHex(dataHex);
     if (data.length !== 16) throw new Error('MIFARE Classic block must be exactly 16 bytes (32 hex chars)');
+    const key = parseHex(keyHex);
+    if (key.length !== 6) throw new Error('MIFARE Classic key must be 6 bytes (12 hex chars)');
     const isTrailer = (blockNum < 128 && blockNum % 4 === 3) || (blockNum >= 128 && (blockNum - 128) % 16 === 15);
     if (blockNum === 0) throw new PN532Error('Refusing to overwrite Block 0 here; use the Magic Card Block 0 Writer');
-    if (isTrailer && !allowTrailer) {
-      throw new PN532Error(`Refusing to overwrite sector trailer (block ${blockNum}) without explicit confirmation (corrupt access bits permanently lock the sector)`);
+    if (isTrailer) {
+      if (!allowTrailer) {
+        throw new PN532Error(`Refusing to overwrite sector trailer (block ${blockNum}) without explicit confirmation (corrupt access bits permanently lock the sector)`);
+      }
+      const decoded = decodeMifareAccessBits(data[6], data[7], data[8]);
+      if (!decoded.valid) {
+        throw new PN532Error(`Refusing to write invalid MIFARE access bits (${fmtHex(data.slice(6, 9))}) to trailer block ${blockNum} - inverted complement bits do not match and would brick the sector`);
+      }
     }
     const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No MIFARE Classic tag detected');
     const t = targets[0];
     const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
     const authCmd = keyType === 'B' ? MIFARE_CMD_AUTH_B : MIFARE_CMD_AUTH_A;
-    const auth = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([authCmd, blockNum]), parseHex(keyHex), uid4));
+    const auth = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([authCmd, blockNum]), key, uid4));
     if (auth.status !== 0) throw new PN532Error(`MIFARE Auth ${keyType} failed on block ${blockNum}`);
     const wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blockNum]), data));
     if (wr.status !== 0) throw new PN532Error(`MIFARE block ${blockNum} write failed: ${errorName(wr.status)}`, wr.status);
@@ -1305,7 +1394,7 @@ export class TagManager {
     };
   }
 
-  // --- Layer 1 & Layer 2 Complete Spec Extensions ---
+  // --- Extended Multi-Protocol & Tag Spec Operations ---
 
   async scanMultiTargets(timeoutMs = 5000) {
     const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false, maxTg: 2 });
@@ -1320,12 +1409,16 @@ export class TagManager {
   }
 
   async formatMifareClassicNdef({ currentKeyHex = 'FFFFFFFFFFFF', keyBHex = 'FFFFFFFFFFFF' } = {}) {
+    const curKey = parseHex(currentKeyHex);
+    if (curKey.length !== 6) throw new Error('Current MIFARE key must be 6 bytes (12 hex chars)');
     const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No MIFARE Classic tag detected');
     const t = targets[0];
+    if (![0x08, 0x18, 0x09, 0x28, 0x88].includes(t.sak ?? 0)) {
+      throw new PN532Error(`MAD1 NDEF formatter requires a MIFARE Classic tag (detected SAK=0x${(t.sak ?? 0).toString(16).padStart(2, '0')})`);
+    }
     const tgRef = { tg: t.tg };
     const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
-    const curKey = parseHex(currentKeyHex);
     const mad = buildMad1NdefLayout({ keyBHex, ndefSectors: 15 });
 
     // 1. Format Sector 0 (Blocks 1, 2, Trailer 3)
@@ -1363,41 +1456,75 @@ export class TagManager {
     if (!sourceTag || !sourceTag.sectors || !sourceTag.sectors.length) {
       throw new PN532Error('Source tag does not contain MIFARE Classic sector data');
     }
+    const is4k = sourceTag.sectors.length > 16 || String(sourceTag.chip || '').includes('4K');
+    const totalSectors = is4k ? 40 : 16;
+    const totalBlocks = is4k ? 256 : 64;
     const blockMap = new Map();
     for (const s of sourceTag.sectors) {
+      const sec = Number(s.sector);
+      const trailerBlk = sec < 32 ? sec * 4 + 3 : 128 + (sec - 32) * 16 + 15;
       for (const b of (s.blocks || [])) {
-        if (b.hex) blockMap.set(b.block, parseHex(b.hex).slice(0, 16));
+        if (!b.hex) continue;
+        const raw = new Uint8Array(16);
+        raw.set(parseHex(b.hex).slice(0, 16));
+        // Patch known Key A / Key B back into sector trailers (hardware masks Key A as 00..00 on read)
+        if (b.block === trailerBlk) {
+          if (s.key_a && /^[0-9A-Fa-f]{12}$/.test(String(s.key_a).replace(/\s+/g, ''))) {
+            raw.set(parseHex(s.key_a), 0);
+          }
+          if (s.key_b && /^[0-9A-Fa-f]{12}$/.test(String(s.key_b).replace(/\s+/g, ''))) {
+            raw.set(parseHex(s.key_b), 10);
+          }
+          const decoded = decodeMifareAccessBits(raw[6], raw[7], raw[8]);
+          if (!decoded.valid) {
+            throw new PN532Error(`Refusing to clone corrupt sector ${sec} trailer (block ${trailerBlk}) access bits ${fmtHex(raw.slice(6, 9))}`);
+          }
+        }
+        blockMap.set(b.block, raw);
       }
     }
     if (!blockMap.has(0)) throw new PN532Error('Source dump is missing Block 0');
+    const b0 = blockMap.get(0);
+    if ((b0[0] ^ b0[1] ^ b0[2] ^ b0[3]) !== b0[4]) {
+      throw new PN532Error(`Refusing to clone Block 0 with invalid BCC (expected 0x${(b0[0] ^ b0[1] ^ b0[2] ^ b0[3]).toString(16).padStart(2, '0')}, got 0x${b0[4].toString(16).padStart(2, '0')})`);
+    }
 
     let written = 0;
     if (mode === 'gen1a') {
       const ul = await unlockGen1aMagic(this.drv);
       if (!ul.unlocked) throw new PN532Error(`Gen1a unlock failed: ${ul.reason}`);
-      for (let blk = 0; blk < 64; blk++) {
-        if (!blockMap.has(blk)) continue;
-        const w1 = await this.drv.inCommunicateThru(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), 500);
-        if (w1.status !== 0 && (!w1.data.length || (w1.data[0] & 0x0F) !== 0x0A)) {
-          throw new PN532Error(`Gen1a write cmd rejected at block ${blk}`);
+      try {
+        for (let blk = 0; blk < totalBlocks; blk++) {
+          if (!blockMap.has(blk)) continue;
+          const w1 = await this.drv.inCommunicateThru(new Uint8Array([MIFARE_CMD_WRITE_16, blk & 0xFF]), 500);
+          if (w1.status !== 0 && (!w1.data.length || (w1.data[0] & 0x0F) !== 0x0A)) {
+            throw new PN532Error(`Gen1a write cmd rejected at block ${blk}`);
+          }
+          const w2 = await this.drv.inCommunicateThru(blockMap.get(blk), 500);
+          if (w2.status !== 0 && (!w2.data.length || (w2.data[0] & 0x0F) !== 0x0A)) {
+            throw new PN532Error(`Gen1a write data rejected at block ${blk}`);
+          }
+          written++;
         }
-        const w2 = await this.drv.inCommunicateThru(blockMap.get(blk), 500);
-        if (w2.status !== 0 && (!w2.data.length || (w2.data[0] & 0x0F) !== 0x0A)) {
-          throw new PN532Error(`Gen1a write data rejected at block ${blk}`);
-        }
-        written++;
+      } finally {
+        if (ul.restore) await ul.restore();
       }
     } else {
+      const key = parseHex(keyHex);
+      if (key.length !== 6) throw new Error('Gen2 target key must be 6 bytes (12 hex chars)');
       const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
       if (!targets.length) throw new PN532Error('No Gen2 CUID card detected');
       const t = targets[0];
       const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
-      const key = parseHex(keyHex);
-      for (let sec = 0; sec < 16; sec++) {
-        const firstBlk = sec * 4;
+      for (let sec = 0; sec < totalSectors; sec++) {
+        const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+        const blkCount = sec < 32 ? 4 : 16;
+        let hasAny = false;
+        for (let b = 0; b < blkCount; b++) { if (blockMap.has(firstBlk + b)) { hasAny = true; break; } }
+        if (!hasAny) continue;
         const a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
         if (a.status !== 0) throw new PN532Error(`Gen2 Auth A failed on sector ${sec}`);
-        for (let b = 0; b < 4; b++) {
+        for (let b = 0; b < blkCount; b++) {
           const blk = firstBlk + b;
           if (!blockMap.has(blk)) continue;
           const wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), blockMap.get(blk)));
@@ -1406,8 +1533,8 @@ export class TagManager {
         }
       }
     }
-    this.drv.log.add(`Full MIFARE Classic 1K clone complete (${mode.toUpperCase()}, ${written} blocks)`, { level: 'warn', category: 'tag' });
-    return { mode, blocksWritten: written };
+    this.drv.log.add(`Full MIFARE Classic ${is4k ? '4K' : '1K'} clone complete (${mode.toUpperCase()}, ${written} blocks)`, { level: 'warn', category: 'tag' });
+    return { mode, blocksWritten: written, is4k };
   }
 
   async readUltralightEv1Counters() {
@@ -1551,6 +1678,9 @@ export class TagManager {
     const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
+    if ((t.sak ?? 0) !== 0x00) {
+      throw new PN532Error(`Permanent Write Lock only supports NFC Forum Type 2 (NTAG/Ultralight) tags (detected SAK=0x${(t.sak ?? 0).toString(16).padStart(2, '0')})`);
+    }
     if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
     else if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
     const hdr = await this._type2ReadPages(t.tg, 0, 3);
@@ -1685,10 +1815,11 @@ export function importRawBinary(bytes, filename = '') {
       timestamp: new Date().toISOString(),
     };
   }
-  // MIFARE Classic 1K (1024B) or 4K (4096B)
-  if (len === 1024 || len === 4096) {
+  // MIFARE Classic Mini (320B), 1K (1024B), or 4K (4096B)
+  if (len === 320 || len === 1024 || len === 4096) {
     const is4k = len === 4096;
-    const totalSectors = is4k ? 40 : 16;
+    const isMini = len === 320;
+    const totalSectors = is4k ? 40 : (isMini ? 5 : 16);
     const sectors = [];
     const ndefChunks = [];
     for (let sec = 0; sec < totalSectors; sec++) {
@@ -1705,16 +1836,16 @@ export function importRawBinary(bytes, filename = '') {
           is_trailer: isTrailer,
           value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
         });
-        if (sec >= 1 && !isTrailer) ndefChunks.push(b16);
+        if (sec >= 1 && !(is4k && sec === 16) && !isTrailer) ndefChunks.push(b16);
       }
       sectors.push({ sector: sec, authed: true, key_a: fmtHexCompact(bytes.slice((firstBlk + blkCount - 1) * 16, (firstBlk + blkCount - 1) * 16 + 6)), key_type: 'A', blocks });
     }
     const uid = bytes.slice(0, 4);
     const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
     const mfcTag = {
-      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K', family: 'mifare_classic',
+      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'), family: 'mifare_classic',
       uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: fmtHex(new Uint8Array([bytes[7], bytes[6]])), sak: `0x${bytes[5].toString(16).toUpperCase().padStart(2, '0')}`,
-      user_bytes: is4k ? 3440 : 752, used_bytes: ndef.length, writable: true, locked: false,
+      user_bytes: is4k ? 3440 : (isMini ? 192 : 752), used_bytes: ndef.length, writable: true, locked: false,
       password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
       pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
@@ -1752,21 +1883,25 @@ export function importRawBinary(bytes, filename = '') {
 }
 
 export function exportFlipperNfc(tag) {
+  const isMfc = Boolean(tag.sectors && tag.sectors.length);
+  const isType2 = Boolean(tag.pages && tag.pages.length);
+  const deviceType = isMfc ? 'Mifare Classic' : (isType2 ? 'NTAG/Ultralight' : (tag.chip || 'ISO14443-4'));
   const lines = [
     'Filetype: Flipper NFC device',
     'Version: 3',
     `# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)`,
-    `Device type: ${tag.chip || 'NTAG215'}`,
+    `Device type: ${deviceType}`,
     `UID: ${tag.uid || '00 00 00 00'}`,
     `ATQA: ${tag.atqa || '00 44'}`,
     `SAK: ${(tag.sak || '0x00').replace('0x', '')}`,
   ];
-  if (tag.pages && tag.pages.length) {
+  if (isType2) {
+    lines.push(`NTAG/Ultralight type: ${tag.chip || 'NTAG215'}`);
     lines.push('Data format version: 2');
     lines.push(`Pages total: ${tag.pages.length}`);
     lines.push(`Pages read: ${tag.pages.length}`);
     for (const p of tag.pages) lines.push(`Page ${p.page}: ${p.hex}`);
-  } else if (tag.sectors && tag.sectors.length) {
+  } else if (isMfc) {
     const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
     lines.push(`Mifare Classic type: ${is4k ? '4K' : '1K'}`);
     lines.push('Data format version: 2');
@@ -1800,15 +1935,16 @@ export function exportFlipperNfc(tag) {
 }
 
 export function importFlipperNfc(text) {
-  const pages = [];
+  const rawPages = [];
   const blockMap = new Map();
-  let chip = 'NTAG215', uid = '', atqa = '00 44', sak = '0x00', mfcType = '', commentNdef = '';
+  let chip = 'NTAG215', ntagSubType = '', uid = '', atqa = '00 44', sak = '0x00', mfcType = '', commentNdef = '';
   for (const rawLine of String(text).split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith('# NDEF:')) { commentNdef = line.slice(7).trim(); continue; }
     if (line.startsWith('#')) continue;
     if (line.startsWith('Device type:')) chip = line.slice(12).trim();
+    else if (line.startsWith('NTAG/Ultralight type:')) ntagSubType = line.slice(21).trim();
     else if (line.startsWith('Mifare Classic type:')) mfcType = line.slice(20).trim();
     else if (line.startsWith('UID:')) uid = line.slice(4).trim();
     else if (line.startsWith('ATQA:')) atqa = line.slice(5).trim();
@@ -1819,7 +1955,7 @@ export function importFlipperNfc(text) {
         const page = Number(m[1]);
         const bytes = parseHex(m[2].trim());
         const ascii = Array.from(bytes, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
-        pages.push({ page, hex: fmtHex(bytes), ascii, region: page < 4 ? (page === 3 ? 'cc' : page === 2 ? 'lock' : 'uid') : 'user' });
+        rawPages.push({ page, hex: fmtHex(bytes), ascii });
       }
     } else if (line.startsWith('Block ')) {
       const m = line.match(/^Block\s+(\d+):\s*(.+)$/);
@@ -1830,7 +1966,8 @@ export function importFlipperNfc(text) {
     }
   }
   if (blockMap.size > 0) {
-    const is4k = mfcType === '4K' || blockMap.size > 64;
+    const maxBlk = Math.max(...blockMap.keys());
+    const is4k = mfcType === '4K' || blockMap.size > 64 || maxBlk >= 64;
     const totalSectors = is4k ? 40 : 16;
     const sectors = [];
     const ndefChunks = [];
@@ -1854,7 +1991,7 @@ export function importFlipperNfc(text) {
           is_trailer: isTrailer,
           value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
         });
-        if (sec >= 1 && !isTrailer) ndefChunks.push(b16);
+        if (sec >= 1 && !(is4k && sec === 16) && !isTrailer) ndefChunks.push(b16);
       }
       sectors.push({ sector: sec, authed: blocks.length > 0, key_a: inferredKeyA, key_type: 'A', blocks });
     }
@@ -1869,7 +2006,16 @@ export function importFlipperNfc(text) {
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
     return mfcTag;
   }
-  const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
+  const resolvedChip = ntagSubType || (chip === 'NTAG/Ultralight' ? 'NTAG215' : chip);
+  const profile = NTAG_PROFILES[resolvedChip] || NTAG_PROFILES.NTAG215;
+  const pages = rawPages.map((p) => {
+    let region = 'config';
+    if (p.page <= 1) region = 'uid';
+    else if (p.page === 2 || p.page === profile.dynLockPage) region = 'lock';
+    else if (p.page === 3) region = 'cc';
+    else if (p.page >= profile.userStart && p.page <= profile.userEnd) region = 'user';
+    return { ...p, region };
+  });
   const userChunks = pages
     .filter((p) => p.page >= profile.userStart && p.page <= profile.userEnd)
     .sort((a, b) => a.page - b.page)
@@ -1877,7 +2023,7 @@ export function importFlipperNfc(text) {
   const allUserBytes = userChunks.length ? concatBytes(...userChunks) : new Uint8Array(0);
   const ndef = userChunks.length ? unwrapNdefTlv(allUserBytes) : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
   return {
-    protocol: 'ISO14443-A', chip, family: pages.length ? 'type2' : 'type4',
+    protocol: 'ISO14443-A', chip: resolvedChip, family: pages.length ? 'type2' : 'type4',
     uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
     password_protected: false, cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',

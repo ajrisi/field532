@@ -22,7 +22,7 @@ export const TRAILER_ACCESS_PRESETS = [
   { id: '011', bits: [0, 1, 1], label: 'Key B Admin (Key A reads Bits, Key B writes Keys & Bits)' },
   { id: '100', bits: [1, 0, 0], label: 'Key B Writes Keys Only (Access Bits Frozen)' },
   { id: '010', bits: [0, 1, 0], label: 'Frozen Keys & Bits (Read Bits via Key A|B)' },
-  { id: '110', bits: [1, 1, 0], label: 'Key A|B Read Bits, Key B Writes Keys & Bits' },
+  { id: '110', bits: [1, 1, 0], label: 'PERMANENTLY FROZEN (Key A|B Read Bits Only; All Writes Never)' },
 ];
 
 /**

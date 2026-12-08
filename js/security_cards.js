@@ -472,21 +472,41 @@ export function decodePaceCardAccess(bytes) {
  * Read-only ICAO 9303 ePassport / eMRTD probe (AID A0000002471001 + EF.CardAccess 011C).
  */
 export async function inspectEPassportCard(drv, tg) {
-  const sel = await drv.inDataExchange(tg, selectAidApdu('A0000002471001'), 1200);
-  if (!isSw9000(sel)) return null;
-  const out = { present: true, paceSupported: false, paceProtocols: [], cardAccessHex: '' };
-  try {
+  const out = { present: false, paceSupported: false, paceProtocols: [], cardAccessHex: '' };
+  const readCardAccess = async () => {
     const sCa = await drv.inDataExchange(tg, parseHex('00A4020C02011C'), 1000);
-    if (isSw9000(sCa)) {
-      const rd = await drv.inDataExchange(tg, parseHex('00B0000040'), 1000);
-      if (isSw9000(rd) && rd.data.length > 2) {
-        const raw = rd.data.slice(0, -2);
-        out.paceSupported = true;
-        out.cardAccessHex = fmtHex(raw);
-        out.paceProtocols = decodePaceCardAccess(raw);
-      }
+    if (!isSw9000(sCa)) return false;
+    let rd = await drv.inDataExchange(tg, parseHex('00B0000040'), 1000);
+    // Handle ISO 7816-4 SW1=0x6C (wrong Le -> retry with exact SW2) and SW=0x6282 (EOF reached)
+    if (rd.status === 0 && rd.data.length === 2 && rd.data[0] === 0x6C) {
+      rd = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, 0x00, 0x00, rd.data[1]]), 1000);
     }
-  } catch {}
+    const okRead = rd.status === 0 && rd.data.length > 2 && (
+      (rd.data[rd.data.length - 2] === 0x90 && rd.data[rd.data.length - 1] === 0x00) ||
+      (rd.data[rd.data.length - 2] === 0x62 && rd.data[rd.data.length - 1] === 0x82)
+    );
+    if (okRead) {
+      const raw = rd.data.slice(0, -2);
+      out.paceSupported = true;
+      out.cardAccessHex = fmtHex(raw);
+      out.paceProtocols = decodePaceCardAccess(raw);
+      return true;
+    }
+    return false;
+  };
+
+  // Per ICAO Doc 9303 Part 11, EF.CardAccess (011C) resides in MF (3F00); try before selecting LDS1
+  let gotCa = false;
+  try { gotCa = await readCardAccess(); } catch {}
+
+  const sel = await drv.inDataExchange(tg, selectAidApdu('A0000002471001'), 1200);
+  if (!isSw9000(sel)) return gotCa ? { ...out, present: true } : null;
+  out.present = true;
+
+  // Fallback: some cards also expose 011C after selecting LDS1
+  if (!gotCa) {
+    try { await readCardAccess(); } catch {}
+  }
   return out;
 }
 

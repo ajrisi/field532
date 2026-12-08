@@ -122,6 +122,22 @@ export class WebSerialTransport extends BufferedTransport {
     await this._writer.write(bytes);
   }
 
+  async setBaudRate(baudrate) {
+    if (!this._port) throw new Error('Web Serial port not open');
+    const port = this._port;
+    this.connected = false;
+    try { if (this._reader) { await this._reader.cancel(); this._reader.releaseLock(); } } catch {}
+    try { if (this._writer) { this._writer.releaseLock(); } } catch {}
+    this._reader = null;
+    this._writer = null;
+    try { await port.close(); } catch {}
+    await port.open({ baudRate: Number(baudrate), dataBits: 8, stopBits: 1, parity: 'none' });
+    this._writer = port.writable.getWriter();
+    this._reader = port.readable.getReader();
+    this.connected = true;
+    this._readLoopPromise = this._pump();
+  }
+
   async close() {
     this.connected = false;
     try { if (this._reader) { await this._reader.cancel(); this._reader.releaseLock(); } } catch {}
@@ -190,6 +206,17 @@ export class PythonBridgeTransport extends BufferedTransport {
     });
     const data = await r.json();
     if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge write failed');
+  }
+
+  async setBaudRate(baudrate) {
+    if (!this.connected) throw new Error('Python Bridge not connected');
+    const r = await fetch(`${this.baseUrl}/bridge/baud`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ baudrate: Number(baudrate) }),
+    });
+    const data = await r.json();
+    if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge baud change failed');
   }
 
   async close() {

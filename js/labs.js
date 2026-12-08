@@ -1,5 +1,5 @@
-// Field532 Layer 3 Labs: Creative & Benevolent PN532 Hardware Misuse
-// 1. Passive 13.56 MHz RF Field Sniffer & Reader/Skimmer Detector
+// Field532 Hardware Diagnostic & RF Utility Labs
+// 1. Passive 13.56 MHz RF Field Sniffer & External Reader Detector
 // 2. 13.56 MHz Low-Baud OOK Radio Data Terminal & ITU Morse Beacon
 // 3. Inductive Proximity / Metal / Hand Radar (Diagnose 0x07 Impedance Sweep) & Presence Watchdog
 // 4. Wireless Power & NFC LED Dimmer (CIU_CWGsP 0x6318, 64 levels)

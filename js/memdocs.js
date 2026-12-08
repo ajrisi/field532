@@ -303,7 +303,7 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
   const blk = sec ? (sec.blocks || []).find((x) => x.block === blockNum) : null;
   const bytes = blk ? parseHex(blk.hex) : null;
   const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
-  const isTrailer = blk ? blk.is_trailer : (blockNum % 4 === 3);
+  const isTrailer = blk ? blk.is_trailer : (blockNum < 128 ? blockNum % 4 === 3 : (blockNum - 128) % 16 === 15);
 
   let title = `Sector ${sectorNum} · Block ${blockNum}`;
   let pageDesc = '';

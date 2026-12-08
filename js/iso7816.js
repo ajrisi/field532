@@ -194,17 +194,38 @@ export async function readEmvPublicData(drv, tg, aidHex) {
 
   try { extractTags(parseBerTlv(sel.data.slice(0, -2))); } catch {}
 
-  // Try empty PDOL GPO (80 A8 00 00 02 83 00 00)
+  // Try empty PDOL GPO (80 A8 00 00 02 83 00 00) and parse AFL (Tag 94) if returned
+  const aflEntries = [];
+  const collectAfl = (nodes) => {
+    for (const n of nodes) {
+      if (n.tag === '94' && n.value.length >= 4) {
+        for (let i = 0; i + 3 < n.value.length; i += 4) {
+          const sfi = n.value[i] >> 3;
+          const firstRec = n.value[i + 1];
+          const lastRec = n.value[i + 2];
+          if (sfi > 0 && firstRec > 0 && lastRec >= firstRec) {
+            aflEntries.push({ sfi, firstRec, lastRec: Math.min(lastRec, firstRec + 7) });
+          }
+        }
+      }
+      if (n.children && n.children.length) collectAfl(n.children);
+    }
+  };
   try {
     const gpo = await drv.inDataExchange(tg, parseHex('80A8000002830000'), 2000);
     if (gpo.status === 0 && gpo.data.length >= 2 && gpo.data[gpo.data.length - 2] === 0x90) {
-      extractTags(parseBerTlv(gpo.data.slice(0, -2)));
+      const gpoTlv = parseBerTlv(gpo.data.slice(0, -2));
+      extractTags(gpoTlv);
+      collectAfl(gpoTlv);
     }
   } catch {}
 
-  // Probe common SFI 1..2, records 1..3 (read-only)
-  for (const sfi of [1, 2]) {
-    for (let rec = 1; rec <= 3; rec++) {
+  // Read records from GPO AFL if present; otherwise probe common SFI 1..2, records 1..3 (read-only)
+  const targetsToRead = aflEntries.length
+    ? aflEntries
+    : [{ sfi: 1, firstRec: 1, lastRec: 3 }, { sfi: 2, firstRec: 1, lastRec: 3 }];
+  for (const { sfi, firstRec, lastRec } of targetsToRead) {
+    for (let rec = firstRec; rec <= lastRec; rec++) {
       try {
         const p2 = (sfi << 3) | 0x04;
         const rd = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB2, rec, p2, 0x00]), 1500);

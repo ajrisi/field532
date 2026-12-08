@@ -1,5 +1,5 @@
 // Field532 2-Unit PN532-to-PN532 Air-Gapped 13.56 MHz Link (ISO 18092 NFC-DEP)
-// - Air-Gapped File Transfer ("NFC AirDrop") at 106 / 212 / 424 kbps with CRC-32 + optional AES-128 encryption
+// - Air-Gapped File Transfer (ISO 18092 NFC-DEP) at 106 / 212 / 424 kbps with CRC-32 + optional AES-128 encryption
 // - Air-Gapped Encrypted Chat over NFC-DEP
 // - Unit-to-Unit RF Link & Latency Benchmarker (PING/PONG)
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
@@ -356,8 +356,8 @@ export async function receiveFileOverDep(drv, {
       rxBytes = 0;
       await drv.tgSetData(encodeDepPacket(PKT_ACK, 0));
     } else if (pkt.type === PKT_CHUNK && meta) {
+      if (!chunks[pkt.seq]) rxBytes += pkt.payload.length;
       chunks[pkt.seq] = pkt.payload;
-      rxBytes += pkt.payload.length;
       await drv.tgSetData(encodeDepPacket(PKT_ACK, pkt.seq));
       const elapsedSec = Math.max(0.001, (performance.now() - t0) / 1000);
       if (onProgress) {

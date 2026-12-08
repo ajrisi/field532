@@ -85,7 +85,7 @@
   <!-- ==================== READ TAB ==================== -->
   <div x-show="tab==='read'">
     <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
-      <b>Read &amp; Inspect:</b> Tap any NFC tag, smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>).
+      <b>Read &amp; Inspect:</b> Tap any NFC tag (Type 1-4, MIFARE Classic/DESFire/Ultralight, NTAG, FeliCa), smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>). <i>(Note: ISO 15693 / NFC Forum Type 5 vicinity tags are not supported by PN532 silicon.)</i>
     </div>
     <div class="card">
       <h3>
@@ -117,11 +117,11 @@
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
             <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
             <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
-            <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)')" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
+            <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)')" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
             <span style="flex:1"></span>
             <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
-            <button class="btn-sm btn-green" @click="emulateLastTag()">Emulate</button>
-            <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #23) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
+            <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected">Emulate</button>
+            <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #4) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
             <button class="btn-sm" @click="tab='clone'">Clone</button>
             <button class="btn-sm" @click="pinForCompare()">Pin for Diff</button>
             <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
@@ -207,7 +207,7 @@
               <div class="row" style="gap:6px">
                 <button class="btn-sm btn-primary" x-show="!keyScanRunning" @click="runQuickPublicKeysOnLocked()" :disabled="!connected || busy" title="Test all 33 built-in offline public default keys (NXP/NFC Forum, Factory/SDK, and classic mfoc/std.keys defaults) against only the currently locked sectors.">Try Public Default Keys (33)</button>
                 <button class="btn-sm btn-danger" x-show="keyScanRunning" @click="stopKeyScan()" title="Stop the running key scan immediately and restore PN532 retry settings.">Stop Scan</button>
-                <button class="btn-sm btn-blue" @click="openKeyDictLab('locked')" title="Open Lab #21 (MIFARE Classic Key Dictionary Scanner) to choose specific key tiers, target a single sector, or upload a local .dic/.keys/.nfc file.">Key Dictionary Lab →</button>
+                <button class="btn-sm btn-blue" @click="openKeyDictLab('locked')" title="Open Lab #1 (MIFARE Classic Key Dictionary Scanner) to choose specific key tiers, target a single sector, or upload a local .dic/.keys/.nfc file.">Key Dictionary Lab →</button>
               </div>
             </div>
 
@@ -233,7 +233,7 @@
                 </div>
               </template>
               <template x-if="keyScanResult && !keyScanResult.found.length">
-                <div class="muted" style="font-size:11.5px" x-text="(keyScanResult.aborted ? 'Scan stopped.' : 'No built-in public default keys matched the locked sectors.') + ' Tested ' + keyScanResult.keysTested + ' key(s) across ' + keyScanResult.sectorsScanned.length + ' sector(s) in ' + (keyScanResult.elapsedMs / 1000).toFixed(1) + 's. Custom/UID-diversified keys require a custom list in Lab #21 or KDF in Lab #22.'"></div>
+                <div class="muted" style="font-size:11.5px" x-text="(keyScanResult.aborted ? 'Scan stopped.' : 'No built-in public default keys matched the locked sectors.') + ' Tested ' + keyScanResult.keysTested + ' key(s) across ' + keyScanResult.sectorsScanned.length + ' sector(s) in ' + (keyScanResult.elapsedMs / 1000).toFixed(1) + 's. Custom/UID-diversified keys require a custom list in Lab #1 or KDF in Lab #2.'"></div>
               </template>
             </div>
           </div>
@@ -590,7 +590,7 @@
                       </template>
                       <template x-if="editPageNum === p.page">
                         <span class="row">
-                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)">Save</button>
+                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)" :disabled="!connected || busy">Save</button>
                           <button class="btn-sm" @click="editPageNum = null">Cancel</button>
                         </span>
                       </template>
@@ -688,7 +688,7 @@
       <h3>
         <span>Add an NDEF Record</span>
         <div class="row">
-          <button class="btn-sm" @click="saveTemplate()">Save JSON</button>
+          <button class="btn-sm" @click="saveTemplate()" :disabled="!writeRecords.length">Save JSON</button>
           <button class="btn-sm" @click="exportRawNdef()" :disabled="!writeRecords.length">Raw .ndef</button>
           <label class="btn btn-sm" style="margin:0" title="Load a previously exported Field532 NDEF record layout (.json) into the Write editor.">Load JSON<input type="file" accept=".json" @change="loadTemplate($event)" style="display:none"></label>
           <button class="btn-sm" @click="writeRecords=[]; updateNdefSize()" x-show="writeRecords.length">Clear All</button>
@@ -874,39 +874,11 @@
       </div>
     </div>
 
-    <!-- 3. NTAG21x Password Protection -->
-    <div class="lab-card">
-      <div class="lab-head" @click="toggleCloneCard('clone_pwd')" :aria-expanded="Boolean(cloneCardsOpen['clone_pwd'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">3. NTAG21x Password Protection</span>
-          <span class="lab-head-sub">Set or remove 4-byte PWD, 2-byte PACK, AUTH0 start page, read/write protection bit, and AUTHLIM</span>
-        </div>
-        <span class="lab-toggle" x-text="cloneCardsOpen['clone_pwd'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="cloneCardsOpen['clone_pwd']">
-        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
-          <b>Safety Warning:</b> Record your password and PACK before applying. If you forget the password (or exceed a non-zero <code>AUTHLIM</code>), protected pages can be permanently locked out.
-        </div>
-        <div class="grid2" style="gap:10px">
-          <div class="field"><label class="tip-label" title="4-byte (8 hex char) password written to the NTAG21x PWD page. Required for PWD_AUTH (0x1B) before modifying protected pages.">New Password (4B / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="12345678" class="mono"></div>
-          <div class="field"><label class="tip-label" title="2-byte (4 hex char) Password Acknowledge value returned by the tag when PWD_AUTH succeeds, allowing the reader to verify tag authenticity.">PACK (2B / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="AABB" class="mono"></div>
-          <div class="field"><label class="tip-label" title="First page address requiring password authentication (4 = all user memory + config; 0xFF = password disabled).">AUTH0 Start Page (4 = all user)</label><input type="number" x-model.number="pwdForm.auth0" min="0" max="255"></div>
-          <div class="field"><label class="tip-label" title="Maximum consecutive failed PWD_AUTH attempts (AUTHLIM, bits 2..0 of ACCESS). 0 = unlimited retries (safest); 1-7 = permanently locks out the tag after N wrong attempts.">Auth Failure Limit (0 = unlimited, 1-7)</label><input type="number" x-model.number="pwdForm.authLimit" min="0" max="7"></div>
-        </div>
-        <div class="field"><label class="tip-label" title="Existing 4-byte password (8 hex chars) needed to authenticate before changing or removing protection on an already-protected tag.">Current Password (if already protected)</label><input type="text" x-model="pwdForm.currentPassword" placeholder="Optional 8 hex" class="mono"></div>
-        <label class="row" style="margin-bottom:12px" title="Set ACCESS bit 7 (PROT=1) so PWD_AUTH is required for both reading and writing pages from AUTH0 onward. Leave unchecked for write-only protection (PROT=0)."><input type="checkbox" x-model="pwdForm.protectRead"> Protect reads as well as writes</label>
-        <div class="row">
-          <button class="btn-primary" @click="setPassword()" :disabled="!connected || busy" title="Write PWD, PACK, ACCESS, and AUTH0 configuration pages to enable password protection.">Set Password</button>
-          <button @click="removePassword()" :disabled="!connected || busy" title="Reset AUTH0 to 0xFF and clear protection flags to disable password protection.">Remove Password</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 4. Permanent Write Lock (Irreversible) -->
+    <!-- 3. Permanent Write Lock (Irreversible) -->
     <div class="lab-card" style="border-color:color-mix(in srgb,var(--red) 45%,var(--border))">
       <div class="lab-head" @click="toggleCloneCard('clone_lock')" :aria-expanded="Boolean(cloneCardsOpen['clone_lock'])">
         <div class="lab-head-main">
-          <span class="lab-head-title" style="color:var(--red)">4. Permanent Write Lock (Irreversible)</span>
+          <span class="lab-head-title" style="color:var(--red)">3. Permanent Write Lock (Irreversible)</span>
           <span class="lab-head-sub">Burn hardware OTP static and dynamic lock bits to make a Type 2 tag permanently read-only (double-guarded)</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_lock'] ? '−' : '+'"></span>
@@ -926,6 +898,34 @@
           </div>
           <div class="field"><label class="tip-label" title="Safety confirmation: type LOCK in uppercase to enable the irreversible OTP write-lock button.">Type <b>LOCK</b> to enable:</label><input type="text" x-model="lockPhrase" placeholder="Type LOCK" class="mono"></div>
           <button class="btn-danger" @click="lockTag()" :disabled="!connected || busy || lockPhrase !== 'LOCK'" title="Burn OTP static/dynamic lock bits and CC3 read-only nibble permanently.">Permanently Lock Tag</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. NTAG21x Password Protection -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_pwd')" :aria-expanded="Boolean(cloneCardsOpen['clone_pwd'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">4. NTAG21x Password Protection</span>
+          <span class="lab-head-sub">Set or remove 4-byte PWD, 2-byte PACK, AUTH0 start page, read/write protection bit, and AUTHLIM</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_pwd'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_pwd']">
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
+          <b>Safety Warning:</b> Record your password and PACK before applying. If you forget the password (or exceed a non-zero <code>AUTHLIM</code>), protected pages can be permanently locked out.
+        </div>
+        <div class="grid2" style="gap:10px">
+          <div class="field"><label class="tip-label" title="4-byte (8 hex char) password written to the NTAG21x PWD page. Required for PWD_AUTH (0x1B) before modifying protected pages.">New Password (4B / 8 hex)</label><input type="text" x-model="pwdForm.password" placeholder="12345678" class="mono"></div>
+          <div class="field"><label class="tip-label" title="2-byte (4 hex char) Password Acknowledge value returned by the tag when PWD_AUTH succeeds, allowing the reader to verify tag authenticity.">PACK (2B / 4 hex)</label><input type="text" x-model="pwdForm.pack" placeholder="AABB" class="mono"></div>
+          <div class="field"><label class="tip-label" title="First page address requiring password authentication (4 = all user memory + config; 0xFF = password disabled).">AUTH0 Start Page (4 = all user)</label><input type="number" x-model.number="pwdForm.auth0" min="0" max="255"></div>
+          <div class="field"><label class="tip-label" title="Maximum consecutive failed PWD_AUTH attempts (AUTHLIM, bits 2..0 of ACCESS). 0 = unlimited retries (safest); 1-7 = permanently locks out the tag after N wrong attempts.">Auth Failure Limit (0 = unlimited, 1-7)</label><input type="number" x-model.number="pwdForm.authLimit" min="0" max="7"></div>
+        </div>
+        <div class="field"><label class="tip-label" title="Existing 4-byte password (8 hex chars) needed to authenticate before changing or removing protection on an already-protected tag.">Current Password (if already protected)</label><input type="text" x-model="pwdForm.currentPassword" placeholder="Optional 8 hex" class="mono"></div>
+        <label class="row" style="margin-bottom:12px" title="Set ACCESS bit 7 (PROT=1) so PWD_AUTH is required for both reading and writing pages from AUTH0 onward. Leave unchecked for write-only protection (PROT=0)."><input type="checkbox" x-model="pwdForm.protectRead"> Protect reads as well as writes</label>
+        <div class="row">
+          <button class="btn-primary" @click="setPassword()" :disabled="!connected || busy" title="Write PWD, PACK, ACCESS, and AUTH0 configuration pages to enable password protection.">Set Password</button>
+          <button @click="removePassword()" :disabled="!connected || busy" title="Reset AUTH0 to 0xFF and clear protection flags to disable password protection.">Remove Password</button>
         </div>
       </div>
     </div>
@@ -962,43 +962,33 @@
       </div>
     </div>
 
-    <!-- 6. MIFARE Classic Custom Keys, MAD1 & Value Blocks -->
+    <!-- 6. Ultralight EV1 Multi-Counters & NTAG I2C Plus Sector Select -->
     <div class="lab-card">
-      <div class="lab-head" @click="toggleCloneCard('clone_mfc')" :aria-expanded="Boolean(cloneCardsOpen['clone_mfc'])">
+      <div class="lab-head" @click="toggleCloneCard('clone_ev1_i2c')" :aria-expanded="Boolean(cloneCardsOpen['clone_ev1_i2c'])">
         <div class="lab-head-main">
-          <span class="lab-head-title"><span>6. MIFARE Classic Custom Keys, MAD1 &amp; Value Blocks</span>
-          <span class="pill pill-blue" x-show="customKeys.length" x-text="customKeys.length + ' pinned'"></span></span>
-          <span class="lab-head-sub">Pin custom 6-byte keys for Read/Write, import .dic key lists, format MAD1 NDEF, and modify Value Blocks</span>
+          <span class="lab-head-title">6. Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</span>
+          <span class="lab-head-sub">Read/increment EV1 3x 24-bit counters &amp; tearing flags (0x39/0xA5/0x3E) and switch NTAG I2C Plus sectors (0xC2)</span>
         </div>
-        <span class="lab-toggle" x-text="cloneCardsOpen['clone_mfc'] ? '−' : '+'"></span>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_ev1_i2c'] ? '−' : '+'"></span>
       </div>
-      <div class="lab-body" x-show="cloneCardsOpen['clone_mfc']">
+      <div class="lab-body" x-show="cloneCardsOpen['clone_ev1_i2c']">
         <div class="row" style="margin-bottom:10px">
-          <input type="text" x-model="newCustomKey" placeholder="Add 6-byte key (12 hex)" class="mono" style="flex:1" title="Custom 6-byte MIFARE Classic Key A/B (12 hex chars) tried automatically during Read and Write.">
-          <button class="btn-sm btn-primary" @click="addCustomKey()" title="Pin this 6-byte key into localStorage for automatic Read/Write authentication.">Add Key</button>
-          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, or Flipper mf_classic_dict.nfc key dictionary file. Lists >32 keys route automatically to Lab #21.">Import .dic<input type="file" accept=".dic,.keys,.nfc,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
-          <button class="btn-sm btn-blue" @click="formatMifareMadNdef()" :disabled="!connected || busy" title="Format a blank MIFARE Classic 1K card as a phone-readable NFC Forum MAD1 NDEF tag (Sector 0 MAD1 + Key A D3F7D3F7D3F7).">Format MAD1 NDEF</button>
+          <button class="btn-sm btn-blue" @click="readEv1Counters()" :disabled="!connected || busy" title="Read all three 24-bit one-way counters (READ_CNT 0x39) and tearing flags (CHECK_TEARING_EVENT 0x3E).">Read EV1 Counters &amp; Tearing</button>
+          <select x-model.number="ev1IncrIdx" style="width:95px" title="Select Ultralight EV1 counter index (0, 1, or 2)."><option value="0">Cnt #0</option><option value="1">Cnt #1</option><option value="2">Cnt #2</option></select>
+          <input type="number" x-model.number="ev1IncrDelta" min="1" max="1000" style="width:75px" title="Positive increment amount (1-1000) for one-way INCR_CNT (0xA5).">
+          <button class="btn-sm btn-danger" @click="incrEv1Counter()" :disabled="!connected || busy" title="One-way INCR_CNT (0xA5): counters cannot be decremented.">+ Incr</button>
         </div>
-        <div class="row" style="margin-bottom:12px" x-show="customKeys.length">
-          <template x-for="(k, ki) in customKeys" :key="k">
-            <span class="pill pill-blue mono">
-              <span x-text="k"></span>
-              <button @click="removeCustomKey(ki)" style="border:none;background:none;padding:0 2px;color:inherit;font-size:12px" title="Remove this pinned key.">&times;</button>
-            </span>
+        <div class="kv" x-show="ev1Counters" style="margin-bottom:10px">
+          <template x-for="c in (ev1Counters || [])" :key="c.index">
+            <div class="mono" style="font-size:12px" x-text="'Counter #' + c.index + ': ' + (c.value ?? 'N/A') + '  ·  Tearing: ' + (c.tearing || '-') + (c.validFlag ? ' (Valid 0xBD)' : '')"></div>
           </template>
         </div>
-        <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="Target MIFARE Classic data block number (cannot be Block 0 or a sector trailer).">Block #</label><input type="number" x-model.number="vbForm.block" min="1" max="254"></div>
-          <div class="field"><label class="tip-label" title="Signed 32-bit integer value to format into the Value Block.">Initial Value</label><input type="number" x-model.number="vbForm.value"></div>
-          <div class="field"><label class="tip-label" title="Delta amount for Increment (0xC1) or Decrement (0xC0) followed by Transfer (0xB0).">Delta</label><input type="number" x-model.number="vbForm.delta"></div>
-          <div class="field"><label class="tip-label" title="6-byte authentication key (12 hex chars) for this block's sector.">Auth Key (12 hex)</label><input type="text" x-model="vbForm.keyHex" class="mono"></div>
-        </div>
-        <div class="row" style="margin-top:6px">
-          <select x-model="vbForm.keyType" style="width:90px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
-          <button class="btn-sm btn-primary" @click="formatValueBlock()" :disabled="!connected || busy" title="Format the target block with a valid MIFARE Classic Value Block layout.">Format Value</button>
-          <button class="btn-sm btn-green" @click="modifyValueBlock('increment')" :disabled="!connected || busy" title="Send Increment (0xC1) + Transfer (0xB0) to add Delta to the Value Block.">+ Inc</button>
-          <button class="btn-sm btn-blue" @click="modifyValueBlock('decrement')" :disabled="!connected || busy" title="Send Decrement (0xC0) + Transfer (0xB0) to subtract Delta from the Value Block.">- Dec</button>
-          <button class="btn-sm" @click="modifyValueBlock('restore')" :disabled="!connected || busy" title="Send Restore (0xC2) + Transfer (0xB0) to copy the Value Block via the internal transfer buffer.">Restore</button>
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">NTAG I2C Plus (NT3H2111 / NT3H2211) Sector Select (0xC2)</div>
+          <div class="row">
+            <select x-model.number="i2cSector" style="flex:1" title="Select NTAG I2C Plus memory sector (0 = User/Config, 1 = Extended 2K, 3 = Register/SRAM)."><option value="0">Sector 0 (User Memory + Config)</option><option value="1">Sector 1 (2K Extended Memory)</option><option value="3">Sector 3 (Register / SRAM Access)</option></select>
+            <button class="btn-sm btn-primary" @click="selectI2cSector()" :disabled="!connected || busy" title="Send NTAG I2C Plus SECTOR_SELECT (0xC2) to switch active memory bank.">Select Sector</button>
+          </div>
         </div>
       </div>
     </div>
@@ -1035,11 +1025,52 @@
       </div>
     </div>
 
-    <!-- 8. Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
+    <!-- 8. MIFARE Classic Custom Keys, MAD1 & Value Blocks -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_mfc')" :aria-expanded="Boolean(cloneCardsOpen['clone_mfc'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>8. MIFARE Classic Custom Keys, MAD1 &amp; Value Blocks</span>
+          <span class="pill pill-blue" x-show="customKeys.length" x-text="customKeys.length + ' pinned'"></span></span>
+          <span class="lab-head-sub">Pin custom 6-byte keys for Read/Write, import .dic key lists, format MAD1 NDEF, and modify Value Blocks</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_mfc'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_mfc']">
+        <div class="row" style="margin-bottom:10px">
+          <input type="text" x-model="newCustomKey" placeholder="Add 6-byte key (12 hex)" class="mono" style="flex:1" title="Custom 6-byte MIFARE Classic Key A/B (12 hex chars) tried automatically during Read and Write.">
+          <button class="btn-sm btn-primary" @click="addCustomKey()" title="Pin this 6-byte key into localStorage for automatic Read/Write authentication.">Add Key</button>
+          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, or Flipper mf_classic_dict.nfc key dictionary file. Lists >32 keys route automatically to Lab #1.">Import .dic<input type="file" accept=".dic,.keys,.nfc,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
+          <button class="btn-sm btn-blue" @click="formatMifareMadNdef()" :disabled="!connected || busy" title="Format a blank MIFARE Classic 1K card as a phone-readable NFC Forum MAD1 NDEF tag (Sector 0 MAD1 + Key A D3F7D3F7D3F7).">Format MAD1 NDEF</button>
+        </div>
+        <div class="row" style="margin-bottom:12px" x-show="customKeys.length">
+          <template x-for="(k, ki) in customKeys" :key="k">
+            <span class="pill pill-blue mono">
+              <span x-text="k"></span>
+              <button @click="removeCustomKey(ki)" style="border:none;background:none;padding:0 2px;color:inherit;font-size:12px" title="Remove this pinned key.">&times;</button>
+            </span>
+          </template>
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" title="Target MIFARE Classic data block number (cannot be Block 0 or a sector trailer).">Block #</label><input type="number" x-model.number="vbForm.block" min="1" max="254"></div>
+          <div class="field"><label class="tip-label" title="Signed 32-bit integer value to format into the Value Block.">Initial Value</label><input type="number" x-model.number="vbForm.value"></div>
+          <div class="field"><label class="tip-label" title="Delta amount for Increment (0xC1) or Decrement (0xC0) followed by Transfer (0xB0).">Delta</label><input type="number" x-model.number="vbForm.delta"></div>
+          <div class="field"><label class="tip-label" title="6-byte authentication key (12 hex chars) for this block's sector.">Auth Key (12 hex)</label><input type="text" x-model="vbForm.keyHex" class="mono"></div>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <select x-model="vbForm.keyType" style="width:90px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
+          <button class="btn-sm btn-primary" @click="formatValueBlock()" :disabled="!connected || busy" title="Format the target block with a valid MIFARE Classic Value Block layout.">Format Value</button>
+          <button class="btn-sm btn-green" @click="modifyValueBlock('increment')" :disabled="!connected || busy" title="Send Increment (0xC1) + Transfer (0xB0) to add Delta to the Value Block.">+ Inc</button>
+          <button class="btn-sm btn-blue" @click="modifyValueBlock('decrement')" :disabled="!connected || busy" title="Send Decrement (0xC0) + Transfer (0xB0) to subtract Delta from the Value Block.">- Dec</button>
+          <button class="btn-sm" @click="modifyValueBlock('restore')" :disabled="!connected || busy" title="Send Restore (0xC2) + Transfer (0xB0) to copy the Value Block via the internal transfer buffer.">Restore</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 9. Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_magic')" :aria-expanded="Boolean(cloneCardsOpen['clone_magic'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">8. Magic Card (Gen1a / Gen2 CUID) Block 0 Writer &amp; Raw Block Editor</span>
+          <span class="lab-head-title">9. Magic Card (Gen1a / Gen2 CUID) Block 0 Writer &amp; Raw Block Editor</span>
           <span class="lab-head-sub">Probe/dump Gen1a backdoor, write Block 0 with auto-BCC, 1-click full 1K clone, or write any MIFARE Classic block</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_magic'] ? '−' : '+'"></span>
@@ -1095,11 +1126,11 @@
       </div>
     </div>
 
-    <!-- 9. MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3) -->
+    <!-- 10. MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3) -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_trailer')" :aria-expanded="Boolean(cloneCardsOpen['clone_trailer'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">9. MIFARE Classic Sector Trailer Access-Bits Calculator (<code>C1/C2/C3</code>)</span>
+          <span class="lab-head-title">10. MIFARE Classic Sector Trailer Access-Bits Calculator (<code>C1/C2/C3</code>)</span>
           <span class="lab-head-sub">Visually compute valid inverted C1/C2/C3 access bytes, Key A/B, and GPB for MIFARE Classic sector trailers</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_trailer'] ? '−' : '+'"></span>
@@ -1119,39 +1150,8 @@
         </div>
         <div class="row" style="margin-top:8px">
           <input type="text" x-model="trailerCalc.gpb" class="mono" style="width:72px" title="General Purpose Byte (Byte 9, e.g. 69 factory, C1 MAD1, 40 NDEF).">
-          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()" title="Copy this 16-byte trailer into the Raw Block Writer in card #8 and open it.">Copy to Block Writer</button>
+          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()" title="Copy this 16-byte trailer into the Raw Block Writer in card #9 and open it.">Copy to Block Writer</button>
           <button class="btn-sm" @click="copyText(computedTrailerHex())" title="Copy the computed 16-byte sector trailer hex to clipboard.">Copy Hex</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 10. Ultralight EV1 Multi-Counters & NTAG I2C Plus Sector Select -->
-    <div class="lab-card">
-      <div class="lab-head" @click="toggleCloneCard('clone_ev1_i2c')" :aria-expanded="Boolean(cloneCardsOpen['clone_ev1_i2c'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">10. Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</span>
-          <span class="lab-head-sub">Read/increment EV1 3x 24-bit counters &amp; tearing flags (0x39/0xA5/0x3E) and switch NTAG I2C Plus sectors (0xC2)</span>
-        </div>
-        <span class="lab-toggle" x-text="cloneCardsOpen['clone_ev1_i2c'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="cloneCardsOpen['clone_ev1_i2c']">
-        <div class="row" style="margin-bottom:10px">
-          <button class="btn-sm btn-blue" @click="readEv1Counters()" :disabled="!connected || busy" title="Read all three 24-bit one-way counters (READ_CNT 0x39) and tearing flags (CHECK_TEARING_EVENT 0x3E).">Read EV1 Counters &amp; Tearing</button>
-          <select x-model.number="ev1IncrIdx" style="width:95px" title="Select Ultralight EV1 counter index (0, 1, or 2)."><option value="0">Cnt #0</option><option value="1">Cnt #1</option><option value="2">Cnt #2</option></select>
-          <input type="number" x-model.number="ev1IncrDelta" min="1" max="1000" style="width:75px" title="Positive increment amount (1-1000) for one-way INCR_CNT (0xA5).">
-          <button class="btn-sm btn-danger" @click="incrEv1Counter()" :disabled="!connected || busy" title="One-way INCR_CNT (0xA5): counters cannot be decremented.">+ Incr</button>
-        </div>
-        <div class="kv" x-show="ev1Counters" style="margin-bottom:10px">
-          <template x-for="c in (ev1Counters || [])" :key="c.index">
-            <div class="mono" style="font-size:12px" x-text="'Counter #' + c.index + ': ' + (c.value ?? 'N/A') + '  ·  Tearing: ' + (c.tearing || '-') + (c.validFlag ? ' (Valid 0xBD)' : '')"></div>
-          </template>
-        </div>
-        <div style="border-top:1px solid var(--border);padding-top:10px">
-          <div style="font-size:12px;font-weight:700;margin-bottom:6px">NTAG I2C Plus (NT3H2111 / NT3H2211) Sector Select (0xC2)</div>
-          <div class="row">
-            <select x-model.number="i2cSector" style="flex:1" title="Select NTAG I2C Plus memory sector (0 = User/Config, 1 = Extended 2K, 3 = Register/SRAM)."><option value="0">Sector 0 (User Memory + Config)</option><option value="1">Sector 1 (2K Extended Memory)</option><option value="3">Sector 3 (Register / SRAM Access)</option></select>
-            <button class="btn-sm btn-primary" @click="selectI2cSector()" :disabled="!connected || busy" title="Send NTAG I2C Plus SECTOR_SELECT (0xC2) to switch active memory bank.">Select Sector</button>
-          </div>
         </div>
       </div>
     </div>
@@ -1418,7 +1418,7 @@
         <b>Low-Level RF Warning:</b> Raw ISO 14443-A mode bypasses PN532 framing protections. Sending raw write/lock frames with CRC disabled can corrupt tags. CIU registers (<code>0x6302</code>/<code>0x6303</code>/<code>0x633D</code>) are automatically restored after every command.
       </div>
       <div class="row" style="margin-bottom:12px">
-        <input type="text" x-model="termHex" @keydown.enter="sendTerminal()" :placeholder="termMode === 'apdu' ? 'APDU hex, e.g. 00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00' : 'Payload hex, e.g. 02 or 4A 01 00'" class="mono" style="flex:1;font-size:14px">
+        <input type="text" x-model="termHex" @keydown.enter="if (connected && !busy) sendTerminal()" :placeholder="termMode === 'apdu' ? 'APDU hex, e.g. 00 A4 04 00 0E 32 50 41 59 2E 53 59 53 2E 44 44 46 30 31 00' : 'Payload hex, e.g. 02 or 4A 01 00'" class="mono" style="flex:1;font-size:14px">
         <button class="btn-primary" @click="sendTerminal()" :disabled="!connected || busy">Send</button>
         <button @click="termHistory=[]">Clear</button>
       </div>
@@ -1434,7 +1434,7 @@
       </div>
     </div>
 
-    <!-- Pillar 4A: Multi-Step APDU & PN532 Protocol Sequencer -->
+    <!-- Multi-Step APDU & PN532 Protocol Sequencer -->
     <div class="card">
       <h3>
         <span>Multi-Step APDU &amp; PN532 Protocol Sequencer (Reproducible Lab Scripts)</span>
@@ -1469,7 +1469,7 @@
       </div>
     </div>
 
-    <!-- Pillar 4A: Defensive NDEF / TLV Spec-Boundary Test Vector Generator -->
+    <!-- Defensive NDEF / TLV Spec-Boundary Test Vector Generator -->
     <div class="card">
       <h3>NDEF / TLV Spec-Boundary Test Vector Generator (Defensive Parser QA)</h3>
       <p class="muted" style="margin-top:0;font-size:12px">Generate controlled edge-case and malformed NDEF/TLV test vectors (0-length empty record, 3-byte TLV 256B boundary, 3-part chunked NDEF, embedded NUL UTF-8, truncated payload length, reserved TNF=0x07) to stress-test your own mobile apps, kiosks, or embedded NFC parsers.</p>
@@ -1618,9 +1618,9 @@
         </div>
         <div class="row">
           <label class="tip-label" style="font-size:12px" title="RFConfiguration Item 0x05 (MxRtyPassiveActivation): Number of retries for InListPassiveTarget (0x00 = single attempt, 0x20 = ~32 retries, 0xFF = retry forever until a tag appears).">MaxRetries:</label><input type="number" x-model.number="rfRetries" min="0" max="255" style="width:75px">
-          <button class="btn-sm" @click="applyRetries()" :disabled="!connected">Apply</button>
+          <button class="btn-sm" @click="applyRetries()" :disabled="!connected || busy">Apply</button>
           <label class="tip-label" style="font-size:12px" title="SetParameters (0x12) bitmask: Bit 0=fNADUsed, Bit 1=fDIDUsed, Bit 2=fAutomaticATR_RES (0x04), Bit 4=fAutomaticRATS (0x10), Bit 5=fPICC (0x20), Bit 6=fRemovePrePostamble (0x40). Default is 0x14 (20).">SetParameters:</label><input type="number" x-model.number="paramFlags" min="0" max="255" style="width:75px">
-          <button class="btn-sm" @click="applyParameters()" :disabled="!connected">Apply</button>
+          <button class="btn-sm" @click="applyParameters()" :disabled="!connected || busy">Apply</button>
         </div>
       </div>
 
@@ -1636,7 +1636,7 @@
         </div>
         <div class="row" x-show="gpio">
           <template x-for="bit in [0,1,2,3,4,5]" :key="bit">
-            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" :disabled="!hwGpioArmed" x-text="'P3' + bit" :title="'Toggle 3.3V CMOS pin P3' + bit + ' (requires Arm GPIO Outputs).'"></button>
+            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" :disabled="!connected || busy || !hwGpioArmed" x-text="'P3' + bit" :title="'Toggle 3.3V CMOS pin P3' + bit + ' (requires Arm GPIO Outputs).'"></button>
           </template>
         </div>
       </div>
@@ -1711,623 +1711,11 @@
       </div>
     </div>
 
-    <!-- 1. Passive 13.56 MHz RF Field Sniffer -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab1')" :aria-expanded="Boolean(labsOpen['lab1'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title"><span>1. Passive 13.56 MHz RF Field Sniffer</span>
-          <span class="pill" :class="rfSnifferRunning ? 'pill-green' : 'pill-amber'" x-text="rfSnifferRunning ? ('● Sniffing (' + rfSnifferHits + ' hits)') : '○ Idle'"></span></span>
-          <span class="lab-head-sub">Passive external 13.56 MHz field detector + Geiger audio</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab1'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab1']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Turns PN532 TX carrier OFF and passively samples the internal RF Level Detector (<code>GetGeneralStatus</code> + <code>CIU_Status1 0x6307</code>) to identify active nearby 13.56 MHz readers, phones, or unauthorized emitters.</p>
-        <div class="row" style="margin-bottom:10px">
-          <button :class="rfSnifferRunning ? 'btn-danger' : 'btn-primary'" @click="toggleRfSniffer()" :disabled="!connected" x-text="rfSnifferRunning ? '■ Stop Sniffer' : '▶ Start Passive RF Sniffer'" title="Turns PN532 TX carrier OFF and polls external 13.56 MHz RF field presence at ~20 Hz."></button>
-          <label class="row" style="font-size:12px" title="Play a Web Audio Geiger counter click whenever an external 13.56 MHz RF burst is detected."><input type="checkbox" x-model="rfSnifferAudio"> Geiger Clicks</label>
-        </div>
-        <div style="display:flex;gap:2px;align-items:flex-end;height:44px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--card2)">
-          <template x-for="(v, i) in rfSnifferSamples" :key="i">
-            <div style="flex:1;min-width:3px;border-radius:2px" :style="'height:' + (v ? '100%' : '12%') + ';background:' + (v ? 'var(--green)' : 'var(--border)')"></div>
-          </template>
-          <span class="muted" style="font-size:11.5px;margin:auto" x-show="!rfSnifferSamples.length">No samples yet - start sniffer and hold near an NFC reader or phone</span>
-        </div>
-      </div>
-    </div>
-
-      <!-- 2. 13.56 MHz OOK Radio Terminal & Morse Beacon -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab2')" :aria-expanded="Boolean(labsOpen['lab2'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">2. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</span>
-          <span class="lab-head-sub">13.56 MHz OOK Morse/Data TX + 2-PN532 live RX decoder</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab2'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab2']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Keys the 13.56 MHz ISM carrier ON/OFF to transmit ITU Morse code or low-baud 8N1 OOK ASCII data receivable on an SDR, AM shortwave radio, or a second PN532 running the RF Sniffer.</p>
-        <div class="row" style="gap:8px;margin-bottom:8px">
-          <div class="field" style="flex:1;margin:0"><label class="tip-label" title="Text message to key over 13.56 MHz OOK (ITU Morse code or 8N1 asynchronous OOK bytes).">Message</label><input type="text" x-model="ookText" class="mono"></div>
-          <div class="field" style="width:120px;margin:0"><label class="tip-label" title="Morse keys ITU dots/dashes; OOK Data keys 1 start bit + 8 LSB data bits + 2 stop bits per byte.">Mode</label><select x-model="ookMode"><option value="morse">ITU Morse</option><option value="data">OOK 8N1 Data</option></select></div>
-          <div class="field" style="width:90px;margin:0"><label class="tip-label" title="Duration of one Morse dot or one OOK data bit in milliseconds (30-300 ms).">Bit / Dot ms</label><input type="number" x-model.number="ookSpeedMs" min="25" max="300"></div>
-        </div>
-        <div class="kv mono" style="font-size:11.5px;margin-bottom:8px" x-show="ookMode === 'morse'" x-text="'Morse: ' + ookMorsePreview()"></div>
-        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
-          <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF. Remove tags from the pad during transmission to avoid unintended resets.
-        </div>
-        <div class="row">
-          <button :class="ookRunning ? 'btn-danger' : 'btn-primary'" @click="runOokTransmit()" :disabled="!connected || ookRxRunning" x-text="ookRunning ? '■ Abort TX' : '▶ Transmit on 13.56 MHz'" title="Key the 13.56 MHz carrier ON/OFF to transmit the message."></button>
-          <button :class="ookRxRunning ? 'btn-danger' : 'btn-blue'" @click="runOokReceive()" :disabled="!connected || ookRunning" x-text="ookRxRunning ? '■ Stop RX' : '◎ Listen & Decode OOK'" title="Passively listen with TX OFF and auto-decode an incoming 8N1 OOK message from a second PN532 at the matching Bit ms rate."></button>
-        </div>
-        <div class="muted mono" style="font-size:11.5px;margin-top:6px" x-show="ookLastInfo" x-text="ookLastInfo"></div>
-      </div>
-    </div>
-
-      <!-- 3. Inductive Proximity Radar -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab3')" :aria-expanded="Boolean(labsOpen['lab3'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">3. Inductive Proximity Radar</span>
-          <span class="lab-head-sub">16-point antenna impedance detuning sweep (Diagnose 0x07)</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab3'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab3']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sweeps <code>Diagnose 0x07</code> across all 16 upper/lower antenna impedance thresholds against an empty-pad baseline to detect nearby metal, foil, hands, or phones inductively with no NFC tag required.</p>
-        <div class="row">
-          <button class="btn-sm btn-blue" @click="calibrateRadar()" :disabled="!connected || busy" title="Measure the empty-pad 4x4 antenna impedance baseline.">Calibrate Empty Pad</button>
-          <button class="btn-sm btn-primary" @click="sweepRadar()" :disabled="!connected || busy" title="Sweep all 16 Diagnose 0x07 upper/lower impedance thresholds and compare against baseline.">Sweep Impedance</button>
-          <span class="pill pill-blue" x-show="radarResult" x-text="radarResult ? ('Detune: ' + radarResult.proximityPct + '% (' + radarResult.triggered + '/16)') : ''"></span>
-        </div>
-      </div>
-    </div>
-
-      <!-- 4. Badge & Tag Presence Watchdog -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab_watchdog')" :aria-expanded="Boolean(labsOpen['lab_watchdog'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title"><span>4. Badge &amp; Tag Presence Watchdog</span>
-          <span class="pill" :class="presenceState === 'present' ? 'pill-green' : 'pill-amber'" x-text="presenceRunning ? presenceState.toUpperCase() : '○ Idle'"></span></span>
-          <span class="lab-head-sub">Continuous UID enter/leave polling with chimes, clipboard copy, webhooks &amp; GPIO trigger</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab_watchdog'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab_watchdog']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Continuously polls for an optional target UID (or any ISO 14443-A badge/tag) entering and leaving the reader pad, firing Web Audio chimes, clipboard UID copy, HTTP POST webhooks, or armed Lab #7 GPIO rules.</p>
-        <div class="row" style="gap:8px;margin-bottom:6px">
-          <input type="text" x-model="presenceUid" class="mono" style="flex:1" placeholder="Optional Target UID (empty = any tag)" title="Optional UID hex to watch (leave blank to track any ISO 14443-A tag/badge entering or leaving the pad).">
-          <button class="btn-sm" :class="presenceRunning ? 'btn-danger' : 'btn-green'" @click="togglePresenceWatchdog()" :disabled="!connected" x-text="presenceRunning ? '■ Stop Watchdog' : '▶ Start Watchdog'" title="Start or stop continuous polling for badge/tag arrival and departure events (optionally firing chime, clipboard copy, webhook, or armed GPIO rule)."></button>
-          <span class="pill" :class="presenceState === 'present' ? 'pill-green' : 'pill-amber'" x-text="presenceState.toUpperCase()"></span>
-        </div>
-        <div class="row" style="gap:8px;margin-bottom:6px">
-          <input type="url" x-model="presenceWebhook" style="flex:1" placeholder="Optional Webhook POST URL (Home Assistant, ntfy.sh…)" title="Optional HTTP POST URL fired with JSON {event:'enter', uid, ts} whenever a matching tag enters the pad.">
-          <label class="row" style="font-size:11.5px" title="Play Web Audio chimes when a tag enters or leaves the pad."><input type="checkbox" x-model="presenceAudio"> Chime</label>
-          <label class="row" style="font-size:11.5px" title="Copy the detected tag UID to the clipboard automatically on entry."><input type="checkbox" x-model="presenceCopyUid"> Copy UID</label>
-        </div>
-        <div class="kv mono" style="font-size:11px;max-height:76px;overflow-y:auto" x-show="presenceLog.length">
-          <template x-for="(ln, i) in presenceLog" :key="i"><div x-text="ln"></div></template>
-        </div>
-      </div>
-    </div>
-
-      <!-- 5. Wireless Power & NFC LED Dimmer -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab4')" :aria-expanded="Boolean(labsOpen['lab4'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">5. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</span>
-          <span class="lab-head-sub">64-step RF carrier power dimmer & NFC LED breathing wave</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab4'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab4']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Controls the PN532 P-driver CW conductance (64 steps, <code>0x00-0x3F</code>) while holding the 13.56 MHz carrier ON to wirelessly power, dim, or sweep passive NFC LEDs and energy-harvesting sensors.</p>
-        <div class="field">
-          <label class="tip-label" title="CIU_CWGsP (0x6318) conductance level 0..63. Higher values deliver stronger 13.56 MHz magnetic field coupling to passive NFC LEDs and energy-harvesting tags.">RF Carrier Conductance Level: <b x-text="cwLevel + ' / 63 (' + Math.round((cwLevel/63)*100) + '%)'"></b></label>
-          <input type="range" min="0" max="63" x-model.number="cwLevel" @change="applyCwPower()" :disabled="!connected">
-        </div>
-        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
-          <b>Thermal Notice:</b> Continuous high carrier power can warm tiny passive NFC LEDs over extended runs. Original <code>CIU_CWGsP</code> is restored on stop.
-        </div>
-        <div class="row">
-          <button class="btn-sm" @click="readCwPower()" :disabled="!connected || busy" title="Read current CIU_CWGsP (0x6318) register value.">Read Level</button>
-          <button class="btn-sm btn-primary" @click="applyCwPower()" :disabled="!connected || busy" title="Write CIU_CWGsP (0x6318) and keep RF carrier ON.">Apply Power</button>
-          <button class="btn-sm" :class="cwBreathing ? 'btn-danger' : 'btn-blue'" @click="toggleCwBreathing()" :disabled="!connected" x-text="cwBreathing ? '■ Stop Breathing' : '▶ LED Breathing Wave'" title="Smoothly modulate CIU_CWGsP in a sine wave to breathe a passive NFC LED sticker. Restores original conductance on stop."></button>
-        </div>
-      </div>
-    </div>
-
-      <!-- 5. Through-Glass NTAG I2C Plus SRAM Bridge -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab5')" :aria-expanded="Boolean(labsOpen['lab5'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">6. Through-Glass NTAG I2C Plus 64B SRAM Bridge</span>
-          <span class="lab-head-sub">64-byte volatile SRAM pass-through tunnel across glass/enclosures</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab5'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab5']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Reads and writes the 64-byte volatile SRAM pass-through buffer (<code>Pages 0xF0-0xFF</code>) on an <code>NT3H2111/2211</code> chip for a battery-free, galvanically isolated wireless data tunnel across enclosures.</p>
-        <div class="row" style="gap:8px;margin-bottom:8px">
-          <input type="text" x-model="sramInput" class="mono" style="flex:1" placeholder="Up to 64 bytes text or hex to send into SRAM" title="Payload to stream into NTAG I2C Plus 64-byte volatile SRAM pass-through buffer.">
-          <label class="row" style="font-size:12px" title="Interpret input as raw hex bytes instead of UTF-8 text."><input type="checkbox" x-model="sramAsHex"> Hex</label>
-        </div>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-blue" @click="readSramBridge()" :disabled="!connected || busy" title="Read all 64 bytes from NTAG I2C Plus volatile SRAM pass-through pages 0xF0..0xFF.">Read 64B SRAM</button>
-          <button class="btn-sm btn-primary" @click="writeSramBridge()" :disabled="!connected || busy" title="Stream up to 64 bytes into NTAG I2C Plus volatile SRAM pass-through pages 0xF0..0xFF (does not wear EEPROM).">Write 64B SRAM</button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="sramOutput" x-text="sramOutput ? ('Text: ' + sramOutput.text + '  |  Hex: ' + sramOutput.hex) : ''"></div>
-      </div>
-    </div>
-
-      <!-- 6. PN532 GPIO Automation Rules -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab6')" :aria-expanded="Boolean(labsOpen['lab6'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">7. PN532 GPIO Automation Rules (<code>P30-P35</code>)</span>
-          <span class="lab-head-sub">Tag-triggered 3.3V CMOS P30-P35 GPIO rules (electrical safety guarded)</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab6']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive <code>P30-P35</code> automatically when the Presence Watchdog or Dual-Card Verification sees a matching UID, allowing a USB PN532 to trigger external LEDs, buzzers, or transistor-driven relays with no external microcontroller.</p>
-        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
-          <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
-        </div>
-        <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="Optional tag UID (hex) that triggers this GPIO rule (leave blank to fire on any tag).">Trigger UID (opt.)</label><input type="text" x-model="gpioRule.uid" class="mono" placeholder="Any UID"></div>
-          <div class="field"><label class="tip-label" title="Target PN532 Port 3 GPIO pin (P30 through P35).">GPIO Pin</label><select x-model.number="gpioRule.pinBit"><option value="0">P30</option><option value="1">P31</option><option value="2">P32</option><option value="3">P33</option><option value="4">P34</option><option value="5">P35</option></select></div>
-          <div class="field"><label class="tip-label" title="Action to execute on the GPIO pin when triggered (Pulse HIGH, Latch HIGH, Latch LOW, or Toggle).">Action</label><select x-model="gpioRule.action"><option value="pulse">Pulse HIGH</option><option value="high">Set HIGH</option><option value="low">Set LOW</option><option value="toggle">Toggle</option></select></div>
-          <div class="field"><label class="tip-label" title="Pulse duration in milliseconds when Action is Pulse HIGH.">Pulse ms</label><input type="number" x-model.number="gpioRule.pulseMs" min="20" max="5000"></div>
-        </div>
-        <div class="row" style="margin-top:6px">
-          <label class="row" style="font-size:12px" title="Arm this rule so the Presence Watchdog fires the GPIO pin automatically on tag entry."><input type="checkbox" x-model="gpioRule.armed"> Arm Rule for Watchdog</label>
-          <button class="btn-sm btn-danger" @click="testGpioRuleNow()" :disabled="!connected || busy" title="Test-fire this GPIO pin action immediately (requires confirmation).">Test Fire Pin</button>
-        </div>
-      </div>
-    </div>
-
-      <!-- 7. Smartcard Hardware TRNG Entropy Harvester -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab7')" :aria-expanded="Boolean(labsOpen['lab7'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">8. Certified Smartcard Hardware TRNG Entropy Harvester</span>
-          <span class="lab-head-sub">Certified hardware TRNG RndB bytes from DESFire / 424 DNA / UL-C</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab7'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab7']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Harvests certified hardware random bytes (<code>RndB</code>) from any MIFARE DESFire, NTAG 424 DNA (<code>0xAA</code>), or MIFARE Ultralight C (<code>0x1A</code>) card with <b>no key required</b>, scoring Shannon entropy offline.</p>
-        <div class="row" style="margin-bottom:8px">
-          <label class="tip-label" style="font-size:12px" title="Number of hardware random bytes to harvest from the smartcard TRNG (8 to 256 bytes).">Bytes:</label>
-          <input type="number" x-model.number="trngBytes" min="8" max="256" step="8" style="width:80px">
-          <button class="btn-sm btn-primary" @click="harvestTrng()" :disabled="!connected || busy" title="Repeatedly request RndB hardware random challenges from a DESFire (0xAA) or Ultralight C (0x1A) card on the pad.">Harvest Entropy</button>
-          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.hex)" title="Copy harvested hardware random bytes as hexadecimal.">Copy Hex</button>
-          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.base64)" title="Copy harvested hardware random bytes as Base64.">Copy Base64</button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="trngResult">
-          <div class="kv-label" x-text="trngResult ? (trngResult.source + ' · UID ' + trngResult.uid + ' · H=' + trngResult.shannonEntropy + ' bits/B') : ''"></div>
-          <div x-text="trngResult ? ('HEX: ' + trngResult.hex) : ''"></div>
-          <div class="muted" x-text="trngResult ? ('B64: ' + trngResult.base64) : ''"></div>
-        </div>
-      </div>
-    </div>
-
-      <!-- 8. RF Coupling Benchmarker & Wallet Shielding Tester -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab8')" :aria-expanded="Boolean(labsOpen['lab8'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">9. RF Coupling Benchmarker &amp; Wallet Shielding Tester</span>
-          <span class="lab-head-sub">33–48 dB gain sweep benchmarker & RFID-blocking wallet / clash tester</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab8'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab8']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Benchmarks tag read reliability and latency across <code>CIU_RFCfg</code> gain levels (33-48 dB) for tuning antennas or implants, and tests RFID-blocking wallets and stacked-card clashes at 48 dB.</p>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="runRfBenchmark()" :disabled="!connected || busy" title="Run rapid poll trials across CIU_RFCfg gain levels (33, 38, 43, 48 dB) to find optimal RF coupling.">Benchmark Coupling</button>
-          <label class="row" style="font-size:12px" title="Sweep CIU_RFCfg from 33 dB to 48 dB (restoring original gain afterward)."><input type="checkbox" x-model="benchSweepGains"> Sweep Gains</label>
-          <button class="btn-sm btn-blue" @click="runWalletTest()" :disabled="!connected || busy" title="Boost receiver gain to 48 dB and poll MaxTg=2 + InAutoPoll to test whether an RFID-blocking wallet shields cards or causes multi-card clashes.">Test Wallet / Clash</button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px;margin-bottom:6px" x-show="benchResult">
-          <div class="kv-label" x-text="benchResult ? ('Best Gain: ' + benchResult.best.label + ' (' + benchResult.best.successPct + '% · avg ' + (benchResult.best.avgMs ?? '-') + 'ms)') : ''"></div>
-          <template x-for="r in (benchResult ? benchResult.results : [])" :key="r.label">
-            <div x-text="r.label + ': ' + r.ok + '/' + r.trials + ' (' + r.successPct + '%) · avg ' + (r.avgMs ?? '-') + 'ms'"></div>
-          </template>
-        </div>
-        <div class="kv mono" style="font-size:11.5px" x-show="walletResult" x-text="walletResult ? (walletResult.verdict + (walletResult.uids.length ? (' · UIDs: ' + walletResult.uids.join(', ')) : '')) : ''"></div>
-      </div>
-    </div>
-
-      <!-- 9. NTAG 213 TT Tag Tamper Loop Inspector -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab9')" :aria-expanded="Boolean(labsOpen['lab9'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">10. NTAG 213 TT Tag Tamper Loop (<code>0xA4</code>)</span>
-          <span class="lab-head-sub">Physical tamper-loop continuity reader (READ_TT_STATUS 0xA4)</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab9'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab9']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sends NXP <code>READ_TT_STATUS (0xA4)</code> to verify the physical tamper-loop continuity bit on <b>NTAG 213 TT</b> anti-tamper seals (factory-closed intact loop vs opened/broken seal).</p>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="checkTagTamper()" :disabled="!connected || busy" title="Send NXP READ_TT_STATUS (0xA4 0x00) to inspect the physical tamper-loop state on an NTAG 213 TT tag.">Check Tamper Loop</button>
-        </div>
-        <div class="kv mono" style="font-size:12px" x-show="tamperResult">
-          <span class="pill" :class="tamperResult && tamperResult.intact ? 'pill-green' : 'pill-red'" x-text="tamperResult ? tamperResult.state : ''"></span>
-          <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + tamperResult.uid + ' · Raw: ' + tamperResult.rawHex) : ''"></span>
-        </div>
-      </div>
-    </div>
-
-      <!-- 10. Apple ECP 1.0 & 2.0 Tooling (Builder, Decoder & Express Poll Loop) -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab10')" :aria-expanded="Boolean(labsOpen['lab10'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">11. Apple ECP 1.0 &amp; 2.0 Tooling (Wallet / Express Wakeup)</span>
-          <span class="lab-head-sub">ECP 1.0/2.0 Wallet/Transit/HomeKey/CarKey builder, decoder & wakeup loop</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab10'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab10']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Build, decode, and transmit Apple Enhanced Contactless Polling (<code>0x6A</code>) frames for Express Transit, HomeKey, CarKey, Student ID, GymKit, or VAS, or run a live <b>ECP + Poll Loop</b> that wakes a sleeping iPhone/Watch and captures its response.</p>
-        <div class="field" style="margin-bottom:6px">
-          <label class="tip-label" title="Select a real-world Apple ECP 1.0 or ECP 2.0 preset (loads its exact frame bytes into the hex editor below).">ECP Preset</label>
-          <select x-model="ecpSelected" @change="selectEcpPreset()">
-            <template x-for="p in ecpPresets" :key="p.id">
-              <option :value="p.id" x-text="p.name + ' - ' + p.desc"></option>
-            </template>
-          </select>
-        </div>
-        <div class="row" style="gap:6px;margin-bottom:6px">
-          <input type="number" x-model.number="ecpTermType" min="0" max="255" style="width:64px" title="ECP 2.0 Terminal Type byte (0=Transit/GymKit, 2=Access/HomeKey/CarKey/Student).">
-          <input type="number" x-model.number="ecpSubType" min="0" max="255" style="width:64px" title="ECP 2.0 Sub-Type byte (0=GymKit, 1=EMV Transit/CarKey, 2=Closed-Loop Transit, 3=Student ID, 6=HomeKey).">
-          <input type="text" x-model="ecpTciHex" class="mono" style="width:92px" placeholder="TCI 6 hex" title="3-byte Transit/Access Network Identifier (TCI, 6 hex chars, e.g. 030000 for Suica, 030400 for Clipper).">
-          <button class="btn-sm" @click="buildCustomEcp2()" title="Assemble a custom 15-byte ECP 2.0 frame from Terminal Type, Sub-Type, and 3-byte TCI.">Build ECP 2.0</button>
-        </div>
-        <div class="field" style="margin-bottom:6px">
-          <label class="tip-label" title="Raw hex bytes transmitted via InCommunicateThru with ISO 14443-A CRC_A enabled. Edit freely to test custom ECP frames.">ECP Frame Hex (Live Decoded)</label>
-          <input type="text" x-model="ecpCustomHex" class="mono">
-        </div>
-        <div class="kv mono" style="font-size:11px;margin-bottom:8px" x-text="ecpDecodedSummary()"></div>
-        <div class="row" style="margin-bottom:6px">
-          <button class="btn-sm btn-primary" @click="fireAppleEcp()" :disabled="!connected || busy || ecpLoopRunning" title="Transmit this ECP frame once over ISO 14443-A.">Send Single Frame</button>
-          <button class="btn-sm" :class="ecpLoopRunning ? 'btn-danger' : 'btn-green'" @click="toggleEcpPollLoop()" :disabled="!connected" x-text="ecpLoopRunning ? '■ Stop ECP Poll Loop' : '▶ Start ECP + Poll Loop'" title="Continuously send the ECP wakeup frame followed by InListPassiveTarget so a sleeping iPhone/Watch wakes Express Mode and reports its UID/ATQA/SAK."></button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px" x-show="ecpResult" x-text="ecpResult"></div>
-      </div>
-    </div>
-
-      <!-- 11. Post-0xFE Hidden Storage Vault (AES-128) -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab11')" :aria-expanded="Boolean(labsOpen['lab11'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">12. Post-<code>0xFE</code> Hidden Storage Vault (Optional AES-128)</span>
-          <span class="lab-head-sub">Stores plaintext (0xF533) or AES-128-CBC + CMAC encrypted (0xF532) payloads after the NDEF 0xFE terminator</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab11'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab11']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Writes an integrity-checked vault into unused Type 2 user pages strictly <b>after</b> the NDEF <code>0xFE</code> terminator (where standard mobile NFC readers stop parsing). Leave the passphrase blank to store a compact unencrypted vault (<code>0xF533</code>), or enter a passphrase to encrypt with AES-128-CBC + CMAC (<code>0xF532</code>).</p>
-        <div class="grid2" style="gap:8px;margin-bottom:8px">
-          <div class="field" style="margin:0"><label class="tip-label" title="Text payload written into trailing Type 2 pages after the NDEF 0xFE terminator.">Hidden Payload</label><input type="text" x-model="stegoSecret" placeholder="Payload to store after 0xFE"></div>
-          <div class="field" style="margin:0"><label class="tip-label" title="Optional passphrase to encrypt with AES-128-CBC + CMAC (0xF532). Leave blank for an unencrypted integrity-checked vault (0xF533).">Passphrase (Optional)</label><input type="password" x-model="stegoPassphrase" placeholder="Optional (blank = unencrypted vault)"></div>
-        </div>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="writeStegoVault()" :disabled="!connected || busy" title="Write payload (unencrypted 0xF533 if passphrase blank, or AES-128-CBC + CMAC 0xF532 if passphrase set) after 0xFE without altering visible NDEF records.">Write After 0xFE</button>
-          <button class="btn-sm btn-blue" @click="readStegoVault()" :disabled="!connected || busy" title="Scan trailing pages after 0xFE for a 0xF533 (unencrypted) or 0xF532 (AES-128 encrypted) vault, verify integrity, and display the payload.">Read / Decrypt Vault</button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="stegoResult" x-text="stegoResult"></div>
-      </div>
-    </div>
-
-      <!-- 12. Peak Multi-Layer Forensics Scanner -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab12')" :aria-expanded="Boolean(labsOpen['lab12'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">13. Peak Contactless Forensics Scanner (Read-Only)</span>
-          <span class="lab-head-sub">Deep read-only timing, vendor, ECDSA, Gen1a & smartcard applet forensics</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab12'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab12']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Multi-layer read-only fingerprinting: 3-sample RF latency and jitter, rotating/random UID detection, ISO 7816-6 manufacturer ID, NXP ECDSA <code>0x3C</code> originality, post-<code>0xFE</code> hidden data, Gen1a clone/BCC audit, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey, and Calypso.</p>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="runForensicsScan()" :disabled="!connected || busy" title="Run the full multi-layer read-only forensic analysis on any tag, card, security key, smartphone wallet, or passport.">Run Deep Forensics Scan</button>
-          <span class="pill pill-blue" x-show="forensicsResult" x-text="forensicsResult ? ('Confidence: ' + forensicsResult.confidence) : ''"></span>
-          <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('txt')" title="Download full human-readable forensics report (.txt).">Export .txt</button>
-          <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('json')" title="Download structured JSON forensics report.">Export .json</button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px;max-height:240px;overflow-y:auto" x-show="forensicsResult">
-          <div class="kv-label" x-text="forensicsResult ? (forensicsResult.classification + ' · avg ' + forensicsResult.timing.avgMs + 'ms (jitter ' + forensicsResult.timing.jitterMs + 'ms)') : ''"></div>
-          <template x-for="(an, ai) in (forensicsResult ? forensicsResult.anomalies : [])" :key="'an'+ai">
-            <div style="color:var(--amber);font-weight:600" x-text="'! ' + an"></div>
-          </template>
-          <template x-for="a in (forensicsResult ? forensicsResult.applets : [])" :key="a.aid">
-            <div style="color:var(--green)" x-text="'✓ Applet: ' + a.name + ' [' + a.aid + ']' + (a.detail ? (' · ' + a.detail) : '')"></div>
-          </template>
-          <template x-for="(ev, ei) in (forensicsResult ? forensicsResult.evidence : [])" :key="'ev'+ei">
-            <div class="muted" x-text="'• ' + ev"></div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-      <!-- 13. FeliCa Transit Card Decoder (Suica/PASMO/ICOCA) -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab13')" :aria-expanded="Boolean(labsOpen['lab13'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">14. FeliCa Transit Decoder (Suica / PASMO / ICOCA)</span>
-          <span class="lab-head-sub">Suica / PASMO / ICOCA Service 0x090F ride dates & Yen balance</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab13'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab13']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sends FeliCa <code>Check (0x06)</code> on public unencrypted Service <code>0x090F</code> blocks to decode transaction dates, ride/purchase types, and little-endian Yen balance on Suica, PASMO, and ICOCA cards.</p>
-        <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-blue" @click="readTransitHistory()" :disabled="!connected || busy" title="Read the 6 most recent Service 0x090F transit blocks from a Japanese FeliCa IC card.">Read Transit Balance &amp; Rides</button>
-          <span class="pill pill-green" x-show="transitResult && transitResult.latestBalanceYen !== null" x-text="transitResult ? ('Balance: ¥' + transitResult.latestBalanceYen) : ''"></span>
-        </div>
-        <div class="kv mono" style="font-size:11.5px" x-show="transitResult">
-          <template x-for="r in (transitResult ? transitResult.rides : [])" :key="r.block">
-            <div x-text="r.date + '  ·  ' + r.type + '  ·  ¥' + r.balanceYen"></div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-      <!-- 14. Dynamic Rotating NDEF Emulator -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab14')" :aria-expanded="Boolean(labsOpen['lab14'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">15. Dynamic Rotating NDEF Emulator (Next-Per-Tap)</span>
-          <span class="lab-head-sub">Advances to the next queued URL/text payload automatically on every tap</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab14'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab14']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Hooks <code>CardEmulator.onTapComplete</code> to advance through a queued list of URLs or text payloads after each reader session (supporting <code>{{COUNT}}</code> and <code>{{TIME}}</code> placeholders) for automated reader/app testing.</p>
-        <div class="field" style="margin-bottom:8px">
-          <label class="tip-label" title="One URL or text message per line. Each phone tap advances to the next line automatically; {{COUNT}} and {{TIME}} are replaced live.">Rotating Payload Queue (1 per line)</label>
-          <textarea rows="3" x-model="dynEmuQueue" class="mono"></textarea>
-        </div>
-        <div class="row">
-          <button :class="dynEmuActive ? 'btn-danger' : 'btn-green'" @click="toggleDynamicEmulator()" :disabled="!connected" x-text="dynEmuActive ? ('■ Stop (Tap #' + (emulation.tapCount || 0) + ', Next idx ' + dynEmuIndex + ')') : '▶ Start Rotating Emulator'" title="Start Type 4 emulation and automatically advance to the next payload line after each reader tap."></button>
-        </div>
-      </div>
-    </div>
-
-      <!-- 15. Dual-Card Simultaneous Verification (MaxTg=2) -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab15')" :aria-expanded="Boolean(labsOpen['lab15'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">16. Dual-Card Simultaneous Verification (<code>MaxTg=2</code>)</span>
-          <span class="lab-head-sub">Requires 2 specific ISO 14443-A tags present simultaneously (MaxTg=2)</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab15'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab15']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses ISO 14443-A multi-target anti-collision (<code>InListPassiveTarget MaxTg=2</code>) to verify that <b>two distinct tags are stacked together</b> simultaneously for two-person custody / dual-token authorization tests.</p>
-        <div class="grid2" style="gap:8px;margin-bottom:8px">
-          <div class="field" style="margin:0"><label class="tip-label" title="First required tag UID (hex, spaces optional).">Card A UID</label><input type="text" x-model="launchKeyA" class="mono" placeholder="04112233445566"></div>
-          <div class="field" style="margin:0"><label class="tip-label" title="Second required tag UID (hex, spaces optional) that must be stacked simultaneously with Card A.">Card B UID</label><input type="text" x-model="launchKeyB" class="mono" placeholder="04AABBCCDDEEFF"></div>
-        </div>
-        <div class="row">
-          <button class="btn-sm btn-primary" @click="runDualLaunchCheck()" :disabled="!connected || busy" title="Poll MaxTg=2 anti-collision and verify both Card A and Card B are present at the same time.">Verify Dual-Card Stack</button>
-          <span class="pill" x-show="launchResult" :class="launchResult && launchResult.unlocked ? 'pill-green' : 'pill-red'" x-text="launchResult ? (launchResult.unlocked ? 'VERIFIED (BOTH PRESENT)' : 'NOT MATCHED') : ''"></span>
-        </div>
-      </div>
-    </div>
-
-      <!-- 16. Harmonic FM / AM Transmitter (Morse & CRC-8 Framed Data Packets) -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab16')" :aria-expanded="Boolean(labsOpen['lab16'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">17. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</span>
-          <span class="lab-head-sub">94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 framed data TX + beacons</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab16'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab16']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Keys the 13.56 MHz ISM carrier ON/OFF via <code>RFConfiguration (0x01)</code> to radiate short-range harmonics (including <b>94.92 MHz</b> in the FM broadcast band) as audible ITU Morse code or CRC-8 framed data packets for SDR testing, covert-channel analysis, or 2-PN532 links.</p>
-        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
-          <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF, producing near-field harmonics (e.g., <b>94.92 MHz</b> in the FM broadcast band). For ultra-short-range bench/SDR experiments only.
-        </div>
-        <div class="grid2" style="gap:8px;margin-bottom:8px">
-          <div class="field" style="margin:0">
-            <label class="tip-label" title="Reference harmonic frequency to tune a nearby FM radio (94.9 MHz), AM shortwave radio (13.56 MHz), or SDR.">Target Harmonic Band</label>
-            <select x-model="fmBand">
-              <template x-for="b in fmBands" :key="b.id">
-                <option :value="b.id" x-text="b.mhz + ' - ' + b.note"></option>
-              </template>
-            </select>
-          </div>
-          <div class="field" style="margin:0">
-            <label class="tip-label" title="Framed Packet adds [0xAA, 0x53] sync header + length + CRC-8 integrity check; ITU Morse keys audible dots and dashes.">Modulation Mode</label>
-            <select x-model="fmTxMode">
-              <option value="packet">Low-Speed Framed Packet (0xAA 0x53 + CRC-8)</option>
-              <option value="morse">ITU Morse Code (Audible on FM/AM Radio)</option>
-            </select>
-          </div>
-          <div class="field" style="margin:0">
-            <label class="tip-label" title="Text payload to key as Morse code or CRC-8 framed OOK data packet (up to 64 bytes).">Text Message</label>
-            <input type="text" x-model="fmTxText" class="mono" placeholder="FIELD532">
-          </div>
-          <div class="field" style="margin:0">
-            <label class="tip-label" title="Bit / dot duration in milliseconds (35-250 ms). Match this setting on the Receiver card below.">Bit / Dot ms</label>
-            <input type="number" x-model.number="fmBitMs" min="35" max="250">
-          </div>
-        </div>
-        <div class="kv mono" style="font-size:11px;margin-bottom:8px;word-break:break-all" x-text="fmPacketPreview()"></div>
-        <div class="row">
-          <button :class="fmRunning ? 'btn-danger' : 'btn-primary'" @click="runFmTx()" :disabled="!connected || fmRxRunning" x-text="fmRunning ? '■ Abort TX' : '▶ Transmit Harmonic Signal'" title="Key the 13.56 MHz carrier ON/OFF to transmit your Morse or CRC-8 framed data packet."></button>
-          <select x-model="rhythmSelected" style="width:165px" title="Quick carrier rhythm beacon preset.">
-            <template x-for="[k, p] in Object.entries(rhythmPatterns)" :key="k">
-              <option :value="k" x-text="p.name"></option>
-            </template>
-          </select>
-          <button :class="rhythmRunning ? 'btn-danger' : 'btn-blue'" class="btn-sm" @click="runRhythmBeacon()" :disabled="!connected" x-text="rhythmRunning ? '■ Stop' : '▶ Beacon'" title="Key a rhythmic carrier beacon (2 cycles)."></button>
-        </div>
-        <div class="muted mono" style="font-size:11px;margin-top:6px" x-show="fmTxInfo" x-text="fmTxInfo"></div>
-      </div>
-    </div>
-
-      <!-- 17. Harmonic Radio Receiver & Packet / Morse Decoder -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab17')" :aria-expanded="Boolean(labsOpen['lab17'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">18. Harmonic Radio Receiver &amp; Packet / Morse Decoder</span>
-          <span class="lab-head-sub">Passive 13.56 MHz receiver & CRC-8 packet / Morse timing decoder</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab17'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab17']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Turns this PN532's TX carrier <b>OFF</b> and listens passively on 13.56 MHz for 4.5s to capture and decode incoming <b>CRC-8 Framed Data Packets</b> (<code>0xAA 0x53</code>) or <b>ITU Morse Code</b> from a second PN532.</p>
-        <div class="row" style="gap:8px;margin-bottom:8px">
-          <select x-model="fmRxMode" style="flex:1" title="Select whether to lock onto [0xAA 0x53] CRC-8 framed data packets or measure ON/OFF durations to decode ITU Morse code.">
-            <option value="packet">Decode Framed Data Packet (0xAA 0x53 + CRC-8)</option>
-            <option value="morse">Decode ITU Morse Pulse Timings</option>
-          </select>
-          <button :class="fmRxRunning ? 'btn-danger' : 'btn-green'" @click="runFmRx()" :disabled="!connected || fmRunning" x-text="fmRxRunning ? '■ Stop Listening' : '◎ Listen & Decode (4.5s)'" title="Switch PN532 to passive RX mode (TX OFF) and attempt to decode incoming 13.56 MHz carrier pulses."></button>
-        </div>
-        <div class="kv mono" style="font-size:11.5px" x-show="fmRxResult">
-          <template x-if="fmRxResult && fmRxResult.mode === 'packet'">
-            <div>
-              <span class="pill" :class="fmRxResult.found && fmRxResult.crcValid ? 'pill-green' : 'pill-amber'" x-text="fmRxResult.found ? (fmRxResult.crcValid ? 'CRC-8 VALID' : 'CRC MISMATCH') : 'NO SYNC LOCK'"></span>
-              <div style="margin-top:4px" x-text="fmRxResult.found ? ('Decoded: ' + fmRxResult.text + '  [' + fmRxResult.hex + ']') : ('Captured ' + (fmRxResult.bitCount || 0) + ' bit samples without 0xAA 0x53 sync.')"></div>
-            </div>
-          </template>
-          <template x-if="fmRxResult && fmRxResult.mode === 'morse'">
-            <div>
-              <div x-text="'Morse: ' + (fmRxResult.morse || '(none)')"></div>
-              <div style="font-weight:700" x-text="'Decoded Text: ' + (fmRxResult.text || '(no signal)')"></div>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-      <!-- 18. 2-Unit Air-Gapped NFC-DEP File Transfer, Chat & Docking Sensor -->
-      <!-- 19. 2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('p2p')" :aria-expanded="Boolean(labsOpen['p2p'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title">19. 2-Unit Air-Gapped NFC-DEP File Transfer &amp; Encrypted Chat</span>
-          <span class="lab-head-sub">ISO 18092 NFC-DEP · 106-424 kbps · Ephemeral ECDH P-256 + 6-Word SAS, Multi-File SHA-256 Bundles &amp; Encrypted Chat</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['p2p'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['p2p']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Transfers single files, multi-file SHA-256 bundles, or encrypted messages directly between <b>two PN532 units</b> (two air-gapped computers or two tabs) over 13.56 MHz ISO 18092 NFC-DEP with optional Ephemeral ECDH (P-256) + 6-word SAS visual verification and zero Wi-Fi, Bluetooth, or USB storage. Put the Receiver in <b>Listen</b> mode first, align antennas (1-3 cm), then click <b>Send</b>.</p>
-      <div class="grid2" style="gap:12px">
-        <div>
-          <div class="row" style="gap:8px;margin-bottom:8px">
-            <div class="field" style="width:155px;margin:0">
-              <label class="tip-label" title="ISO 18092 NFC-DEP link speed (424 kbps is fastest; step down to 212 or 106 kbps if antennas are slightly separated).">DEP Link Speed</label>
-              <select x-model.number="p2pBaud">
-                <option value="2">424 kbps (Fastest)</option>
-                <option value="1">212 kbps (Balanced)</option>
-                <option value="0">106 kbps (Longer Range)</option>
-              </select>
-            </div>
-            <div class="field" style="flex:1;margin:0">
-              <label class="tip-label" title="Optional shared passphrase for end-to-end AES-128-CBC + CMAC encryption over 13.56 MHz. Leave blank for unencrypted CRC-32 verified transfer.">Shared AES-128 Passphrase (opt.)</label>
-              <input type="password" x-model="p2pPassphrase" placeholder="Optional E2E encryption key">
-            </div>
-          </div>
-          <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center">
-            <label class="row" style="font-size:12px" title="Perform an ephemeral ECDH (P-256) key exchange over 13.56 MHz before transferring data, deriving a one-time AES-128 key and displaying a 6-word Short Authentication String (SAS) on both screens to verify zero tampering."><input type="checkbox" x-model="p2pUseEcdh" :disabled="p2pRunning"> Ephemeral ECDH P-256 + 6-Word SAS</label>
-          </div>
-          <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
-            <label class="btn btn-sm" style="margin:0" title="Choose one or multiple files (configs, certs, .nfc dumps, JSON, logs) to transmit over 13.56 MHz NFC-DEP. Multiple files are automatically packed into a SHA-256 verified F532BNDL bundle.">Pick File(s) to Send<input type="file" multiple @change="pickP2pFile($event)" style="display:none"></label>
-            <button class="btn-sm btn-primary" @click="runP2pSendFile()" :disabled="!connected || p2pRunning || !p2pSelectedFile" title="Act as DEP Initiator (Unit A) and stream the selected file or multi-file bundle in CRC-32 verified 196-byte chunks.">▲ Send File(s)</button>
-            <button class="btn-sm btn-green" @click="runP2pReceiveFile()" :disabled="!connected || p2pRunning" title="Act as DEP Target (Unit B) and wait for an incoming file or bundle transfer from another PN532.">▼ Listen for File(s)</button>
-            <button class="btn-sm btn-danger" x-show="p2pRunning" @click="abortP2p()" title="Abort the active NFC-DEP transfer cleanly.">■ Abort</button>
-            <button class="btn-sm btn-blue" x-show="p2pReceivedFile && !p2pReceivedFile.bundleFiles" @click="downloadP2pReceivedFile()" title="Save the CRC-32 verified file received over 13.56 MHz.">Download File</button>
-          </div>
-          <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--green)" x-show="p2pSas">
-            <div class="kv-label">Ephemeral ECDH P-256 Visual Verification Code (SAS - Confirm Match on Both Screens)</div>
-            <div class="mono" style="font-size:12.5px;font-weight:700" x-text="p2pSas ? p2pSas.display : ''"></div>
-          </div>
-          <div x-show="p2pProgress" style="margin-bottom:6px">
-            <div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden">
-              <div style="height:100%;background:var(--green);transition:width .15s" :style="'width:' + (p2pProgress ? p2pProgress.pct : 0) + '%'"></div>
-            </div>
-            <div class="muted mono" style="font-size:11px;margin-top:3px" x-text="p2pProgress ? (p2pProgress.pct + '% · Chunk ' + p2pProgress.chunk + '/' + p2pProgress.totalChunks + ' · ' + p2pProgress.kbps + ' KB/s') : ''"></div>
-          </div>
-          <div class="kv mono" style="font-size:11.5px" x-show="p2pStatus" x-text="p2pStatus"></div>
-          <div class="kv" style="margin-top:8px" x-show="p2pReceivedFile && p2pReceivedFile.bundleFiles && p2pReceivedFile.bundleFiles.length">
-            <div class="kv-label">Received Multi-File Bundle (Per-File SHA-256 Verified)</div>
-            <template x-for="(bf, bfi) in (p2pReceivedFile && p2pReceivedFile.bundleFiles ? p2pReceivedFile.bundleFiles : [])" :key="bfi">
-              <div class="row" style="justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border);font-size:11.5px">
-                <span class="mono" x-text="bf.filename + ' (' + bf.size + 'B · SHA-256 ' + bf.sha256.slice(0,12) + '…)'"></span>
-                <button class="btn-sm btn-blue" @click="downloadP2pBundleFile(bf)" title="Download this SHA-256 verified file from the received bundle.">Download</button>
-              </div>
-            </template>
-          </div>
-        </div>
-
-        <div>
-          <div class="row" style="gap:6px;margin-bottom:8px">
-            <input type="text" x-model="p2pChatInput" @keydown.enter="runP2pSendChat()" style="flex:1" placeholder="Type air-gapped 13.56 MHz chat message…" title="Message to send to a listening second PN532 over 424 kbps NFC-DEP (encrypted if passphrase set).">
-            <button class="btn-sm btn-primary" @click="runP2pSendChat()" :disabled="!connected || p2pRunning" title="Send this message over DEP to a listening PN532.">Send Chat</button>
-            <button class="btn-sm btn-green" @click="runP2pListenChat()" :disabled="!connected || p2pRunning" title="Listen in DEP Target mode for an incoming chat message and send back an ACK/reply.">Listen Chat</button>
-          </div>
-          <div class="kv mono" style="font-size:11px;max-height:140px;overflow-y:auto" x-show="p2pChatLog.length">
-            <template x-for="(ln, i) in p2pChatLog" :key="i"><div x-text="ln"></div></template>
-          </div>
-        </div>
-      </div>
-      </div>
-    </div>
-
-      <!-- 20. 2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark -->
-      <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab_docking')" :aria-expanded="Boolean(labsOpen['lab_docking'])">
-        <div class="lab-head-main">
-          <span class="lab-head-title"><span>20. 2-Unit NFC-DEP Docking Alignment Sensor &amp; Ping Benchmark</span>
-          <span class="pill" x-show="dockingRunning || dockingBeaconRunning" :class="(dockingQuality >= 75 || dockingBeaconRunning) ? 'pill-green' : 'pill-amber'" x-text="dockingBeaconRunning ? ('◎ Beacon (' + dockingBeaconCount + ')') : (dockingState + ' (' + dockingQuality + '%)')"></span></span>
-          <span class="lab-head-sub">Live 2-PN532 coil-alignment quality meter, audio pitch indicator &amp; 8-packet DEP PING/PONG RTT benchmark</span>
-        </div>
-        <span class="lab-toggle" x-text="labsOpen['lab_docking'] ? '−' : '+'"></span>
-      </div>
-      <div class="lab-body" x-show="labsOpen['lab_docking']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Measures real-time RF coupling quality, round-trip latency, and packet loss between two PN532 antennas over ISO 18092 NFC-DEP. Put Unit B in <b>Docking Beacon</b> (or <b>Ping Responder</b>) mode and run Unit A as <b>Sensor</b> (or <b>Ping Benchmark</b>) to optimize coil spacing and orientation before large transfers.</p>
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
-          <div class="field" style="width:155px;margin:0">
-            <label class="tip-label" title="ISO 18092 NFC-DEP link speed used for alignment pings and RTT benchmarking.">DEP Link Speed</label>
-            <select x-model.number="p2pBaud">
-              <option value="2">424 kbps (Fastest)</option>
-              <option value="1">212 kbps (Balanced)</option>
-              <option value="0">106 kbps (Longer Range)</option>
-            </select>
-          </div>
-          <button class="btn-sm" :class="dockingRunning ? 'btn-danger' : 'btn-primary'" @click="toggleDockingSensor()" :disabled="!connected || dockingBeaconRunning" x-text="dockingRunning ? '■ Stop Sensor' : '▶ Start Alignment Sensor (Unit A)'" title="Continuously ping a Docking Beacon PN532 over DEP to measure live coil alignment quality and RTT."></button>
-          <button class="btn-sm" :class="dockingBeaconRunning ? 'btn-danger' : 'btn-green'" @click="toggleDockingBeacon()" :disabled="!connected || dockingRunning" x-text="dockingBeaconRunning ? ('■ Stop Beacon (' + dockingBeaconCount + ')') : '◎ Docking Beacon (Unit B)'" title="Continuously answer incoming DEP docking pings from Unit A."></button>
-          <label class="row" style="font-size:12px" title="Play a rising Web Audio pitch tone proportional to coil alignment quality (0-100%)."><input type="checkbox" x-model="dockingAudio"> Pitch Audio</label>
-        </div>
-        <div class="row" style="gap:8px;margin-bottom:6px" x-show="dockingRunning || dockingHistory.length">
-          <span class="pill" :class="dockingQuality >= 75 ? 'pill-green' : (dockingQuality > 0 ? 'pill-amber' : 'pill-red')" x-text="dockingState + ' (' + dockingQuality + '%)'"></span>
-          <span class="mono muted" style="font-size:11.5px" x-text="dockingMs !== null ? (dockingMs + ' ms RTT') : 'No link'"></span>
-        </div>
-        <div style="display:flex;gap:2px;align-items:flex-end;height:38px;padding:4px;border:1px solid var(--border);border-radius:6px;background:var(--card2);margin-bottom:10px" x-show="dockingHistory.length">
-          <template x-for="(q, qi) in dockingHistory" :key="qi">
-            <div style="flex:1;min-width:3px;border-radius:2px" :style="'height:' + Math.max(10, q) + '%;background:' + (q >= 75 ? 'var(--green)' : (q > 0 ? 'var(--amber)' : 'var(--red)'))"></div>
-          </template>
-        </div>
-        <div class="row" style="gap:6px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border)">
-          <button class="btn-sm btn-blue" @click="runP2pBenchmark('initiator')" :disabled="!connected || p2pRunning" title="Send 8x 64-byte DEP PING packets to a second PN532 in Ping Responder mode to measure real RF round-trip latency and packet loss.">Ping Benchmark (Initiator)</button>
-          <button class="btn-sm" @click="runP2pBenchmark('target')" :disabled="!connected || p2pRunning" title="Act as DEP Target Ping Responder to echo 8 incoming 64-byte PING packets back to Unit A.">Ping Responder (Target)</button>
-          <span class="mono muted" style="font-size:11.5px" x-show="p2pBenchResult" x-text="p2pBenchResult"></span>
-        </div>
-      </div>
-    </div>
-
-      <!-- 21. MIFARE Classic Key Dictionary Scanner (100% Offline / Air-Gapped) -->
+      <!-- 1. MIFARE Classic Key Dictionary Scanner (100% Offline / Air-Gapped) -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab19')" :aria-expanded="Boolean(labsOpen['lab19'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">21. MIFARE Classic Key Dictionary Scanner (Offline / Air-Gapped)</span>
+          <span class="lab-head-title">1. MIFARE Classic Key Dictionary Scanner (Offline / Air-Gapped)</span>
           <span class="lab-head-sub">Audit locked sectors with bundled Tier 1-3 public default lists or local .dic/.keys/.nfc uploads, with live progress and one-click Read handoff</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab19'] ? '−' : '+'"></span>
@@ -2450,11 +1838,11 @@
       </div>
     </div>
 
-      <!-- 22. Offline Key Diversification Workbench (NXP AN10922 & HMAC-SHA256) -->
+      <!-- 2. Offline Key Diversification Workbench (NXP AN10922 & HMAC-SHA256) -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab_kdf')" :aria-expanded="Boolean(labsOpen['lab_kdf'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">22. Offline Key Diversification Workbench (NXP AN10922 &amp; HMAC-SHA256)</span>
+          <span class="lab-head-title">2. Offline Key Diversification Workbench (NXP AN10922 &amp; HMAC-SHA256)</span>
           <span class="lab-head-sub">Pure-offline 16B AES &amp; 6B MIFARE key derivation from Master Key + UID + AID + System ID (Tier 5 KDF)</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab_kdf'] ? '−' : '+'"></span>
@@ -2495,11 +1883,43 @@
       </div>
     </div>
 
-      <!-- 23. Forensic Case Workspace, Badge Fleet Auditor & SHA-256 Sealed Evidence Bundles -->
+      <!-- 3. Peak Contactless Forensics Scanner -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab12')" :aria-expanded="Boolean(labsOpen['lab12'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">3. Peak Contactless Forensics Scanner (Read-Only)</span>
+          <span class="lab-head-sub">Deep read-only timing, vendor, ECDSA, Gen1a & smartcard applet forensics</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab12'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab12']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Multi-layer read-only fingerprinting: 3-sample RF latency and jitter, rotating/random UID detection, ISO 7816-6 manufacturer ID, NXP ECDSA <code>0x3C</code> originality, post-<code>0xFE</code> hidden data, Gen1a clone/BCC audit, DESFire, EMV, FIDO2/CTAP2 AAGUID, OpenPGP, PIV, ePassport PACE, HomeKey, and Calypso.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="runForensicsScan()" :disabled="!connected || busy" title="Run the full multi-layer read-only forensic analysis on any tag, card, security key, smartphone wallet, or passport.">Run Deep Forensics Scan</button>
+          <span class="pill pill-blue" x-show="forensicsResult" x-text="forensicsResult ? ('Confidence: ' + forensicsResult.confidence) : ''"></span>
+          <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('txt')" title="Download full human-readable forensics report (.txt).">Export .txt</button>
+          <button class="btn-sm" x-show="forensicsResult" @click="exportForensics('json')" title="Download structured JSON forensics report.">Export .json</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;max-height:240px;overflow-y:auto" x-show="forensicsResult">
+          <div class="kv-label" x-text="forensicsResult ? (forensicsResult.classification + ' · avg ' + forensicsResult.timing.avgMs + 'ms (jitter ' + forensicsResult.timing.jitterMs + 'ms)') : ''"></div>
+          <template x-for="(an, ai) in (forensicsResult ? forensicsResult.anomalies : [])" :key="'an'+ai">
+            <div style="color:var(--amber);font-weight:600" x-text="'! ' + an"></div>
+          </template>
+          <template x-for="a in (forensicsResult ? forensicsResult.applets : [])" :key="a.aid">
+            <div style="color:var(--green)" x-text="'✓ Applet: ' + a.name + ' [' + a.aid + ']' + (a.detail ? (' · ' + a.detail) : '')"></div>
+          </template>
+          <template x-for="(ev, ei) in (forensicsResult ? forensicsResult.evidence : [])" :key="'ev'+ei">
+            <div class="muted" x-text="'• ' + ev"></div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+      <!-- 4. Forensic Case Workspace, Badge Fleet Auditor & SHA-256 Sealed Evidence Bundles -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab20')" :aria-expanded="Boolean(labsOpen['lab20'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">23. Forensic Case Workspace, Badge Fleet Auditor &amp; SHA-256 Sealed Evidence Bundles</span>
+          <span class="lab-head-title">4. Forensic Case Workspace, Badge Fleet Auditor &amp; SHA-256 Sealed Evidence Bundles</span>
           <span class="lab-head-sub">Multi-card fleet comparison, tamper-evident SHA-256 evidence bundles, offline verifier, Wireshark .pcap &amp; session zeroize</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab20'] ? '−' : '+'"></span>
@@ -2562,11 +1982,11 @@
       </div>
     </div>
 
-      <!-- 24. Relay-Attack & Emulation Statistical Timing Profiler -->
+      <!-- 5. Relay-Attack & Emulation Statistical Timing Profiler -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab21')" :aria-expanded="Boolean(labsOpen['lab21'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">24. Relay-Attack &amp; Emulation Statistical Timing Profiler</span>
+          <span class="lab-head-title">5. Relay-Attack &amp; Emulation Statistical Timing Profiler</span>
           <span class="lab-head-sub">Multi-sample RTT distribution, jitter histogram &amp; native silicon vs HCE / relay proxy fingerprinting</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab21'] ? '−' : '+'"></span>
@@ -2600,11 +2020,157 @@
       </div>
     </div>
 
-      <!-- 25. 2D TX-Power vs RX-Gain RF Margin Shmoo Plotter -->
+      <!-- 6. Post-0xFE Hidden Storage Vault (AES-128) -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab11')" :aria-expanded="Boolean(labsOpen['lab11'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">6. Post-<code>0xFE</code> Hidden Storage Vault (Optional AES-128)</span>
+          <span class="lab-head-sub">Stores plaintext (0xF533) or AES-128-CBC + CMAC encrypted (0xF532) payloads after the NDEF 0xFE terminator</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab11'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab11']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Writes an integrity-checked vault into unused Type 2 user pages strictly <b>after</b> the NDEF <code>0xFE</code> terminator (where standard mobile NFC readers stop parsing). Leave the passphrase blank to store a compact unencrypted vault (<code>0xF533</code>), or enter a passphrase to encrypt with AES-128-CBC + CMAC (<code>0xF532</code>).</p>
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0"><label class="tip-label" title="Text payload written into trailing Type 2 pages after the NDEF 0xFE terminator.">Hidden Payload</label><input type="text" x-model="stegoSecret" placeholder="Payload to store after 0xFE"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Optional passphrase to encrypt with AES-128-CBC + CMAC (0xF532). Leave blank for an unencrypted integrity-checked vault (0xF533).">Passphrase (Optional)</label><input type="password" x-model="stegoPassphrase" placeholder="Optional (blank = unencrypted vault)"></div>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="writeStegoVault()" :disabled="!connected || busy" title="Write payload (unencrypted 0xF533 if passphrase blank, or AES-128-CBC + CMAC 0xF532 if passphrase set) after 0xFE without altering visible NDEF records.">Write After 0xFE</button>
+          <button class="btn-sm btn-blue" @click="readStegoVault()" :disabled="!connected || busy" title="Scan trailing pages after 0xFE for a 0xF533 (unencrypted) or 0xF532 (AES-128 encrypted) vault, verify integrity, and display the payload.">Read / Decrypt Vault</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="stegoResult" x-text="stegoResult"></div>
+      </div>
+    </div>
+
+      <!-- 7. Smartcard Hardware TRNG Entropy Harvester -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab7')" :aria-expanded="Boolean(labsOpen['lab7'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">7. Certified Smartcard Hardware TRNG Entropy Harvester</span>
+          <span class="lab-head-sub">Certified hardware TRNG RndB bytes from DESFire / 424 DNA / UL-C</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab7'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab7']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Harvests certified hardware random bytes (<code>RndB</code>) from any MIFARE DESFire, NTAG 424 DNA (<code>0xAA</code>), or MIFARE Ultralight C (<code>0x1A</code>) card with <b>no key required</b>, scoring Shannon entropy offline.</p>
+        <div class="row" style="margin-bottom:8px">
+          <label class="tip-label" style="font-size:12px" title="Number of hardware random bytes to harvest from the smartcard TRNG (8 to 256 bytes).">Bytes:</label>
+          <input type="number" x-model.number="trngBytes" min="8" max="256" step="8" style="width:80px">
+          <button class="btn-sm btn-primary" @click="harvestTrng()" :disabled="!connected || busy" title="Repeatedly request RndB hardware random challenges from a DESFire (0xAA) or Ultralight C (0x1A) card on the pad.">Harvest Entropy</button>
+          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.hex)" title="Copy harvested hardware random bytes as hexadecimal.">Copy Hex</button>
+          <button class="btn-sm" x-show="trngResult" @click="copyText(trngResult.base64)" title="Copy harvested hardware random bytes as Base64.">Copy Base64</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="trngResult">
+          <div class="kv-label" x-text="trngResult ? (trngResult.source + ' · UID ' + trngResult.uid + ' · H=' + trngResult.shannonEntropy + ' bits/B') : ''"></div>
+          <div x-text="trngResult ? ('HEX: ' + trngResult.hex) : ''"></div>
+          <div class="muted" x-text="trngResult ? ('B64: ' + trngResult.base64) : ''"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 8. Passive 13.56 MHz RF Field Sniffer -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab1')" :aria-expanded="Boolean(labsOpen['lab1'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>8. Passive 13.56 MHz RF Field Sniffer</span>
+          <span class="pill" :class="rfSnifferRunning ? 'pill-green' : 'pill-amber'" x-text="rfSnifferRunning ? ('● Sniffing (' + rfSnifferHits + ' hits)') : '○ Idle'"></span></span>
+          <span class="lab-head-sub">Passive external 13.56 MHz field detector + Geiger audio</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab1'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab1']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Turns PN532 TX carrier OFF and passively samples the internal RF Level Detector (<code>GetGeneralStatus</code> + <code>CIU_Status1 0x6307</code>) to identify active nearby 13.56 MHz readers, phones, or unauthorized emitters.</p>
+        <div class="row" style="margin-bottom:10px">
+          <button :class="rfSnifferRunning ? 'btn-danger' : 'btn-primary'" @click="toggleRfSniffer()" :disabled="!connected" x-text="rfSnifferRunning ? '■ Stop Sniffer' : '▶ Start Passive RF Sniffer'" title="Turns PN532 TX carrier OFF and polls external 13.56 MHz RF field presence at ~20 Hz."></button>
+          <label class="row" style="font-size:12px" title="Play a Web Audio Geiger counter click whenever an external 13.56 MHz RF burst is detected."><input type="checkbox" x-model="rfSnifferAudio"> Geiger Clicks</label>
+        </div>
+        <div style="display:flex;gap:2px;align-items:flex-end;height:44px;padding:6px;border:1px solid var(--border);border-radius:6px;background:var(--card2)">
+          <template x-for="(v, i) in rfSnifferSamples" :key="i">
+            <div style="flex:1;min-width:3px;border-radius:2px" :style="'height:' + (v ? '100%' : '12%') + ';background:' + (v ? 'var(--green)' : 'var(--border)')"></div>
+          </template>
+          <span class="muted" style="font-size:11.5px;margin:auto" x-show="!rfSnifferSamples.length">No samples yet - start sniffer and hold near an NFC reader or phone</span>
+        </div>
+      </div>
+    </div>
+
+      <!-- 9. Unattended RF Perimeter Anomaly Logger -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab_perimeter')" :aria-expanded="Boolean(labsOpen['lab_perimeter'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>9. Unattended RF Perimeter Anomaly Logger</span>
+          <span class="pill" :class="perimRunning ? 'pill-green' : 'pill-amber'" x-text="perimRunning ? ('● Monitoring (' + perimEvents.length + ' events)') : '○ Idle'"></span></span>
+          <span class="lab-head-sub">Background 13.56 MHz external carrier &amp; unexpected card anomaly monitor with UTC CSV/JSONL export</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab_perimeter'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab_perimeter']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Runs unattended in an air-gapped room or test bench to record UTC-timestamped external 13.56 MHz RF field bursts (TX OFF) and optional unexpected card appearances, exporting structured CSV or JSON Lines (<code>.jsonl</code>) logs for forensic review.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <label class="row" style="font-size:12px" title="When unchecked, keeps TX carrier OFF and monitors only external 13.56 MHz readers/emitters. When checked, also polls for unexpected cards placed on the antenna."><input type="checkbox" x-model="perimPollCard" :disabled="perimRunning"> Also poll for unexpected cards</label>
+          <button :class="perimRunning ? 'btn-danger' : 'btn-green'" class="btn-sm" @click="togglePerimeterLogger()" :disabled="!connected" x-text="perimRunning ? '■ Stop Perimeter Monitor' : '▶ Start Perimeter Monitor'" title="Start or stop continuous background monitoring of external 13.56 MHz RF fields and unexpected card activity."></button>
+          <button class="btn-sm" @click="exportPerimeter('csv')" :disabled="!perimEvents.length" title="Export timestamped RF perimeter events as CSV.">Export .csv</button>
+          <button class="btn-sm" @click="exportPerimeter('jsonl')" :disabled="!perimEvents.length" title="Export timestamped RF perimeter events as JSON Lines (.jsonl).">Export .jsonl</button>
+          <button class="btn-sm" @click="perimEvents=[]" :disabled="!perimEvents.length" title="Clear recorded perimeter events.">Clear</button>
+        </div>
+        <div style="max-height:170px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--card2)" x-show="perimEvents.length">
+          <template x-for="(ev, ei) in perimEvents.slice(0, 60)" :key="ei">
+            <div class="mono" style="padding:5px 8px;border-bottom:1px solid var(--border);font-size:11px" x-text="ev.utc.slice(11, 23) + '  [' + ev.type + ']  ' + ev.detail"></div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+      <!-- 10. Inductive Proximity Radar -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab3')" :aria-expanded="Boolean(labsOpen['lab3'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">10. Inductive Proximity Radar</span>
+          <span class="lab-head-sub">16-point antenna impedance detuning sweep (Diagnose 0x07)</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab3'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab3']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sweeps <code>Diagnose 0x07</code> across all 16 upper/lower antenna impedance thresholds against an empty-pad baseline to detect nearby metal, foil, hands, or phones inductively with no NFC tag required.</p>
+        <div class="row">
+          <button class="btn-sm btn-blue" @click="calibrateRadar()" :disabled="!connected || busy" title="Measure the empty-pad 4x4 antenna impedance baseline.">Calibrate Empty Pad</button>
+          <button class="btn-sm btn-primary" @click="sweepRadar()" :disabled="!connected || busy" title="Sweep all 16 Diagnose 0x07 upper/lower impedance thresholds and compare against baseline.">Sweep Impedance</button>
+          <span class="pill pill-blue" x-show="radarResult" x-text="radarResult ? ('Detune: ' + radarResult.proximityPct + '% (' + radarResult.triggered + '/16)') : ''"></span>
+        </div>
+      </div>
+    </div>
+
+      <!-- 11. RF Coupling Benchmarker & Wallet Shielding Tester -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab8')" :aria-expanded="Boolean(labsOpen['lab8'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">11. RF Coupling Benchmarker &amp; Wallet Shielding Tester</span>
+          <span class="lab-head-sub">33–48 dB gain sweep benchmarker & RFID-blocking wallet / clash tester</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab8'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab8']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Benchmarks tag read reliability and latency across <code>CIU_RFCfg</code> gain levels (33-48 dB) for tuning antennas or implants, and tests RFID-blocking wallets and stacked-card clashes at 48 dB.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="runRfBenchmark()" :disabled="!connected || busy" title="Run rapid poll trials across CIU_RFCfg gain levels (33, 38, 43, 48 dB) to find optimal RF coupling.">Benchmark Coupling</button>
+          <label class="row" style="font-size:12px" title="Sweep CIU_RFCfg from 33 dB to 48 dB (restoring original gain afterward)."><input type="checkbox" x-model="benchSweepGains"> Sweep Gains</label>
+          <button class="btn-sm btn-blue" @click="runWalletTest()" :disabled="!connected || busy" title="Boost receiver gain to 48 dB and poll MaxTg=2 + InAutoPoll to test whether an RFID-blocking wallet shields cards or causes multi-card clashes.">Test Wallet / Clash</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;margin-bottom:6px" x-show="benchResult">
+          <div class="kv-label" x-text="benchResult ? ('Best Gain: ' + benchResult.best.label + ' (' + benchResult.best.successPct + '% · avg ' + (benchResult.best.avgMs ?? '-') + 'ms)') : ''"></div>
+          <template x-for="r in (benchResult ? benchResult.results : [])" :key="r.label">
+            <div x-text="r.label + ': ' + r.ok + '/' + r.trials + ' (' + r.successPct + '%) · avg ' + (r.avgMs ?? '-') + 'ms'"></div>
+          </template>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="walletResult" x-text="walletResult ? (walletResult.verdict + (walletResult.uids.length ? (' · UIDs: ' + walletResult.uids.join(', ')) : '')) : ''"></div>
+      </div>
+    </div>
+
+      <!-- 12. 2D TX-Power vs RX-Gain RF Margin Shmoo Plotter -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab_shmoo')" :aria-expanded="Boolean(labsOpen['lab_shmoo'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">25. 2D TX-Power vs RX-Gain RF Margin Shmoo Plotter</span>
+          <span class="lab-head-title">12. 2D TX-Power vs RX-Gain RF Margin Shmoo Plotter</span>
           <span class="lab-head-sub">48-cell CIU_CWGsP (0x6318) x CIU_RFCfg (0x6316) operating-margin &amp; Faraday shielding heatmap</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab_shmoo'] ? '−' : '+'"></span>
@@ -2644,28 +2210,461 @@
       </div>
     </div>
 
-      <!-- 26. Unattended RF Perimeter Anomaly Logger -->
+      <!-- 13. Apple ECP 1.0 & 2.0 Tooling (Builder, Decoder & Express Poll Loop) -->
       <div class="lab-card">
-      <div class="lab-head" @click="toggleLab('lab_perimeter')" :aria-expanded="Boolean(labsOpen['lab_perimeter'])">
+      <div class="lab-head" @click="toggleLab('lab10')" :aria-expanded="Boolean(labsOpen['lab10'])">
         <div class="lab-head-main">
-          <span class="lab-head-title"><span>26. Unattended RF Perimeter Anomaly Logger</span>
-          <span class="pill" :class="perimRunning ? 'pill-green' : 'pill-amber'" x-text="perimRunning ? ('● Monitoring (' + perimEvents.length + ' events)') : '○ Idle'"></span></span>
-          <span class="lab-head-sub">Background 13.56 MHz external carrier &amp; unexpected card anomaly monitor with UTC CSV/JSONL export</span>
+          <span class="lab-head-title">13. Apple ECP 1.0 &amp; 2.0 Tooling (Wallet / Express Wakeup)</span>
+          <span class="lab-head-sub">ECP 1.0/2.0 Wallet/Transit/HomeKey/CarKey builder, decoder & wakeup loop</span>
         </div>
-        <span class="lab-toggle" x-text="labsOpen['lab_perimeter'] ? '−' : '+'"></span>
+        <span class="lab-toggle" x-text="labsOpen['lab10'] ? '−' : '+'"></span>
       </div>
-      <div class="lab-body" x-show="labsOpen['lab_perimeter']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Runs unattended in an air-gapped room or test bench to record UTC-timestamped external 13.56 MHz RF field bursts (TX OFF) and optional unexpected card appearances, exporting structured CSV or JSON Lines (<code>.jsonl</code>) logs for forensic review.</p>
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
-          <label class="row" style="font-size:12px" title="When unchecked, keeps TX carrier OFF and monitors only external 13.56 MHz readers/emitters. When checked, also polls for unexpected cards placed on the antenna."><input type="checkbox" x-model="perimPollCard" :disabled="perimRunning"> Also poll for unexpected cards</label>
-          <button :class="perimRunning ? 'btn-danger' : 'btn-green'" class="btn-sm" @click="togglePerimeterLogger()" :disabled="!connected" x-text="perimRunning ? '■ Stop Perimeter Monitor' : '▶ Start Perimeter Monitor'" title="Start or stop continuous background monitoring of external 13.56 MHz RF fields and unexpected card activity."></button>
-          <button class="btn-sm" @click="exportPerimeter('csv')" :disabled="!perimEvents.length" title="Export timestamped RF perimeter events as CSV.">Export .csv</button>
-          <button class="btn-sm" @click="exportPerimeter('jsonl')" :disabled="!perimEvents.length" title="Export timestamped RF perimeter events as JSON Lines (.jsonl).">Export .jsonl</button>
-          <button class="btn-sm" @click="perimEvents=[]" :disabled="!perimEvents.length" title="Clear recorded perimeter events.">Clear</button>
+      <div class="lab-body" x-show="labsOpen['lab10']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Build, decode, and transmit Apple Enhanced Contactless Polling (<code>0x6A</code>) frames for Express Transit, HomeKey, CarKey, Student ID, GymKit, or VAS, or run a live <b>ECP + Poll Loop</b> that wakes a sleeping iPhone/Watch and captures its response.</p>
+        <div class="field" style="margin-bottom:6px">
+          <label class="tip-label" title="Select a real-world Apple ECP 1.0 or ECP 2.0 preset (loads its exact frame bytes into the hex editor below).">ECP Preset</label>
+          <select x-model="ecpSelected" @change="selectEcpPreset()">
+            <template x-for="p in ecpPresets" :key="p.id">
+              <option :value="p.id" x-text="p.name + ' - ' + p.desc"></option>
+            </template>
+          </select>
         </div>
-        <div style="max-height:170px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--card2)" x-show="perimEvents.length">
-          <template x-for="(ev, ei) in perimEvents.slice(0, 60)" :key="ei">
-            <div class="mono" style="padding:5px 8px;border-bottom:1px solid var(--border);font-size:11px" x-text="ev.utc.slice(11, 23) + '  [' + ev.type + ']  ' + ev.detail"></div>
+        <div class="row" style="gap:6px;margin-bottom:6px">
+          <input type="number" x-model.number="ecpTermType" min="0" max="255" style="width:64px" title="ECP 2.0 Terminal Type byte (0=Transit/GymKit, 2=Access/HomeKey/CarKey/Student).">
+          <input type="number" x-model.number="ecpSubType" min="0" max="255" style="width:64px" title="ECP 2.0 Sub-Type byte (0=GymKit, 1=EMV Transit/CarKey, 2=Closed-Loop Transit, 3=Student ID, 6=HomeKey).">
+          <input type="text" x-model="ecpTciHex" class="mono" style="width:92px" placeholder="TCI 6 hex" title="3-byte Transit/Access Network Identifier (TCI, 6 hex chars, e.g. 030000 for Suica, 030400 for Clipper).">
+          <button class="btn-sm" @click="buildCustomEcp2()" title="Assemble a custom 15-byte ECP 2.0 frame from Terminal Type, Sub-Type, and 3-byte TCI.">Build ECP 2.0</button>
+        </div>
+        <div class="field" style="margin-bottom:6px">
+          <label class="tip-label" title="Raw hex bytes transmitted via InCommunicateThru with ISO 14443-A CRC_A enabled. Edit freely to test custom ECP frames.">ECP Frame Hex (Live Decoded)</label>
+          <input type="text" x-model="ecpCustomHex" class="mono">
+        </div>
+        <div class="kv mono" style="font-size:11px;margin-bottom:8px" x-text="ecpDecodedSummary()"></div>
+        <div class="row" style="margin-bottom:6px">
+          <button class="btn-sm btn-primary" @click="fireAppleEcp()" :disabled="!connected || busy || ecpLoopRunning" title="Transmit this ECP frame once over ISO 14443-A.">Send Single Frame</button>
+          <button class="btn-sm" :class="ecpLoopRunning ? 'btn-danger' : 'btn-green'" @click="toggleEcpPollLoop()" :disabled="!connected" x-text="ecpLoopRunning ? '■ Stop ECP Poll Loop' : '▶ Start ECP + Poll Loop'" title="Continuously send the ECP wakeup frame followed by InListPassiveTarget so a sleeping iPhone/Watch wakes Express Mode and reports its UID/ATQA/SAK."></button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="ecpResult" x-text="ecpResult"></div>
+      </div>
+    </div>
+
+      <!-- 14. FeliCa Transit Card Decoder (Suica/PASMO/ICOCA) -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab13')" :aria-expanded="Boolean(labsOpen['lab13'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">14. FeliCa Transit Decoder (Suica / PASMO / ICOCA)</span>
+          <span class="lab-head-sub">Suica / PASMO / ICOCA Service 0x090F ride dates & Yen balance</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab13'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab13']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sends FeliCa <code>Check (0x06)</code> on public unencrypted Service <code>0x090F</code> blocks to decode transaction dates, ride/purchase types, and little-endian Yen balance on Suica, PASMO, and ICOCA cards.</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-blue" @click="readTransitHistory()" :disabled="!connected || busy" title="Read the 6 most recent Service 0x090F transit blocks from a Japanese FeliCa IC card.">Read Transit Balance &amp; Rides</button>
+          <span class="pill pill-green" x-show="transitResult && transitResult.latestBalanceYen !== null" x-text="transitResult ? ('Balance: ¥' + transitResult.latestBalanceYen) : ''"></span>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="transitResult">
+          <template x-for="r in (transitResult ? transitResult.rides : [])" :key="r.block">
+            <div x-text="r.date + '  ·  ' + r.type + '  ·  ¥' + r.balanceYen"></div>
+          </template>
+        </div>
+      </div>
+    </div>
+
+      <!-- 15. NTAG 213 TT Tag Tamper Loop Inspector -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab9')" :aria-expanded="Boolean(labsOpen['lab9'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">15. NTAG 213 TT Tag Tamper Loop (<code>0xA4</code>)</span>
+          <span class="lab-head-sub">Physical tamper-loop continuity reader (READ_TT_STATUS 0xA4)</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab9'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab9']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sends NXP <code>READ_TT_STATUS (0xA4)</code> to verify the physical tamper-loop continuity bit on <b>NTAG 213 TT</b> anti-tamper seals (factory-closed intact loop vs opened/broken seal).</p>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="checkTagTamper()" :disabled="!connected || busy" title="Send NXP READ_TT_STATUS (0xA4 0x00) to inspect the physical tamper-loop state on an NTAG 213 TT tag.">Check Tamper Loop</button>
+        </div>
+        <div class="kv mono" style="font-size:12px" x-show="tamperResult">
+          <span class="pill" :class="tamperResult && tamperResult.intact ? 'pill-green' : 'pill-red'" x-text="tamperResult ? tamperResult.state : ''"></span>
+          <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + tamperResult.uid + ' · Raw: ' + tamperResult.rawHex) : ''"></span>
+        </div>
+      </div>
+    </div>
+
+      <!-- 16. Through-Glass NTAG I2C Plus SRAM Bridge -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab5')" :aria-expanded="Boolean(labsOpen['lab5'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">16. Through-Glass NTAG I2C Plus 64B SRAM Bridge</span>
+          <span class="lab-head-sub">64-byte volatile SRAM pass-through tunnel across glass/enclosures</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab5'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab5']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Reads and writes the 64-byte volatile SRAM pass-through buffer (<code>Pages 0xF0-0xFF</code>) on an <code>NT3H2111/2211</code> chip for a battery-free, galvanically isolated wireless data tunnel across enclosures.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <input type="text" x-model="sramInput" class="mono" style="flex:1" placeholder="Up to 64 bytes text or hex to send into SRAM" title="Payload to stream into NTAG I2C Plus 64-byte volatile SRAM pass-through buffer.">
+          <label class="row" style="font-size:12px" title="Interpret input as raw hex bytes instead of UTF-8 text."><input type="checkbox" x-model="sramAsHex"> Hex</label>
+        </div>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-blue" @click="readSramBridge()" :disabled="!connected || busy" title="Read all 64 bytes from NTAG I2C Plus volatile SRAM pass-through pages 0xF0..0xFF.">Read 64B SRAM</button>
+          <button class="btn-sm btn-primary" @click="writeSramBridge()" :disabled="!connected || busy" title="Stream up to 64 bytes into NTAG I2C Plus volatile SRAM pass-through pages 0xF0..0xFF (does not wear EEPROM).">Write 64B SRAM</button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="sramOutput" x-text="sramOutput ? ('Text: ' + sramOutput.text + '  |  Hex: ' + sramOutput.hex) : ''"></div>
+      </div>
+    </div>
+
+      <!-- 17. Dynamic Rotating NDEF Emulator -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab14')" :aria-expanded="Boolean(labsOpen['lab14'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">17. Dynamic Rotating NDEF Emulator (Next-Per-Tap)</span>
+          <span class="lab-head-sub">Advances to the next queued URL/text payload automatically on every tap</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab14'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab14']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Hooks <code>CardEmulator.onTapComplete</code> to advance through a queued list of URLs or text payloads after each reader session (supporting <code>{{COUNT}}</code> and <code>{{TIME}}</code> placeholders) for automated reader/app testing.</p>
+        <div class="field" style="margin-bottom:8px">
+          <label class="tip-label" title="One URL or text message per line. Each phone tap advances to the next line automatically; {{COUNT}} and {{TIME}} are replaced live.">Rotating Payload Queue (1 per line)</label>
+          <textarea rows="3" x-model="dynEmuQueue" class="mono"></textarea>
+        </div>
+        <div class="row">
+          <button :class="dynEmuActive ? 'btn-danger' : 'btn-green'" @click="toggleDynamicEmulator()" :disabled="!connected" x-text="dynEmuActive ? ('■ Stop (Tap #' + (emulation.tapCount || 0) + ', Next idx ' + dynEmuIndex + ')') : '▶ Start Rotating Emulator'" title="Start Type 4 emulation and automatically advance to the next payload line after each reader tap."></button>
+        </div>
+      </div>
+    </div>
+
+      <!-- 18. Badge & Tag Presence Watchdog -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab_watchdog')" :aria-expanded="Boolean(labsOpen['lab_watchdog'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>18. Badge &amp; Tag Presence Watchdog</span>
+          <span class="pill" :class="presenceState === 'present' ? 'pill-green' : 'pill-amber'" x-text="presenceRunning ? presenceState.toUpperCase() : '○ Idle'"></span></span>
+          <span class="lab-head-sub">Continuous UID enter/leave polling with chimes, clipboard copy, webhooks &amp; GPIO trigger</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab_watchdog'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab_watchdog']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Continuously polls for an optional target UID (or any ISO 14443-A badge/tag) entering and leaving the reader pad, firing Web Audio chimes, clipboard UID copy, HTTP POST webhooks, or armed Lab #20 GPIO rules.</p>
+        <div class="row" style="gap:8px;margin-bottom:6px">
+          <input type="text" x-model="presenceUid" class="mono" style="flex:1" placeholder="Optional Target UID (empty = any tag)" title="Optional UID hex to watch (leave blank to track any ISO 14443-A tag/badge entering or leaving the pad).">
+          <button class="btn-sm" :class="presenceRunning ? 'btn-danger' : 'btn-green'" @click="togglePresenceWatchdog()" :disabled="!connected" x-text="presenceRunning ? '■ Stop Watchdog' : '▶ Start Watchdog'" title="Start or stop continuous polling for badge/tag arrival and departure events (optionally firing chime, clipboard copy, webhook, or armed GPIO rule)."></button>
+          <span class="pill" :class="presenceState === 'present' ? 'pill-green' : 'pill-amber'" x-text="presenceState.toUpperCase()"></span>
+        </div>
+        <div class="row" style="gap:8px;margin-bottom:6px">
+          <input type="url" x-model="presenceWebhook" style="flex:1" placeholder="Optional Webhook POST URL (Home Assistant, ntfy.sh…)" title="Optional HTTP POST URL fired with JSON {event:'enter', uid, ts} whenever a matching tag enters the pad.">
+          <label class="row" style="font-size:11.5px" title="Play Web Audio chimes when a tag enters or leaves the pad."><input type="checkbox" x-model="presenceAudio"> Chime</label>
+          <label class="row" style="font-size:11.5px" title="Copy the detected tag UID to the clipboard automatically on entry."><input type="checkbox" x-model="presenceCopyUid"> Copy UID</label>
+        </div>
+        <div class="kv mono" style="font-size:11px;max-height:76px;overflow-y:auto" x-show="presenceLog.length">
+          <template x-for="(ln, i) in presenceLog" :key="i"><div x-text="ln"></div></template>
+        </div>
+      </div>
+    </div>
+
+      <!-- 19. Dual-Card Simultaneous Verification (MaxTg=2) -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab15')" :aria-expanded="Boolean(labsOpen['lab15'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">19. Dual-Card Simultaneous Verification (<code>MaxTg=2</code>)</span>
+          <span class="lab-head-sub">Requires 2 specific ISO 14443-A tags present simultaneously (MaxTg=2)</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab15'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab15']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses ISO 14443-A multi-target anti-collision (<code>InListPassiveTarget MaxTg=2</code>) to verify that <b>two distinct tags are stacked together</b> simultaneously for two-person custody / dual-token authorization tests.</p>
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0"><label class="tip-label" title="First required tag UID (hex, spaces optional).">Card A UID</label><input type="text" x-model="launchKeyA" class="mono" placeholder="04112233445566"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Second required tag UID (hex, spaces optional) that must be stacked simultaneously with Card A.">Card B UID</label><input type="text" x-model="launchKeyB" class="mono" placeholder="04AABBCCDDEEFF"></div>
+        </div>
+        <div class="row">
+          <button class="btn-sm btn-primary" @click="runDualLaunchCheck()" :disabled="!connected || busy" title="Poll MaxTg=2 anti-collision and verify both Card A and Card B are present at the same time.">Verify Dual-Card Stack</button>
+          <span class="pill" x-show="launchResult" :class="launchResult && launchResult.unlocked ? 'pill-green' : 'pill-red'" x-text="launchResult ? (launchResult.unlocked ? 'VERIFIED (BOTH PRESENT)' : 'NOT MATCHED') : ''"></span>
+        </div>
+      </div>
+    </div>
+
+      <!-- 20. PN532 GPIO Automation Rules -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab6')" :aria-expanded="Boolean(labsOpen['lab6'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">20. PN532 GPIO Automation Rules (<code>P30-P35</code>)</span>
+          <span class="lab-head-sub">Tag-triggered 3.3V CMOS P30-P35 GPIO rules (electrical safety guarded)</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab6']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive <code>P30-P35</code> automatically when the Presence Watchdog or Dual-Card Verification sees a matching UID, allowing a USB PN532 to trigger external LEDs, buzzers, or transistor-driven relays with no external microcontroller.</p>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
+          <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" title="Optional tag UID (hex) that triggers this GPIO rule (leave blank to fire on any tag).">Trigger UID (opt.)</label><input type="text" x-model="gpioRule.uid" class="mono" placeholder="Any UID"></div>
+          <div class="field"><label class="tip-label" title="Target PN532 Port 3 GPIO pin (P30 through P35).">GPIO Pin</label><select x-model.number="gpioRule.pinBit"><option value="0">P30</option><option value="1">P31</option><option value="2">P32</option><option value="3">P33</option><option value="4">P34</option><option value="5">P35</option></select></div>
+          <div class="field"><label class="tip-label" title="Action to execute on the GPIO pin when triggered (Pulse HIGH, Latch HIGH, Latch LOW, or Toggle).">Action</label><select x-model="gpioRule.action"><option value="pulse">Pulse HIGH</option><option value="high">Set HIGH</option><option value="low">Set LOW</option><option value="toggle">Toggle</option></select></div>
+          <div class="field"><label class="tip-label" title="Pulse duration in milliseconds when Action is Pulse HIGH.">Pulse ms</label><input type="number" x-model.number="gpioRule.pulseMs" min="20" max="5000"></div>
+        </div>
+        <div class="row" style="margin-top:6px">
+          <label class="row" style="font-size:12px" title="Arm this rule so the Presence Watchdog fires the GPIO pin automatically on tag entry."><input type="checkbox" x-model="gpioRule.armed"> Arm Rule for Watchdog</label>
+          <button class="btn-sm btn-danger" @click="testGpioRuleNow()" :disabled="!connected || busy" title="Test-fire this GPIO pin action immediately (requires confirmation).">Test Fire Pin</button>
+        </div>
+      </div>
+    </div>
+
+      <!-- 21. Wireless Power & NFC LED Dimmer -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab4')" :aria-expanded="Boolean(labsOpen['lab4'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">21. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</span>
+          <span class="lab-head-sub">64-step RF carrier power dimmer & NFC LED breathing wave</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab4'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab4']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Controls the PN532 P-driver CW conductance (64 steps, <code>0x00-0x3F</code>) while holding the 13.56 MHz carrier ON to wirelessly power, dim, or sweep passive NFC LEDs and energy-harvesting sensors.</p>
+        <div class="field">
+          <label class="tip-label" title="CIU_CWGsP (0x6318) conductance level 0..63. Higher values deliver stronger 13.56 MHz magnetic field coupling to passive NFC LEDs and energy-harvesting tags.">RF Carrier Conductance Level: <b x-text="cwLevel + ' / 63 (' + Math.round((cwLevel/63)*100) + '%)'"></b></label>
+          <input type="range" min="0" max="63" x-model.number="cwLevel" @change="applyCwPower()" :disabled="!connected">
+        </div>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <b>Thermal Notice:</b> Continuous high carrier power can warm tiny passive NFC LEDs over extended runs. Original <code>CIU_CWGsP</code> is restored on stop.
+        </div>
+        <div class="row">
+          <button class="btn-sm" @click="readCwPower()" :disabled="!connected || busy" title="Read current CIU_CWGsP (0x6318) register value.">Read Level</button>
+          <button class="btn-sm btn-primary" @click="applyCwPower()" :disabled="!connected || busy" title="Write CIU_CWGsP (0x6318) and keep RF carrier ON.">Apply Power</button>
+          <button class="btn-sm" :class="cwBreathing ? 'btn-danger' : 'btn-blue'" @click="toggleCwBreathing()" :disabled="!connected" x-text="cwBreathing ? '■ Stop Breathing' : '▶ LED Breathing Wave'" title="Smoothly modulate CIU_CWGsP in a sine wave to breathe a passive NFC LED sticker. Restores original conductance on stop."></button>
+        </div>
+      </div>
+    </div>
+
+      <!-- 22. 2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('p2p')" :aria-expanded="Boolean(labsOpen['p2p'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">22. 2-Unit Air-Gapped NFC-DEP File Transfer &amp; Encrypted Chat</span>
+          <span class="lab-head-sub">ISO 18092 NFC-DEP · 106-424 kbps · Ephemeral ECDH P-256 + 6-Word SAS, Multi-File SHA-256 Bundles &amp; Encrypted Chat</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['p2p'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['p2p']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Transfers single files, multi-file SHA-256 bundles, or encrypted messages directly between <b>two PN532 units</b> (two air-gapped computers or two tabs) over 13.56 MHz ISO 18092 NFC-DEP with optional Ephemeral ECDH (P-256) + 6-word SAS visual verification and zero Wi-Fi, Bluetooth, or USB storage. Put the Receiver in <b>Listen</b> mode first, align antennas (1-3 cm), then click <b>Send</b>.</p>
+      <div class="grid2" style="gap:12px">
+        <div>
+          <div class="row" style="gap:8px;margin-bottom:8px">
+            <div class="field" style="width:155px;margin:0">
+              <label class="tip-label" title="ISO 18092 NFC-DEP link speed (424 kbps is fastest; step down to 212 or 106 kbps if antennas are slightly separated).">DEP Link Speed</label>
+              <select x-model.number="p2pBaud">
+                <option value="2">424 kbps (Fastest)</option>
+                <option value="1">212 kbps (Balanced)</option>
+                <option value="0">106 kbps (Longer Range)</option>
+              </select>
+            </div>
+            <div class="field" style="flex:1;margin:0">
+              <label class="tip-label" title="Optional shared passphrase for end-to-end AES-128-CBC + CMAC encryption over 13.56 MHz. Leave blank for unencrypted CRC-32 verified transfer.">Shared AES-128 Passphrase (opt.)</label>
+              <input type="password" x-model="p2pPassphrase" placeholder="Optional E2E encryption key">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center">
+            <label class="row" style="font-size:12px" title="Perform an ephemeral ECDH (P-256) key exchange over 13.56 MHz before transferring data, deriving a one-time AES-128 key and displaying a 6-word Short Authentication String (SAS) on both screens to verify zero tampering."><input type="checkbox" x-model="p2pUseEcdh" :disabled="p2pRunning"> Ephemeral ECDH P-256 + 6-Word SAS</label>
+          </div>
+          <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+            <label class="btn btn-sm" style="margin:0" title="Choose one or multiple files (configs, certs, .nfc dumps, JSON, logs) to transmit over 13.56 MHz NFC-DEP. Multiple files are automatically packed into a SHA-256 verified F532BNDL bundle.">Pick File(s) to Send<input type="file" multiple @change="pickP2pFile($event)" style="display:none"></label>
+            <button class="btn-sm btn-primary" @click="runP2pSendFile()" :disabled="!connected || p2pRunning || !p2pSelectedFile" title="Act as DEP Initiator (Unit A) and stream the selected file or multi-file bundle in CRC-32 verified 196-byte chunks.">▲ Send File(s)</button>
+            <button class="btn-sm btn-green" @click="runP2pReceiveFile()" :disabled="!connected || p2pRunning" title="Act as DEP Target (Unit B) and wait for an incoming file or bundle transfer from another PN532.">▼ Listen for File(s)</button>
+            <button class="btn-sm btn-danger" x-show="p2pRunning" @click="abortP2p()" title="Abort the active NFC-DEP transfer cleanly.">■ Abort</button>
+            <button class="btn-sm btn-blue" x-show="p2pReceivedFile && !p2pReceivedFile.bundleFiles" @click="downloadP2pReceivedFile()" title="Save the CRC-32 verified file received over 13.56 MHz.">Download File</button>
+          </div>
+          <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--green)" x-show="p2pSas">
+            <div class="kv-label">Ephemeral ECDH P-256 Visual Verification Code (SAS - Confirm Match on Both Screens)</div>
+            <div class="mono" style="font-size:12.5px;font-weight:700" x-text="p2pSas ? p2pSas.display : ''"></div>
+          </div>
+          <div x-show="p2pProgress" style="margin-bottom:6px">
+            <div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden">
+              <div style="height:100%;background:var(--green);transition:width .15s" :style="'width:' + (p2pProgress ? p2pProgress.pct : 0) + '%'"></div>
+            </div>
+            <div class="muted mono" style="font-size:11px;margin-top:3px" x-text="p2pProgress ? (p2pProgress.pct + '% · Chunk ' + p2pProgress.chunk + '/' + p2pProgress.totalChunks + ' · ' + p2pProgress.kbps + ' KB/s') : ''"></div>
+          </div>
+          <div class="kv mono" style="font-size:11.5px" x-show="p2pStatus" x-text="p2pStatus"></div>
+          <div class="kv" style="margin-top:8px" x-show="p2pReceivedFile && p2pReceivedFile.bundleFiles && p2pReceivedFile.bundleFiles.length">
+            <div class="kv-label">Received Multi-File Bundle (Per-File SHA-256 Verified)</div>
+            <template x-for="(bf, bfi) in (p2pReceivedFile && p2pReceivedFile.bundleFiles ? p2pReceivedFile.bundleFiles : [])" :key="bfi">
+              <div class="row" style="justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border);font-size:11.5px">
+                <span class="mono" x-text="bf.filename + ' (' + bf.size + 'B · SHA-256 ' + bf.sha256.slice(0,12) + '…)'"></span>
+                <button class="btn-sm btn-blue" @click="downloadP2pBundleFile(bf)" title="Download this SHA-256 verified file from the received bundle.">Download</button>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <div>
+          <div class="row" style="gap:6px;margin-bottom:8px">
+            <input type="text" x-model="p2pChatInput" @keydown.enter="if (connected && !p2pRunning) runP2pSendChat()" style="flex:1" placeholder="Type air-gapped 13.56 MHz chat message…" title="Message to send to a listening second PN532 over 424 kbps NFC-DEP (encrypted if passphrase set).">
+            <button class="btn-sm btn-primary" @click="runP2pSendChat()" :disabled="!connected || p2pRunning" title="Send this message over DEP to a listening PN532.">Send Chat</button>
+            <button class="btn-sm btn-green" @click="runP2pListenChat()" :disabled="!connected || p2pRunning" title="Listen in DEP Target mode for an incoming chat message and send back an ACK/reply.">Listen Chat</button>
+          </div>
+          <div class="kv mono" style="font-size:11px;max-height:140px;overflow-y:auto" x-show="p2pChatLog.length">
+            <template x-for="(ln, i) in p2pChatLog" :key="i"><div x-text="ln"></div></template>
+          </div>
+        </div>
+      </div>
+      </div>
+    </div>
+
+      <!-- 23. 2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab_docking')" :aria-expanded="Boolean(labsOpen['lab_docking'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>23. 2-Unit NFC-DEP Docking Alignment Sensor &amp; Ping Benchmark</span>
+          <span class="pill" x-show="dockingRunning || dockingBeaconRunning" :class="(dockingQuality >= 75 || dockingBeaconRunning) ? 'pill-green' : 'pill-amber'" x-text="dockingBeaconRunning ? ('◎ Beacon (' + dockingBeaconCount + ')') : (dockingState + ' (' + dockingQuality + '%)')"></span></span>
+          <span class="lab-head-sub">Live 2-PN532 coil-alignment quality meter, audio pitch indicator &amp; 8-packet DEP PING/PONG RTT benchmark</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab_docking'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab_docking']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Measures real-time RF coupling quality, round-trip latency, and packet loss between two PN532 antennas over ISO 18092 NFC-DEP. Put Unit B in <b>Docking Beacon</b> (or <b>Ping Responder</b>) mode and run Unit A as <b>Sensor</b> (or <b>Ping Benchmark</b>) to optimize coil spacing and orientation before large transfers.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:center">
+          <div class="field" style="width:155px;margin:0">
+            <label class="tip-label" title="ISO 18092 NFC-DEP link speed used for alignment pings and RTT benchmarking.">DEP Link Speed</label>
+            <select x-model.number="p2pBaud">
+              <option value="2">424 kbps (Fastest)</option>
+              <option value="1">212 kbps (Balanced)</option>
+              <option value="0">106 kbps (Longer Range)</option>
+            </select>
+          </div>
+          <button class="btn-sm" :class="dockingRunning ? 'btn-danger' : 'btn-primary'" @click="toggleDockingSensor()" :disabled="!connected || dockingBeaconRunning" x-text="dockingRunning ? '■ Stop Sensor' : '▶ Start Alignment Sensor (Unit A)'" title="Continuously ping a Docking Beacon PN532 over DEP to measure live coil alignment quality and RTT."></button>
+          <button class="btn-sm" :class="dockingBeaconRunning ? 'btn-danger' : 'btn-green'" @click="toggleDockingBeacon()" :disabled="!connected || dockingRunning" x-text="dockingBeaconRunning ? ('■ Stop Beacon (' + dockingBeaconCount + ')') : '◎ Docking Beacon (Unit B)'" title="Continuously answer incoming DEP docking pings from Unit A."></button>
+          <label class="row" style="font-size:12px" title="Play a rising Web Audio pitch tone proportional to coil alignment quality (0-100%)."><input type="checkbox" x-model="dockingAudio"> Pitch Audio</label>
+        </div>
+        <div class="row" style="gap:8px;margin-bottom:6px" x-show="dockingRunning || dockingHistory.length">
+          <span class="pill" :class="dockingQuality >= 75 ? 'pill-green' : (dockingQuality > 0 ? 'pill-amber' : 'pill-red')" x-text="dockingState + ' (' + dockingQuality + '%)'"></span>
+          <span class="mono muted" style="font-size:11.5px" x-text="dockingMs !== null ? (dockingMs + ' ms RTT') : 'No link'"></span>
+        </div>
+        <div style="display:flex;gap:2px;align-items:flex-end;height:38px;padding:4px;border:1px solid var(--border);border-radius:6px;background:var(--card2);margin-bottom:10px" x-show="dockingHistory.length">
+          <template x-for="(q, qi) in dockingHistory" :key="qi">
+            <div style="flex:1;min-width:3px;border-radius:2px" :style="'height:' + Math.max(10, q) + '%;background:' + (q >= 75 ? 'var(--green)' : (q > 0 ? 'var(--amber)' : 'var(--red)'))"></div>
+          </template>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--border)">
+          <button class="btn-sm btn-blue" @click="runP2pBenchmark('initiator')" :disabled="!connected || p2pRunning" title="Send 8x 64-byte DEP PING packets to a second PN532 in Ping Responder mode to measure real RF round-trip latency and packet loss.">Ping Benchmark (Initiator)</button>
+          <button class="btn-sm" @click="runP2pBenchmark('target')" :disabled="!connected || p2pRunning" title="Act as DEP Target Ping Responder to echo 8 incoming 64-byte PING packets back to Unit A.">Ping Responder (Target)</button>
+          <span class="mono muted" style="font-size:11.5px" x-show="p2pBenchResult" x-text="p2pBenchResult"></span>
+        </div>
+      </div>
+    </div>
+
+      <!-- 24. 13.56 MHz OOK Radio Terminal & Morse Beacon -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab2')" :aria-expanded="Boolean(labsOpen['lab2'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">24. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</span>
+          <span class="lab-head-sub">13.56 MHz OOK Morse/Data TX + 2-PN532 live RX decoder</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab2'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab2']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Keys the 13.56 MHz ISM carrier ON/OFF to transmit ITU Morse code or low-baud 8N1 OOK ASCII data receivable on an SDR, AM shortwave radio, or a second PN532 running the RF Sniffer.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="flex:1;margin:0"><label class="tip-label" title="Text message to key over 13.56 MHz OOK (ITU Morse code or 8N1 asynchronous OOK bytes).">Message</label><input type="text" x-model="ookText" class="mono"></div>
+          <div class="field" style="width:120px;margin:0"><label class="tip-label" title="Morse keys ITU dots/dashes; OOK Data keys 1 start bit + 8 LSB data bits + 2 stop bits per byte.">Mode</label><select x-model="ookMode"><option value="morse">ITU Morse</option><option value="data">OOK 8N1 Data</option></select></div>
+          <div class="field" style="width:90px;margin:0"><label class="tip-label" title="Duration of one Morse dot or one OOK data bit in milliseconds (30-300 ms).">Bit / Dot ms</label><input type="number" x-model.number="ookSpeedMs" min="25" max="300"></div>
+        </div>
+        <div class="kv mono" style="font-size:11.5px;margin-bottom:8px" x-show="ookMode === 'morse'" x-text="'Morse: ' + ookMorsePreview()"></div>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF. Remove tags from the pad during transmission to avoid unintended resets.
+        </div>
+        <div class="row">
+          <button :class="ookRunning ? 'btn-danger' : 'btn-primary'" @click="runOokTransmit()" :disabled="!connected || ookRxRunning" x-text="ookRunning ? '■ Abort TX' : '▶ Transmit on 13.56 MHz'" title="Key the 13.56 MHz carrier ON/OFF to transmit the message."></button>
+          <button :class="ookRxRunning ? 'btn-danger' : 'btn-blue'" @click="runOokReceive()" :disabled="!connected || ookRunning" x-text="ookRxRunning ? '■ Stop RX' : '◎ Listen & Decode OOK'" title="Passively listen with TX OFF and auto-decode an incoming 8N1 OOK message from a second PN532 at the matching Bit ms rate."></button>
+        </div>
+        <div class="muted mono" style="font-size:11.5px;margin-top:6px" x-show="ookLastInfo" x-text="ookLastInfo"></div>
+      </div>
+    </div>
+
+      <!-- 25. Harmonic FM / AM Transmitter (Morse & CRC-8 Framed Data Packets) -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab16')" :aria-expanded="Boolean(labsOpen['lab16'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">25. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</span>
+          <span class="lab-head-sub">94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 framed data TX + beacons</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab16'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab16']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Keys the 13.56 MHz ISM carrier ON/OFF via <code>RFConfiguration (0x01)</code> to radiate short-range harmonics (including <b>94.92 MHz</b> in the FM broadcast band) as audible ITU Morse code or CRC-8 framed data packets for SDR testing, covert-channel analysis, or 2-PN532 links.</p>
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <b>RF Notice:</b> Keys the 13.56 MHz ISM carrier ON/OFF, producing near-field harmonics (e.g., <b>94.92 MHz</b> in the FM broadcast band). For ultra-short-range bench/SDR experiments only.
+        </div>
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Reference harmonic frequency to tune a nearby FM radio (94.9 MHz), AM shortwave radio (13.56 MHz), or SDR.">Target Harmonic Band</label>
+            <select x-model="fmBand">
+              <template x-for="b in fmBands" :key="b.id">
+                <option :value="b.id" x-text="b.mhz + ' - ' + b.note"></option>
+              </template>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Framed Packet adds [0xAA, 0x53] sync header + length + CRC-8 integrity check; ITU Morse keys audible dots and dashes.">Modulation Mode</label>
+            <select x-model="fmTxMode">
+              <option value="packet">Low-Speed Framed Packet (0xAA 0x53 + CRC-8)</option>
+              <option value="morse">ITU Morse Code (Audible on FM/AM Radio)</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Text payload to key as Morse code or CRC-8 framed OOK data packet (up to 64 bytes).">Text Message</label>
+            <input type="text" x-model="fmTxText" class="mono" placeholder="FIELD532">
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Bit / dot duration in milliseconds (35-250 ms). Match this setting on the Receiver card below.">Bit / Dot ms</label>
+            <input type="number" x-model.number="fmBitMs" min="35" max="250">
+          </div>
+        </div>
+        <div class="kv mono" style="font-size:11px;margin-bottom:8px;word-break:break-all" x-text="fmPacketPreview()"></div>
+        <div class="row">
+          <button :class="fmRunning ? 'btn-danger' : 'btn-primary'" @click="runFmTx()" :disabled="!connected || fmRxRunning" x-text="fmRunning ? '■ Abort TX' : '▶ Transmit Harmonic Signal'" title="Key the 13.56 MHz carrier ON/OFF to transmit your Morse or CRC-8 framed data packet."></button>
+          <select x-model="rhythmSelected" style="width:165px" title="Quick carrier rhythm beacon preset.">
+            <template x-for="[k, p] in Object.entries(rhythmPatterns)" :key="k">
+              <option :value="k" x-text="p.name"></option>
+            </template>
+          </select>
+          <button :class="rhythmRunning ? 'btn-danger' : 'btn-blue'" class="btn-sm" @click="runRhythmBeacon()" :disabled="!connected" x-text="rhythmRunning ? '■ Stop' : '▶ Beacon'" title="Key a rhythmic carrier beacon (2 cycles)."></button>
+        </div>
+        <div class="muted mono" style="font-size:11px;margin-top:6px" x-show="fmTxInfo" x-text="fmTxInfo"></div>
+      </div>
+    </div>
+
+      <!-- 26. Harmonic Radio Receiver & Packet / Morse Decoder -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab17')" :aria-expanded="Boolean(labsOpen['lab17'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">26. Harmonic Radio Receiver &amp; Packet / Morse Decoder</span>
+          <span class="lab-head-sub">Passive 13.56 MHz receiver & CRC-8 packet / Morse timing decoder</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab17'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab17']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Turns this PN532's TX carrier <b>OFF</b> and listens passively on 13.56 MHz for 4.5s to capture and decode incoming <b>CRC-8 Framed Data Packets</b> (<code>0xAA 0x53</code>) or <b>ITU Morse Code</b> from a second PN532.</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <select x-model="fmRxMode" style="flex:1" title="Select whether to lock onto [0xAA 0x53] CRC-8 framed data packets or measure ON/OFF durations to decode ITU Morse code.">
+            <option value="packet">Decode Framed Data Packet (0xAA 0x53 + CRC-8)</option>
+            <option value="morse">Decode ITU Morse Pulse Timings</option>
+          </select>
+          <button :class="fmRxRunning ? 'btn-danger' : 'btn-green'" @click="runFmRx()" :disabled="!connected || fmRunning" x-text="fmRxRunning ? '■ Stop Listening' : '◎ Listen & Decode (4.5s)'" title="Switch PN532 to passive RX mode (TX OFF) and attempt to decode incoming 13.56 MHz carrier pulses."></button>
+        </div>
+        <div class="kv mono" style="font-size:11.5px" x-show="fmRxResult">
+          <template x-if="fmRxResult && fmRxResult.mode === 'packet'">
+            <div>
+              <span class="pill" :class="fmRxResult.found && fmRxResult.crcValid ? 'pill-green' : 'pill-amber'" x-text="fmRxResult.found ? (fmRxResult.crcValid ? 'CRC-8 VALID' : 'CRC MISMATCH') : 'NO SYNC LOCK'"></span>
+              <div style="margin-top:4px" x-text="fmRxResult.found ? ('Decoded: ' + fmRxResult.text + '  [' + fmRxResult.hex + ']') : ('Captured ' + (fmRxResult.bitCount || 0) + ' bit samples without 0xAA 0x53 sync.')"></div>
+            </div>
+          </template>
+          <template x-if="fmRxResult && fmRxResult.mode === 'morse'">
+            <div>
+              <div x-text="'Morse: ' + (fmRxResult.morse || '(none)')"></div>
+              <div style="font-weight:700" x-text="'Decoded Text: ' + (fmRxResult.text || '(no signal)')"></div>
+            </div>
           </template>
         </div>
       </div>

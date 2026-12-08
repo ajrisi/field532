@@ -107,11 +107,14 @@ export async function runProtocolSequence(drv, scriptText, { onStep = null, shou
 
     try {
       if (s.op === 'SELECT') {
-        const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
-        if (!targets.length) throw new Error('No ISO 14443-A card detected');
+        let targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1000).catch(() => []);
+        if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x03, new Uint8Array([0x00]), 600).catch(() => []);
+        if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 600).catch(() => []);
+        if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x04, new Uint8Array(0), 600).catch(() => []);
+        if (!targets.length) throw new Error('No NFC card detected (14443-A/B, FeliCa, or Topaz)');
         tg = targets[0].tg;
         vars.UID = fmtHexCompact(targets[0].uid);
-        rec.detail = `Selected Tg #${tg} (UID=${fmtHex(targets[0].uid)}, SAK=0x${(targets[0].sak ?? 0).toString(16).toUpperCase().padStart(2, '0')})`;
+        rec.detail = `Selected Tg #${tg} (${targets[0].protocol || 'ISO14443-A'}, UID=${fmtHex(targets[0].uid)}, SAK=0x${(targets[0].sak ?? 0).toString(16).toUpperCase().padStart(2, '0')})`;
       } else if (s.op === 'APDU') {
         const apdu = parseHex(arg);
         if (!apdu.length) throw new Error('Empty APDU hex');
@@ -269,7 +272,7 @@ export function buildNdefBoundaryVector(vectorId) {
       uri: 'https://example.invalid/boundary-test',
       title: 'Lab Test Poster',
       lang: 'en',
-      action: 'do',
+      action: 0,
       size: 4096,
       mime_type: 'text/plain',
     }]);

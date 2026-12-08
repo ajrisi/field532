@@ -20,11 +20,11 @@ import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, 
 import { runPn532SelfTest, formatSelfTestReport } from '../js/selftest.js';
 import {
   encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary,
-  MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
+  TRAILER_ACCESS_PRESETS, MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
 } from '../js/mifare_tools.js';
 import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1, sha256Hex, sha1Hex, hmacSha256, deriveAn10922Aes128Key, deriveDiversifiedMifareKey } from '../js/crypto_extra.js';
 import { classifyIncomingApdu, parseResponderRules, summarizeReaderPosture, formatHoneypotReport, ReaderHoneypot } from '../js/reader_honeypot.js';
-import { buildPcapFromLogs, buildSealedEvidenceBundle, verifySealedEvidenceBundle, analyzeBadgeFleet, runAirGapAudit } from '../js/forensics_lab.js';
+import { FIELD532_VERSION, buildPcapFromLogs, buildSealedEvidenceBundle, verifySealedEvidenceBundle, analyzeBadgeFleet, runAirGapAudit } from '../js/forensics_lab.js';
 import { SEQUENCER_PRESETS, parseSequencerScript, runProtocolSequence, NDEF_BOUNDARY_VECTORS, buildNdefBoundaryVector } from '../js/sequencer.js';
 import { computeTimingStats, runTimingProfiler, runRfShmooPlot, samplePerimeterStatus, exportPerimeterEvents } from '../js/rf_profiler.js';
 import {
@@ -753,7 +753,8 @@ describe('v1.1.0 Suite 5: Type 1 (Topaz) & Type 3 (FeliCa) NDEF Write + Read', (
       if (cmd === CMD_IN_DATA_EXCHANGE) {
         const d = p.payload.slice(2);
         if (d[0] === 0x53) { mem[d[1]] = d[2]; t._enqueue(cmd, new Uint8Array([0x00])); return; }
-        if (d[0] === 0x00) { t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), mem)); return; }
+        // Real Topaz RALL (0x00) prepends 2 header bytes [HR0=0x11, HR1=0x00] before memory [0x00..0x77]
+        if (d[0] === 0x00) { t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0x11, 0x00]), mem.slice(0, 120))); return; }
       }
       return origWrite(bytes);
     };
@@ -972,7 +973,7 @@ describe('v1.1.0 Suite 7: PN532 CIU Power Tricks & FeliCa IDm Emulation', () => 
   });
 });
 
-describe('v1.1.0 Suite 8: Blind-Spot Coverage & 12-Point Safe PN532 Device Self-Test', () => {
+describe('v1.1.0 Suite 8: Protocol Edge-Case Coverage & 12-Point Safe PN532 Device Self-Test', () => {
   it('writes NDEF to Type 4 (ISO 14443-4 UPDATE BINARY), verifies single-page & erase safety guards', async () => {
     // 1. Type 4 NDEF write (SELECT NDEF App -> SELECT E104 -> UPDATE BINARY)
     const mem = new Uint8Array(256);
@@ -1127,7 +1128,7 @@ describe('v1.1.0 Suite 8: Blind-Spot Coverage & 12-Point Safe PN532 Device Self-
   });
 });
 
-describe('v1.1.0 Suite 9: Layer 1 & 2A (Access Bits, MAD1, Dictionary, AES-CMAC, ECDSA, 14443-B, Multi-Tag)', () => {
+describe('v1.1.0 Suite 9: MIFARE Tools, Crypto Primitives, ISO 14443-B & Multi-Tag Anti-Collision', () => {
   it('encodes MIFARE Sector Trailers, MAD1 CRC8 layout, and parses key dictionaries', () => {
     // Factory transport access bits: b0=000, b1=000, b2=000, trailer=001 -> FF 07 80
     const acc = encodeAccessBits([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 1]]);
@@ -1229,7 +1230,7 @@ describe('v1.1.0 Suite 9: Layer 1 & 2A (Access Bits, MAD1, Dictionary, AES-CMAC,
   });
 });
 
-describe('v1.1.0 Suite 10: Layer 2B (DESFire AES Auth/R/W, NTAG 424 SUN Verify, EMV Records, EV1/I2C, FeliCa Services)', () => {
+describe('v1.1.0 Suite 10: Smartcard & Extended Protocols (DESFire AES Auth/R/W, NTAG 424 SUN Verify, EMV Records, EV1/I2C, FeliCa Services)', () => {
   it('completes DESFire AES-128 mutual auth (0xAA/0xAF), ReadData/WriteData, and NTAG 424 DNA SUN verification', async () => {
     const keyHex = '00112233445566778899AABBCCDDEEFF';
     const key = parseHex(keyHex);
@@ -1386,7 +1387,7 @@ describe('v1.1.0 Suite 10: Layer 2B (DESFire AES Auth/R/W, NTAG 424 SUN Verify, 
   });
 });
 
-describe('v1.1.0 Suite 11: Layer 3 Labs (All 7 Creative Hardware Misuse Tools)', () => {
+describe('v1.1.0 Suite 11: Hardware Diagnostic & RF Utility Labs (All 7 Tools)', () => {
   it('tests RF Sniffer, OOK Morse/Data codec, Impedance Radar, CW Dimmer, I2C SRAM, GPIO Rules, and TRNG Harvester', async () => {
     // 1. OOK Morse & 8N1 Bitstream round-trip
     assert.equal(encodeMorse('SOS'), '... --- ...');
@@ -1521,7 +1522,7 @@ describe('v1.1.0 Suite 11: Layer 3 Labs (All 7 Creative Hardware Misuse Tools)',
   });
 });
 
-describe('v1.1.0 Suite 12: Layer 3 Strange Labs (ECP, Stego Vault, Forensics, Transit, Dual-Key, Harmonics)', () => {
+describe('v1.1.0 Suite 12: Extended Protocol & RF Labs (ECP, Stego Vault, Forensics, Transit, Dual-Card, Harmonics)', () => {
   it('hides and decrypts an AES-128 post-0xFE stego vault on NTAG215 without disturbing visible NDEF', async () => {
     const t = new MockPN532Transport(new MockNTAG215());
     const drv = new PN532Driver();
@@ -1807,7 +1808,7 @@ describe('v1.1.0 Suite 14: Harmonic FM/AM Transmitter & Packet/Morse Receiver', 
   });
 });
 
-describe('v1.1.0 Suite 15: Complete Apple ECP 1.0/2.0 Tooling & Peak Multi-Layer Forensics Engine', () => {
+describe('v1.1.0 Suite 15: Complete Apple ECP 1.0/2.0 Tooling & Peak Contactless Forensics Engine', () => {
   it('builds, decodes, and runs Express Mode ECP 1.0/2.0 wakeup + Type A poll cycles', async () => {
     assert.ok(APPLE_ECP_PRESETS.length >= 10);
     const homekey = buildAppleEcp2Frame({ terminalType: 2, subType: 6, tciHex: '010203' });
@@ -1833,7 +1834,7 @@ describe('v1.1.0 Suite 15: Complete Apple ECP 1.0/2.0 Tooling & Peak Multi-Layer
     assert.ok(cyc.uid.length > 0);
   });
 
-  it('runs Peak Multi-Layer Forensics (timing, rotating UID, Fudan vendor, hidden post-0xFE, Gen1a, report export)', async () => {
+  it('runs Peak Contactless Forensics (timing, rotating UID, Fudan vendor, hidden post-0xFE, Gen1a, report export)', async () => {
     // 1. Test rotating 0x08 random UID smartphone wallet detection + EMV PPSE + Apple HomeKey AID
     let pollIdx = 0;
     const t = new MockPN532Transport(null);
@@ -2395,8 +2396,8 @@ describe('v1.1.0 Suite 17: MIFARE Classic HALT Re-Select, MAD1/Block 0 Analysis,
   });
 });
 
-describe('v1.3.0 Suite 18: Pillars 1-3 (Reader Honeypot, Forensics/PCAP/Fleet/Air-Gap, Smartcard Posture & AN10922 KDF)', () => {
-  it('Pillar 1: classifies reader APDUs, runs ReaderHoneypot scripted/fallback interrogation, and detects UID-only readers', async () => {
+describe('v1.3.0 Suite 18: Reader Honeypot, Forensics/PCAP/Fleet/Air-Gap, Smartcard Posture & AN10922 KDF', () => {
+  it('classifies reader APDUs, runs ReaderHoneypot scripted/fallback interrogation, and detects UID-only readers', async () => {
     const cSeos = classifyIncomingApdu(parseHex('00A4040008A00000044000010100'));
     assert.equal(cSeos.category, 'Access Control');
     assert.ok(cSeos.targetLabel.includes('SEOS'));
@@ -2473,7 +2474,7 @@ describe('v1.3.0 Suite 18: Pillars 1-3 (Reader Honeypot, Forensics/PCAP/Fleet/Ai
     assert.ok(repTxt.includes('DESFire GetVersion'));
   });
 
-  it('Pillar 2: passes FIPS 180-4 SHA-256 & RFC 4231 HMAC-SHA256, builds Wireshark .pcap, seals/verifies bundles & audits badge fleet', async () => {
+  it('passes FIPS 180-4 SHA-256 & RFC 4231 HMAC-SHA256, builds Wireshark .pcap, seals/verifies bundles & audits badge fleet', async () => {
     // Official FIPS 180-4 SHA-256('abc')
     assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
     // Official RFC 4231 Test Case 2: HMAC-SHA256("Jefe", "what do ya want for nothing?")
@@ -2523,7 +2524,7 @@ describe('v1.3.0 Suite 18: Pillars 1-3 (Reader Honeypot, Forensics/PCAP/Fleet/Ai
     assert.equal(ag.zeroExternal, true);
   });
 
-  it('Pillar 3: passes official NXP AN10922 AES-128 KDF vector, decodes DESFire posture, FIDO2 CBOR, PIV X.509, PACE OIDs, SEOS & Calypso', async () => {
+  it('passes official NXP AN10922 AES-128 KDF vector, decodes DESFire posture, FIDO2 CBOR, PIV X.509, PACE OIDs, SEOS & Calypso', async () => {
     // Official NXP AN10922 Section 2.2.1 AES-128 Key Diversification Test Vector
     const divKey = deriveAn10922Aes128Key(
       parseHex('00112233445566778899AABBCCDDEEFF'),
@@ -2644,7 +2645,7 @@ describe('v1.3.0 Suite 18: Pillars 1-3 (Reader Honeypot, Forensics/PCAP/Fleet/Ai
     assert.ok(cal && cal.environmentHex === '11 22 33 44');
   });
 
-  it('Pillars 1-3 deep coverage: DESFire posture/GetValue, PIV 61xx GET RESPONSE X.509, ePassport PACE, Honeypot reject/permissive modes & HMAC KDF', async () => {
+  it('deep coverage: DESFire posture/GetValue, PIV 61xx GET RESPONSE X.509, ePassport PACE, Honeypot reject/permissive modes & HMAC KDF', async () => {
     // 1. Honeypot audit_reject & audit_permissive reply logic + edge classifications
     const cFile = classifyIncomingApdu(parseHex('00A4000C02E103'));
     assert.equal(cFile.insName, 'SELECT FILE');
@@ -2777,8 +2778,8 @@ describe('v1.3.0 Suite 18: Pillars 1-3 (Reader Honeypot, Forensics/PCAP/Fleet/Ai
   });
 });
 
-describe('v1.3.0 Suite 19: Pillar 4 (Sequencer, NDEF Boundary Vectors, Timing Profiler, RF Shmoo, Perimeter) & Optional #3 (BAC, MIFARE Plus, DESFire 3DES, NTAG 424 SDM)', () => {
-  it('Pillar 4A: executes multi-step APDU/PN532 sequences with assertions and generates all 7 NDEF boundary vectors', async () => {
+describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profiling & Smartcard Crypto (BAC, MIFARE Plus, DESFire 3DES, NTAG 424 SDM)', () => {
+  it('executes multi-step APDU/PN532 sequences with assertions and generates all 7 NDEF boundary vectors', async () => {
     assert.ok(SEQUENCER_PRESETS.length >= 5);
     const t = new MockPN532Transport(null);
     const origW = t.write.bind(t);
@@ -2831,7 +2832,7 @@ describe('v1.3.0 Suite 19: Pillar 4 (Sequencer, NDEF Boundary Vectors, Timing Pr
     assert.equal(recs[0].text, 'Part1-Part2-Part3');
   });
 
-  it('Pillar 4B: profiles RTT timing (native/HCE/relay), runs 2D RF Shmoo Plot with CIU restore, and logs perimeter anomalies', async () => {
+  it('profiles RTT timing (native/HCE/relay), runs 2D RF Shmoo Plot with CIU restore, and logs perimeter anomalies', async () => {
     const sLow = computeTimingStats([4, 5, 4.5, 5.2, 4.8, 5.1]);
     assert.equal(sLow.risk, 'low');
     const sMed = computeTimingStats([8, 25, 10, 42, 12, 39]);
@@ -2903,7 +2904,7 @@ describe('v1.3.0 Suite 19: Pillar 4 (Sequencer, NDEF Boundary Vectors, Timing Pr
     assert.equal(JSON.parse(jsonl.trim()).type, 'EXTERNAL_RF_DETECTED');
   });
 
-  it('Optional #3: passes FIPS 180-4 SHA-1 & ICAO 9303 Appendix D.1 BAC vector, runs BAC auth, MIFARE Plus SL audit, DESFire 3DES/DES & NTAG 424 SDM 0x5F', async () => {
+  it('passes FIPS 180-4 SHA-1 & ICAO 9303 Appendix D.1 BAC vector, runs BAC auth, MIFARE Plus SL audit, DESFire 3DES/DES & NTAG 424 SDM 0x5F', async () => {
     // 1. Official FIPS 180-4 SHA-1('abc')
     assert.equal(sha1Hex('abc'), 'a9993e364706816aba3e25717850c26c9cd0d89d');
 
@@ -3004,5 +3005,142 @@ describe('v1.3.0 Suite 19: Pillar 4 (Sequencer, NDEF Boundary Vectors, Timing Pr
     const sdmWr = await configureNtag424Sdm(drv, 1, { piccDataOffset: 32, sdmMacInputOffset: 64, sdmMacOffset: 64 });
     assert.equal(sdmWr.ok, true);
     assert.ok(sdmLastPayload && sdmLastPayload.length === sdmBuilt.payload.length);
+  });
+});
+
+describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
+  it('enforces version 1.3.1, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.1');
+    const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
+    assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
+
+    // Block 0 guards against bricking Gen2 CUID cards
+    assert.throws(() => buildBlock0('88112233', '08', '0400'), /0x88/);
+    assert.throws(() => buildBlock0('11223344', '04', '0400'), /Cascade/);
+    assert.throws(() => buildBlock0('11223344', '08', '0000'), /00 00/);
+
+    // NTAG 424 DNA SDM Change=0xF freeze guard & offset guard
+    assert.throws(() => buildNtag424SdmSettings({ accessHex: 'EFFE' }), /permanently freezes/);
+    assert.throws(() => buildNtag424SdmSettings({ sdmMacInputOffset: 80, sdmMacOffset: 40 }), /SDMMACOffset/);
+
+    // writeMifareBlock & writeGen1aBlock reject invalid access-bit complement nibbles
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(new MockNTAG215()));
+    const mgr = new TagManager(drv);
+    await assert.rejects(() => mgr.writeMifareBlock(3, 'FFFFFFFFFFFF00000000FFFFFFFFFFFF', { allowTrailer: true }), /invalid MIFARE access bits/);
+    await assert.rejects(() => writeGen1aBlock(drv, 7, 'FFFFFFFFFFFF00000000FFFFFFFFFFFF'), /invalid MIFARE access bits/);
+
+    // setPassword rejects AUTH0 < 4 (including blank string) and AUTHLIM > 7
+    await assert.rejects(() => mgr.setPassword('11223344', 'AABB', { auth0: 0 }), /AUTH0/);
+    await assert.rejects(() => mgr.setPassword('11223344', 'AABB', { auth0: '' }), /AUTH0/);
+    await assert.rejects(() => mgr.setPassword('11223344', 'AABB', { auth0: 4, authLimit: 8 }), /AUTHLIM/);
+  });
+
+  it('writes Ultralight C 3DES key in NXP reversed-half page order and verifies before AUTH0, plus guards Stego Vault unknown CC', async () => {
+    const writtenPages = new Map();
+    const newKeyHex = '000102030405060708090A0B0C0D0E0F';
+    let curKey = parseHex(ULTRALIGHT_C_DEFAULT_KEY);
+    let rndB = parseHex('1122334455667788');
+    let encRndB = new Uint8Array(8);
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x44, 0x00, 0x07]), parseHex('04112233445566')));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[0] === 0x1A) {
+          encRndB = des3CbcEncrypt(rndB, curKey, new Uint8Array(8));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0xAF]), encRndB));
+          return;
+        }
+        if (d[0] === 0xAF) {
+          const dec = des3CbcDecrypt(d.slice(1, 17), curKey, encRndB);
+          const rndA = dec.slice(0, 8);
+          const rndAP = concatBytes(rndA.slice(1), rndA.slice(0, 1));
+          const reply = des3CbcEncrypt(rndAP, curKey, d.slice(9, 17));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0x00]), reply));
+          return;
+        }
+        if (d[0] === 0xA2) {
+          writtenPages.set(d[1], d.slice(2, 6));
+          if (writtenPages.has(44) && writtenPages.has(45) && writtenPages.has(46) && writtenPages.has(47)) {
+            // Reconstruct card's internal 3DES key from NXP reversed-half page layout
+            const p44 = writtenPages.get(44), p45 = writtenPages.get(45), p46 = writtenPages.get(46), p47 = writtenPages.get(47);
+            curKey = new Uint8Array([
+              p45[3], p45[2], p45[1], p45[0], p44[3], p44[2], p44[1], p44[0],
+              p47[3], p47[2], p47[1], p47[0], p46[3], p46[2], p46[1], p46[0],
+            ]);
+          }
+          t._enqueue(cmd, new Uint8Array([0x00]));
+          return;
+        }
+        if (d[0] === 0x30 && d[1] === 0x00) {
+          // Return unrecognized CC (00 00 00 00) to test Stego Vault guard
+          t._enqueue(cmd, new Uint8Array(17));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+
+    const res = await mgr.setUltralightCKey(newKeyHex, { auth0: 4, auth1: 0 });
+    assert.equal(res.verified, true);
+    assert.equal(fmtHex(writtenPages.get(44)), '07 06 05 04');
+    assert.equal(fmtHex(writtenPages.get(45)), '03 02 01 00');
+    assert.equal(fmtHex(writtenPages.get(46)), '0F 0E 0D 0C');
+    assert.equal(fmtHex(writtenPages.get(47)), '0B 0A 09 08');
+
+    // Stego Vault refuses unrecognized CC instead of guessing NTAG215
+    await assert.rejects(() => writeStegoVaultToTag(drv, 'secret', ''), /Unrecognized Type 2 Capability Container/);
+  });
+
+  it('verifies Sealed Bundles with undefined fields, Flipper v3/v4 NTAG/Ultralight interop, setSerialBaudRate hook & ReaderHoneypot initRxHex', async () => {
+    // 1. Sealed Evidence Bundle canonicalJson handles undefined properties cleanly
+    const bundle = buildSealedEvidenceBundle({
+      caseId: 'CASE-UNDEF',
+      analyst: 'Test',
+      fleetTags: [{ label: 'Card', tag: { uid: '01020304', extra: undefined }, arr: [1, undefined, 2] }],
+    });
+    const verified = verifySealedEvidenceBundle(JSON.stringify(bundle));
+    assert.equal(verified.valid, true);
+
+    // 2. Flipper v3/v4 NTAG/Ultralight export & import preserves chip type and proper page regions (not all user)
+    const tag = new MockNTAG215();
+    const drv = new PN532Driver();
+    const t = new MockPN532Transport(tag);
+    let baudSwitchedTo = null;
+    t.setBaudRate = async (b) => { baudSwitchedTo = b; };
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'FlipperV4' }]);
+    const rd = await mgr.readTag();
+    const nfcTxt = exportFlipperNfc(rd);
+    assert.ok(nfcTxt.includes('Device type: NTAG/Ultralight'));
+    assert.ok(nfcTxt.includes('NTAG/Ultralight type: NTAG215'));
+    const imp = importFlipperNfc(nfcTxt);
+    assert.equal(imp.chip, 'NTAG215');
+    assert.equal(imp.pages.filter((p) => p.region === 'user').length, 126); // Pages 4..129 only, NOT lock/CFG/PWD
+
+    // 3. setSerialBaudRate calls transport.setBaudRate atomically
+    await drv.setSerialBaudRate(460800);
+    assert.equal(baudSwitchedTo, 460800);
+
+    // 4. MIFARE Classic Mini (320B) binary import
+    const miniBuf = new Uint8Array(320);
+    miniBuf.set(parseHex('11223344'), 0);
+    miniBuf[4] = 0x11 ^ 0x22 ^ 0x33 ^ 0x44;
+    miniBuf[5] = 0x09;
+    const miniImp = importRawBinary(miniBuf, 'mini.mfd');
+    assert.equal(miniImp.chip, 'MIFARE Classic Mini');
+    assert.equal(miniImp.sectors.length, 5);
   });
 });

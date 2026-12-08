@@ -1,4 +1,4 @@
-// Field532 Peak Forensics Scanner (Read-Only Multi-Layer Silicon, Timing, Crypto & Applet Forensics)
+// Field532 Peak Contactless Forensics Scanner (Read-Only Silicon, Timing, Crypto & Applet Forensics)
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
 import {
@@ -179,7 +179,9 @@ export async function runDeepTagForensics(drv) {
           hiddenData = detectHiddenTrailingData(concatBytes(...chunks));
           if (hiddenData && hiddenData.detected) {
             anomalies.push(hiddenData.hasStegoVault
-              ? `Hidden Field532 AES-128 Stego Vault (0xF532) detected after 0xFE at byte offset ${hiddenData.startByte}!`
+              ? (hiddenData.vaultEncrypted
+                ? `Hidden Field532 AES-128 Stego Vault (0xF532) detected after 0xFE at byte offset ${hiddenData.startByte}!`
+                : `Hidden Field532 Unencrypted Stego Vault (0xF533) detected after 0xFE at byte offset ${hiddenData.startByte}!`)
               : `Hidden non-zero trailing data (${hiddenData.totalBytes}B) detected after 0xFE NDEF terminator!`);
           }
         }

@@ -335,7 +335,7 @@ export class ReaderHoneypot {
         startedAt: new Date().toISOString(),
         mode: this.mode,
         initMode: initRes?.mode ?? 0,
-        initRxHex: initRes?.initiatorCommand ? fmtHex(initRes.initiatorCommand) : '',
+        initRxHex: (initRes?.initiatorCmd || initRes?.initiatorCommand) ? fmtHex(initRes.initiatorCmd || initRes.initiatorCommand) : '',
         apdus: [],
       };
       this.sessions.unshift(session);
