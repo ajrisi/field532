@@ -6,7 +6,7 @@
 
 import { fmtHex, concatBytes, equalBytes, parseHex } from './constants.js';
 import { PN532Error } from './pn532.js';
-import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac } from './crypto_extra.js';
+import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac, sha256Bytes, sha256Hex } from './crypto_extra.js';
 
 export const DEP_MAGIC = new Uint8Array([0xF5, 0x32]);
 export const PKT_META = 0x01;
@@ -15,8 +15,110 @@ export const PKT_EOF = 0x03;
 export const PKT_CHAT = 0x04;
 export const PKT_PING = 0x05;
 export const PKT_PONG = 0x06;
+export const PKT_ECDH = 0x07;
 export const PKT_ACK = 0x80;
 export const PKT_NACK = 0x81;
+
+const SAS_WORDS = [
+  'ALPHA', 'AMBER', 'ANCHOR', 'ATLAS', 'BADGE', 'BEACON', 'BIRCH', 'BLADE',
+  'CEDAR', 'CIPHER', 'COBALT', 'COMET', 'CORAL', 'CREST', 'DELTA', 'DRIFT',
+  'EAGLE', 'EMBER', 'EPOCH', 'FALCON', 'FIBER', 'FLINT', 'FORGE', 'FROST',
+  'GAMMA', 'GLACIER', 'GRANITE', 'HARBOR', 'HELIX', 'IRON', 'IVORY', 'JADE',
+  'KESTREL', 'LANCE', 'LASER', 'LOTUS', 'MATRIX', 'MERCURY', 'MISTRAL', 'NEXUS',
+  'NOVA', 'OAK', 'OBSIDIAN', 'OMEGA', 'ONYX', 'ORBIT', 'OSPREY', 'PEAK',
+  'PHOTON', 'PRISM', 'PULSE', 'QUARTZ', 'RADAR', 'RIDGE', 'ROVER', 'SABER',
+  'SHIELD', 'SIGNAL', 'SLATE', 'SOLAR', 'SPARK', 'SUMMIT', 'TITAN', 'VECTOR',
+];
+
+const BUNDLE_MAGIC = new TextEncoder().encode('F532BNDL');
+
+function getSubtleCrypto() {
+  if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle) {
+    return globalThis.crypto.subtle;
+  }
+  throw new Error('WebCrypto ECDH (crypto.subtle) is unavailable in this runtime context');
+}
+
+export function formatShortAuthString(hashBytes) {
+  const words = [];
+  for (let i = 0; i < 6; i++) words.push(SAS_WORDS[hashBytes[i] & 0x3F]);
+  const num = (((hashBytes[6] << 16) | (hashBytes[7] << 8) | hashBytes[8]) % 1000000).toString().padStart(6, '0');
+  return {
+    words: words.join('-'),
+    digits: `${num.slice(0, 3)}-${num.slice(3, 6)}`,
+    display: `${words.join('-')}  (${num.slice(0, 3)}-${num.slice(3, 6)})`,
+  };
+}
+
+async function generateEcdhKeyPair() {
+  const subtle = getSubtleCrypto();
+  const kp = await subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const pubRaw = new Uint8Array(await subtle.exportKey('raw', kp.publicKey));
+  return { privateKey: kp.privateKey, pubRaw };
+}
+
+async function deriveEcdhSession(privateKey, peerPubRaw, pubA, pubB, passphrase = '') {
+  const subtle = getSubtleCrypto();
+  const peerKey = await subtle.importKey('raw', peerPubRaw, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await subtle.deriveBits({ name: 'ECDH', public: peerKey }, privateKey, 256));
+  const enc = new TextEncoder();
+  const psk = passphrase ? enc.encode(String(passphrase)) : new Uint8Array(0);
+  const key16 = sha256Bytes(concatBytes(enc.encode('F532-ECDH-AES128'), shared, pubA, pubB, psk)).slice(0, 16);
+  const sasHash = sha256Bytes(concatBytes(enc.encode('F532-ECDH-SAS'), shared, pubA, pubB));
+  return { key16, sas: formatShortAuthString(sasHash) };
+}
+
+/**
+ * Pack multiple files into a compact binary Field532 bundle (F532BNDL) with per-file SHA-256 digests.
+ */
+export function packFileBundle(files) {
+  if (!Array.isArray(files) || !files.length) throw new Error('Bundle requires at least one file');
+  const manifest = [];
+  const bodies = [];
+  for (const f of files) {
+    const b = f.bytes instanceof Uint8Array ? f.bytes : new Uint8Array(f.bytes || []);
+    manifest.push({
+      name: String(f.filename || f.name || 'file.bin').slice(0, 96),
+      mime: String(f.mime || 'application/octet-stream').slice(0, 64),
+      size: b.length,
+      sha256: sha256Hex(b),
+    });
+    bodies.push(b);
+  }
+  const hdrBytes = new TextEncoder().encode(JSON.stringify(manifest));
+  const lenBuf = new Uint8Array(4);
+  new DataView(lenBuf.buffer).setUint32(0, hdrBytes.length, false);
+  const bytes = concatBytes(BUNDLE_MAGIC, lenBuf, hdrBytes, ...bodies);
+  return {
+    filename: `field532-bundle-${files.length}files.f532bundle`,
+    mime: 'application/x-field532-bundle',
+    bytes,
+    manifest,
+  };
+}
+
+/**
+ * Unpack a Field532 binary bundle (F532BNDL) and verify every file's SHA-256 integrity digest.
+ */
+export function unpackFileBundle(bundleBytes) {
+  if (!bundleBytes || bundleBytes.length < 12) return null;
+  if (!equalBytes(bundleBytes.slice(0, 8), BUNDLE_MAGIC)) return null;
+  const hdrLen = new DataView(bundleBytes.buffer, bundleBytes.byteOffset + 8, 4).getUint32(0, false);
+  if (12 + hdrLen > bundleBytes.length) throw new Error('Corrupt F532BNDL bundle header length');
+  const manifest = JSON.parse(new TextDecoder().decode(bundleBytes.slice(12, 12 + hdrLen)));
+  let off = 12 + hdrLen;
+  const files = [];
+  for (const m of manifest) {
+    const slice = bundleBytes.slice(off, off + m.size);
+    if (slice.length !== m.size) throw new Error(`Truncated bundle entry: ${m.name}`);
+    off += m.size;
+    const calc = sha256Hex(slice);
+    const shaValid = calc === m.sha256;
+    if (!shaValid) throw new Error(`Bundle SHA-256 mismatch on ${m.name}`);
+    files.push({ filename: m.name, mime: m.mime, size: m.size, sha256: calc, shaValid, bytes: slice });
+  }
+  return { isBundle: true, files };
+}
 
 export const DEP_CHUNK_SIZE = 196; // Fits comfortably inside 255-byte PN532 DEP frame
 const P2P_SALT = parseHex('4649454C443533325032504C494E4B21'); // "FIELD532P2PLINK!"
@@ -45,9 +147,7 @@ function deriveLinkKey(passphrase) {
   return aes128Cmac(P2P_SALT, new TextEncoder().encode(String(passphrase)));
 }
 
-export function encryptLinkPayload(plainBytes, passphrase) {
-  if (!passphrase) return plainBytes;
-  const key = deriveLinkKey(passphrase);
+export function encryptLinkPayloadWithKey(plainBytes, key16) {
   const padLen = 16 - (plainBytes.length % 16);
   const padded = new Uint8Array(plainBytes.length + padLen);
   padded.set(plainBytes);
@@ -55,26 +155,34 @@ export function encryptLinkPayload(plainBytes, passphrase) {
   const iv = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(iv);
   else for (let i = 0; i < 16; i++) iv[i] = Math.floor(Math.random() * 256);
-  const ct = aes128CbcEncrypt(padded, key, iv);
+  const ct = aes128CbcEncrypt(padded, key16, iv);
   const body = concatBytes(iv, ct);
-  const mac = aes128Cmac(key, body).slice(0, 8);
+  const mac = aes128Cmac(key16, body).slice(0, 8);
   return concatBytes(body, mac);
+}
+
+export function decryptLinkPayloadWithKey(encBytes, key16) {
+  if (encBytes.length < 40) throw new Error('Encrypted payload too short');
+  const body = encBytes.slice(0, -8);
+  const macGot = encBytes.slice(-8);
+  const macExp = aes128Cmac(key16, body).slice(0, 8);
+  if (!equalBytes(macGot, macExp)) throw new Error('Key/passphrase mismatch or corrupted transfer (AES-CMAC failed)');
+  const iv = body.slice(0, 16);
+  const ct = body.slice(16);
+  const padded = aes128CbcDecrypt(ct, key16, iv);
+  const padLen = padded[padded.length - 1];
+  if (padLen < 1 || padLen > 16) throw new Error('Invalid decrypted padding');
+  return padded.slice(0, padded.length - padLen);
+}
+
+export function encryptLinkPayload(plainBytes, passphrase) {
+  if (!passphrase) return plainBytes;
+  return encryptLinkPayloadWithKey(plainBytes, deriveLinkKey(passphrase));
 }
 
 export function decryptLinkPayload(encBytes, passphrase) {
   if (!passphrase) return encBytes;
-  if (encBytes.length < 40) throw new Error('Encrypted payload too short');
-  const key = deriveLinkKey(passphrase);
-  const body = encBytes.slice(0, -8);
-  const macGot = encBytes.slice(-8);
-  const macExp = aes128Cmac(key, body).slice(0, 8);
-  if (!equalBytes(macGot, macExp)) throw new Error('Passphrase mismatch or corrupted transfer (AES-CMAC failed)');
-  const iv = body.slice(0, 16);
-  const ct = body.slice(16);
-  const padded = aes128CbcDecrypt(ct, key, iv);
-  const padLen = padded[padded.length - 1];
-  if (padLen < 1 || padLen > 16) throw new Error('Invalid decrypted padding');
-  return padded.slice(0, padded.length - padLen);
+  return decryptLinkPayloadWithKey(encBytes, deriveLinkKey(passphrase));
 }
 
 export function encodeDepPacket(type, seq = 0, payload = new Uint8Array(0)) {
@@ -129,16 +237,36 @@ export async function sendFileOverDep(drv, {
   bytes,
   baudCode = 2,
   passphrase = '',
+  useEcdh = false,
+  onSas = null,
   onProgress = null,
   shouldStop = () => false,
 } = {}) {
   const rawBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   const fileCrc = crc32Hex(rawBytes);
-  const wireBytes = passphrase ? encryptLinkPayload(rawBytes, passphrase) : rawBytes;
-  const totalChunks = Math.max(1, Math.ceil(wireBytes.length / DEP_CHUNK_SIZE));
   const t0 = performance.now();
 
   const tg = await connectDepInitiator(drv, baudCode);
+
+  let sessionKey16 = null;
+  let sas = null;
+  if (useEcdh) {
+    const kp = await generateEcdhKeyPair();
+    const peerResp = await exchangeDep(drv, tg, encodeDepPacket(PKT_ECDH, 0, kp.pubRaw));
+    if (peerResp.type !== PKT_ECDH || peerResp.payload.length !== 65) {
+      throw new PN532Error('Receiver did not complete Ephemeral ECDH P-256 handshake');
+    }
+    const derived = await deriveEcdhSession(kp.privateKey, peerResp.payload, kp.pubRaw, peerResp.payload, passphrase);
+    sessionKey16 = derived.key16;
+    sas = derived.sas;
+    if (onSas) onSas(sas);
+  }
+
+  const encrypted = Boolean(sessionKey16 || passphrase);
+  const wireBytes = sessionKey16
+    ? encryptLinkPayloadWithKey(rawBytes, sessionKey16)
+    : (passphrase ? encryptLinkPayload(rawBytes, passphrase) : rawBytes);
+  const totalChunks = Math.max(1, Math.ceil(wireBytes.length / DEP_CHUNK_SIZE));
 
   // 1. Send META packet
   const metaJson = JSON.stringify({
@@ -147,7 +275,8 @@ export async function sendFileOverDep(drv, {
     s: rawBytes.length,
     w: wireBytes.length,
     c: fileCrc,
-    e: Boolean(passphrase),
+    e: encrypted,
+    dh: Boolean(sessionKey16),
     k: totalChunks,
   });
   const metaAck = await exchangeDep(drv, tg, encodeDepPacket(PKT_META, 0, new TextEncoder().encode(metaJson)));
@@ -183,20 +312,24 @@ export async function sendFileOverDep(drv, {
     throw new PN532Error(`Receiver verification failed: ${reason}`);
   }
   await drv.inRelease(tg).catch(() => {});
-  drv.log.add(`2-Unit DEP TX complete: ${filename} (${rawBytes.length}B, CRC32=${fileCrc}, ${kbps} KB/s)`, { level: 'tag', category: 'pn532' });
-  return { filename, size: rawBytes.length, crc32: fileCrc, encrypted: Boolean(passphrase), chunks: totalChunks, elapsedMs, kbps };
+  drv.log.add(`2-Unit DEP TX complete: ${filename} (${rawBytes.length}B, CRC32=${fileCrc}, ${kbps} KB/s${sas ? `, ECDH SAS=${sas.digits}` : ''})`, { level: 'tag', category: 'pn532' });
+  return { filename, size: rawBytes.length, crc32: fileCrc, encrypted, ecdh: Boolean(sessionKey16), sas, chunks: totalChunks, elapsedMs, kbps };
 }
 
 /**
- * RECEIVER (Unit B): Listen in NFC-DEP Target mode to receive a file from a sending PN532 (Unit A).
+ * RECEIVER (Unit B): Listen in NFC-DEP Target mode to receive a file or bundle from a sending PN532 (Unit A).
+ * Transparently handles Ephemeral ECDH P-256 handshake (PKT_ECDH) when initiated by Sender.
  */
 export async function receiveFileOverDep(drv, {
   passphrase = '',
+  onSas = null,
   onProgress = null,
   shouldStop = () => false,
 } = {}) {
   await drv.tgInitAsTarget({ mode: 0x00, timeoutMs: 8000 });
   let meta = null;
+  let sessionKey16 = null;
+  let sas = null;
   const chunks = [];
   let rxBytes = 0;
   const t0 = performance.now();
@@ -210,7 +343,14 @@ export async function receiveFileOverDep(drv, {
       continue;
     }
 
-    if (pkt.type === PKT_META) {
+    if (pkt.type === PKT_ECDH && pkt.payload.length === 65) {
+      const kp = await generateEcdhKeyPair();
+      const derived = await deriveEcdhSession(kp.privateKey, pkt.payload, pkt.payload, kp.pubRaw, passphrase);
+      sessionKey16 = derived.key16;
+      sas = derived.sas;
+      if (onSas) onSas(sas);
+      await drv.tgSetData(encodeDepPacket(PKT_ECDH, 1, kp.pubRaw));
+    } else if (pkt.type === PKT_META) {
       meta = JSON.parse(new TextDecoder().decode(pkt.payload));
       chunks.length = 0;
       rxBytes = 0;
@@ -234,7 +374,9 @@ export async function receiveFileOverDep(drv, {
     } else if (pkt.type === PKT_EOF && meta) {
       const wireBytes = concatBytes(...chunks.filter(Boolean));
       try {
-        const plainBytes = meta.e ? decryptLinkPayload(wireBytes, passphrase) : wireBytes;
+        let plainBytes = wireBytes;
+        if (meta.dh && sessionKey16) plainBytes = decryptLinkPayloadWithKey(wireBytes, sessionKey16);
+        else if (meta.e) plainBytes = decryptLinkPayload(wireBytes, passphrase);
         const gotCrc = crc32Hex(plainBytes);
         if (gotCrc !== meta.c) {
           await drv.tgSetData(encodeDepPacket(PKT_NACK, pkt.seq, new TextEncoder().encode(`CRC32 mismatch (${gotCrc} != ${meta.c})`)));
@@ -243,7 +385,8 @@ export async function receiveFileOverDep(drv, {
         await drv.tgSetData(encodeDepPacket(PKT_ACK, pkt.seq));
         const elapsedMs = Math.round(performance.now() - t0);
         const kbps = Math.round((wireBytes.length / 1024 / Math.max(0.001, elapsedMs / 1000)) * 10) / 10;
-        drv.log.add(`2-Unit DEP RX complete: ${meta.n} (${plainBytes.length}B, CRC32=${gotCrc} VALID, ${kbps} KB/s)`, { level: 'tag', category: 'pn532' });
+        const bundle = unpackFileBundle(plainBytes);
+        drv.log.add(`2-Unit DEP RX complete: ${meta.n} (${plainBytes.length}B, CRC32=${gotCrc} VALID, ${kbps} KB/s${sas ? `, ECDH SAS=${sas.digits}` : ''})`, { level: 'tag', category: 'pn532' });
         return {
           filename: meta.n,
           mime: meta.m || 'application/octet-stream',
@@ -252,6 +395,9 @@ export async function receiveFileOverDep(drv, {
           crc32: gotCrc,
           crcValid: true,
           encrypted: Boolean(meta.e),
+          ecdh: Boolean(meta.dh && sessionKey16),
+          sas,
+          bundleFiles: bundle ? bundle.files : null,
           elapsedMs,
           kbps,
         };

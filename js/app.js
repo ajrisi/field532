@@ -52,6 +52,7 @@ import {
   sendChatOverDep, receiveChatOverDep,
   benchmarkTwoUnitLink, respondTwoUnitPing,
   dockingPingStep, runDockingBeaconTarget,
+  packFileBundle,
 } from './p2p_link.js';
 import {
   FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
@@ -333,6 +334,8 @@ window.pn532App = function () {
     // 2-Unit NFC-DEP Link (Air-Gapped File Transfer, Chat & Link Benchmark)
     p2pBaud: 2, // 0=106k, 1=212k, 2=424k
     p2pPassphrase: '',
+    p2pUseEcdh: true,
+    p2pSas: null,
     p2pSelectedFile: null, // { name, mime, bytes }
     p2pRunning: false,
     p2pAbort: false,
@@ -384,6 +387,26 @@ window.pn532App = function () {
       honeypot.onUpdate = (st) => { this.honeypotState = st; };
       this.loadProfiles();
       this.loadCustomKeys();
+
+      // Propagate self-documenting label tooltips onto every associated input/select/textarea
+      // so hovering either a field label or its control always explains the value and units.
+      if (typeof document !== 'undefined') {
+        const propagateTips = () => {
+          document.querySelectorAll('.field').forEach((fld) => {
+            const lbl = fld.querySelector('label[title]');
+            if (!lbl) return;
+            const tip = lbl.getAttribute('title');
+            if (!tip) return;
+            fld.querySelectorAll('input, select, textarea').forEach((el) => {
+              if (!el.getAttribute('title')) el.setAttribute('title', tip);
+            });
+          });
+          document.querySelectorAll('label[title] > input[type="checkbox"]').forEach((cb) => {
+            if (!cb.getAttribute('title')) cb.setAttribute('title', cb.parentElement.getAttribute('title'));
+          });
+        };
+        setTimeout(propagateTips, 0);
+      }
 
       // Register Service Worker for offline PWA support
       if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
@@ -2619,30 +2642,48 @@ window.pn532App = function () {
     },
 
     // ==================== 2-UNIT PN532-TO-PN532 LINK ====================
-    pickP2pFile(ev) {
-      const f = ev.target.files[0];
-      if (!f) return;
-      if (f.size > 256 * 1024) {
-        this.notify('File >256 KB is very slow over 13.56 MHz NFC-DEP; consider a smaller file (<64 KB recommended)', 'info');
+    async pickP2pFile(ev) {
+      const fileList = Array.from(ev.target.files || []);
+      if (!fileList.length) return;
+      const totalSize = fileList.reduce((acc, f) => acc + f.size, 0);
+      if (totalSize > 256 * 1024) {
+        this.notify('Total payload >256 KB is slow over 13.56 MHz NFC-DEP; <64 KB recommended', 'info');
       }
-      const rd = new FileReader();
-      rd.onload = () => {
-        this.p2pSelectedFile = { name: f.name, mime: f.type || 'application/octet-stream', bytes: new Uint8Array(rd.result) };
-        this.p2pStatus = `Ready to send: ${f.name} (${f.size} bytes)`;
-      };
-      rd.readAsArrayBuffer(f);
+      const readFileBytes = (f) => new Promise((resolve, reject) => {
+        const rd = new FileReader();
+        rd.onload = () => resolve({ filename: f.name, mime: f.type || 'application/octet-stream', bytes: new Uint8Array(rd.result) });
+        rd.onerror = () => reject(new Error(`Failed to read ${f.name}`));
+        rd.readAsArrayBuffer(f);
+      });
+      try {
+        if (fileList.length === 1) {
+          const one = await readFileBytes(fileList[0]);
+          this.p2pSelectedFile = { name: one.filename, mime: one.mime, bytes: one.bytes, fileCount: 1 };
+          this.p2pStatus = `Ready to send: ${one.filename} (${one.bytes.length} bytes)`;
+        } else {
+          const all = await Promise.all(fileList.map(readFileBytes));
+          const packed = packFileBundle(all);
+          this.p2pSelectedFile = { name: packed.filename, mime: packed.mime, bytes: packed.bytes, fileCount: all.length };
+          this.p2pStatus = `Ready to send multi-file bundle: ${all.length} files (${packed.bytes.length} bytes, per-file SHA-256 verified)`;
+        }
+      } catch (e) { this.notify(e.message, 'err'); }
       ev.target.value = '';
+    },
+    downloadP2pBundleFile(bf) {
+      if (!bf || !bf.bytes) return;
+      this.downloadBlob(bf.bytes, bf.filename || 'file.bin', bf.mime || 'application/octet-stream');
     },
     abortP2p() {
       this.p2pAbort = true;
       driver.sendAck().catch(() => {});
     },
     async runP2pSendFile() {
-      if (!this.p2pSelectedFile) { this.notify('Pick a file to send first', 'err'); return; }
+      if (!this.p2pSelectedFile) { this.notify('Pick one or more files to send first', 'err'); return; }
       this.autoRead = false;
       await this._stopEmuIfRunning();
       this.p2pRunning = true;
       this.p2pAbort = false;
+      this.p2pSas = null;
       this.p2pProgress = { pct: 0, kbps: 0, chunk: 0, totalChunks: 1 };
       this.p2pStatus = `Sending ${this.p2pSelectedFile.name} over 13.56 MHz DEP…`;
       try {
@@ -2652,11 +2693,13 @@ window.pn532App = function () {
           bytes: this.p2pSelectedFile.bytes,
           baudCode: this.p2pBaud,
           passphrase: this.p2pPassphrase,
+          useEcdh: this.p2pUseEcdh,
+          onSas: (sas) => { this.p2pSas = sas; },
           onProgress: (p) => { this.p2pProgress = p; },
           shouldStop: () => this.p2pAbort,
         });
-        this.p2pStatus = `Sent ${res.filename} (${res.size}B, CRC32=${res.crc32}, ${res.kbps} KB/s${res.encrypted ? ', AES-128' : ''})`;
-        this.notify(`File delivered & CRC-32 verified (${res.kbps} KB/s)!`);
+        this.p2pStatus = `Sent ${res.filename} (${res.size}B, CRC32=${res.crc32}, ${res.kbps} KB/s${res.ecdh ? ', ECDH P-256 + AES-128' : (res.encrypted ? ', AES-128 PSK' : '')})`;
+        this.notify(`Transfer delivered and CRC-32 verified (${res.kbps} KB/s)`);
       } catch (e) {
         this.p2pStatus = `Send error: ${e.message}`;
         this.notify(e.message, 'err');
@@ -2668,17 +2711,19 @@ window.pn532App = function () {
       this.p2pRunning = true;
       this.p2pAbort = false;
       this.p2pReceivedFile = null;
+      this.p2pSas = null;
       this.p2pProgress = { pct: 0, kbps: 0, chunk: 0, totalChunks: 1 };
       this.p2pStatus = 'Listening in NFC-DEP Target mode… Place Sender PN532 close and click Send.';
       try {
         const res = await receiveFileOverDep(driver, {
           passphrase: this.p2pPassphrase,
+          onSas: (sas) => { this.p2pSas = sas; },
           onProgress: (p) => { this.p2pProgress = p; this.p2pStatus = `Receiving ${p.filename || 'file'} (${p.pct}% · ${p.kbps} KB/s)…`; },
           shouldStop: () => this.p2pAbort,
         });
         this.p2pReceivedFile = res;
-        this.p2pStatus = `Received ${res.filename} (${res.size}B, CRC32=${res.crc32} VALID, ${res.kbps} KB/s${res.encrypted ? ', AES-128' : ''})`;
-        this.notify(`Received ${res.filename} (${res.size}B, CRC-32 OK)!`);
+        this.p2pStatus = `Received ${res.filename} (${res.size}B, CRC32=${res.crc32} VALID, ${res.kbps} KB/s${res.ecdh ? ', ECDH P-256 + AES-128' : (res.encrypted ? ', AES-128 PSK' : '')}${res.bundleFiles ? `, ${res.bundleFiles.length} bundle files SHA-256 verified` : ''})`;
+        this.notify(`Received ${res.filename} (${res.size}B, CRC-32 OK)`);
       } catch (e) {
         this.p2pStatus = `Receive stopped: ${e.message}`;
         this.notify(e.message, 'err');

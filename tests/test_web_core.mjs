@@ -42,6 +42,7 @@ import {
 import { runDeepTagForensics, formatForensicsReport } from '../js/forensics.js';
 import {
   crc32Hex, encryptLinkPayload, decryptLinkPayload,
+  formatShortAuthString, packFileBundle, unpackFileBundle,
   sendFileOverDep, receiveFileOverDep,
   sendChatOverDep, receiveChatOverDep,
   benchmarkTwoUnitLink, respondTwoUnitPing,
@@ -1874,6 +1875,79 @@ describe('v1.1.0 Suite 16: 2-Unit Air-Gapped 13.56 MHz DEP File Transfer, Encryp
     assert.equal(dockRes.docked, true);
     assert.ok(dockRes.qualityPct >= 25);
     assert.equal(beaconRes.count, 1);
+  });
+
+  it('packs and unpacks F532BNDL multi-file SHA-256 bundles and rejects single-byte tampering', () => {
+    const f1 = { filename: 'evidence.json', mime: 'application/json', bytes: new TextEncoder().encode('{"case":"A-101","ok":true}') };
+    const f2 = { filename: 'keys.bin', mime: 'application/octet-stream', bytes: new Uint8Array([0xFF, 0xA0, 0xD3, 0xF7, 0x01, 0x02]) };
+    const packed = packFileBundle([f1, f2]);
+    assert.equal(new TextDecoder().decode(packed.bytes.slice(0, 8)), 'F532BNDL');
+
+    const unpacked = unpackFileBundle(packed.bytes);
+    assert.ok(unpacked && unpacked.isBundle);
+    assert.equal(unpacked.files.length, 2);
+    assert.equal(unpacked.files[0].filename, 'evidence.json');
+    assert.equal(unpacked.files[0].shaValid, true);
+    assert.ok(equalBytes(unpacked.files[0].bytes, f1.bytes));
+    assert.equal(unpacked.files[1].filename, 'keys.bin');
+    assert.equal(unpacked.files[1].shaValid, true);
+    assert.ok(equalBytes(unpacked.files[1].bytes, f2.bytes));
+
+    // Flip 1 byte in the last file payload and verify SHA-256 detects tampering
+    const tampered = new Uint8Array(packed.bytes);
+    tampered[tampered.length - 1] ^= 0x01;
+    assert.throws(() => unpackFileBundle(tampered), /SHA-256 mismatch/);
+
+    // Verify SAS formatting
+    const sas = formatShortAuthString(new Uint8Array(32).fill(0x5A));
+    assert.equal(sas.words.split('-').length, 6);
+    assert.match(sas.digits, /^\d{3}-\d{3}$/);
+    assert.ok(sas.display.includes(sas.digits));
+  });
+
+  it('negotiates Ephemeral ECDH P-256 with matching 6-word SAS and transfers a multi-file SHA-256 bundle over DEP', async () => {
+    const { tA, tB } = createVirtualTwoUnitLink();
+    const drvA = new PN532Driver();
+    const drvB = new PN532Driver();
+    await drvA.connect(tA);
+    await drvB.connect(tB);
+
+    const packedBundle = packFileBundle([
+      { filename: 'report.txt', mime: 'text/plain', bytes: new TextEncoder().encode('Air-gapped field report line 1\nLine 2\n') },
+      { filename: 'dump.bin', mime: 'application/octet-stream', bytes: new Uint8Array(240).map((_, i) => (i * 7) & 0xFF) },
+    ]);
+
+    let txSasSeen = null;
+    let rxSasSeen = null;
+    const [txRes, rxRes] = await Promise.all([
+      sendFileOverDep(drvA, {
+        filename: packedBundle.filename,
+        mime: packedBundle.mime,
+        bytes: packedBundle.bytes,
+        useEcdh: true,
+        baudCode: 2,
+        onSas: (s) => { txSasSeen = s; },
+      }),
+      receiveFileOverDep(drvB, {
+        useEcdh: true,
+        onSas: (s) => { rxSasSeen = s; },
+      }),
+    ]);
+
+    assert.equal(txRes.ecdh, true);
+    assert.equal(rxRes.ecdh, true);
+    assert.equal(txRes.encrypted, true);
+    assert.equal(rxRes.encrypted, true);
+    assert.ok(txSasSeen && rxSasSeen);
+    assert.equal(txSasSeen.display, rxSasSeen.display);
+    assert.equal(txRes.sas.display, rxRes.sas.display);
+    assert.equal(rxRes.crcValid, true);
+    assert.ok(rxRes.bundleFiles && rxRes.bundleFiles.length === 2);
+    assert.equal(rxRes.bundleFiles[0].filename, 'report.txt');
+    assert.equal(rxRes.bundleFiles[0].shaValid, true);
+    assert.equal(rxRes.bundleFiles[1].filename, 'dump.bin');
+    assert.equal(rxRes.bundleFiles[1].shaValid, true);
+    assert.equal(rxRes.bundleFiles[1].size, 240);
   });
 });
 

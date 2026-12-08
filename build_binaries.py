@@ -8,7 +8,7 @@ Usage:
     python3 build_binaries.py
 
 Produces:
-    dist/pn532-studio-<os>-<arch>[.exe]
+    dist/field532-<os>-<arch>[.exe]
 """
 
 from __future__ import annotations
