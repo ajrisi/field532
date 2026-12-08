@@ -928,7 +928,7 @@ window.pn532App = function () {
         const raw = parseHex(this.lastTag.hidden_data.rawAfterFeHex || this.lastTag.hidden_data.trailingHex);
         const dec = unpackStegoVault(raw, this.readStegoPass);
         this.readStegoDecrypted = dec.plaintext;
-        this.notify('Decrypted hidden post-0xFE AES-128 stego vault!');
+        this.notify(dec.encrypted ? 'Decrypted hidden post-0xFE AES-128 vault!' : 'Decoded unencrypted post-0xFE vault!');
       } catch (e) {
         this.readStegoDecrypted = '';
         this.notify(e.message, 'err');
@@ -2478,13 +2478,14 @@ window.pn532App = function () {
       this.ecpLoopRunning = false;
     },
     async writeStegoVault() {
-      if (!window.confirm('Write AES-128 encrypted stego vault into unused Type 2 pages AFTER the 0xFE NDEF terminator? Existing visible NDEF records remain untouched.')) return;
+      const encMode = Boolean(String(this.stegoPassphrase || '').length);
+      if (!window.confirm(`Write ${encMode ? 'AES-128 encrypted' : 'unencrypted'} post-0xFE vault into unused Type 2 pages AFTER the 0xFE NDEF terminator? Existing visible NDEF records remain untouched.`)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
         const r = await writeStegoVaultToTag(driver, this.stegoSecret, this.stegoPassphrase);
-        this.stegoResult = `Hidden ${r.vaultBytes}B vault at Page ${r.startPage} (${r.freeAfterFe}B available after 0xFE)`;
-        this.notify('Wrote hidden post-0xFE stego vault!');
+        this.stegoResult = `Wrote ${r.vaultBytes}B ${r.encrypted ? 'AES-128 encrypted' : 'unencrypted'} vault at Page ${r.startPage} (${r.freeAfterFe}B available after 0xFE)`;
+        this.notify(`Wrote ${r.encrypted ? 'AES-128 encrypted' : 'unencrypted'} post-0xFE vault!`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -2493,8 +2494,8 @@ window.pn532App = function () {
       this.busy = true;
       try {
         const r = await readStegoVaultFromTag(driver, this.stegoPassphrase);
-        this.stegoResult = `Decrypted (${r.byteLength}B): ${r.plaintext}`;
-        this.notify('Decrypted hidden stego vault!');
+        this.stegoResult = `${r.encrypted ? 'Decrypted AES-128' : 'Unencrypted'} (${r.byteLength}B): ${r.plaintext}`;
+        this.notify(r.encrypted ? 'Decrypted post-0xFE vault!' : 'Read unencrypted post-0xFE vault!');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },

@@ -300,20 +300,20 @@
       </template>
     </div>
 
-    <!-- Hidden Post-0xFE Trailing Data / Stego Vault Card -->
+    <!-- Hidden Post-0xFE Trailing Data / Storage Vault Card -->
     <div class="card" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected" style="border-color:var(--purple)">
       <h3>
         <span>Hidden Post-<code>0xFE</code> Trailing Data Detected</span>
-        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasStegoVault ? 'Field532 AES-128 Stego Vault (0xF532)' : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes')) : ''"></span>
+        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? 'Field532 AES-128 Vault (0xF532)' : 'Field532 Post-0xFE Vault (Unencrypted 0xF533)') : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes')) : ''"></span>
       </h3>
       <p class="muted" style="margin-top:0;font-size:12px">Phones stop reading Type 2 NFC tags at the <code>0xFE</code> terminator byte. Field532 found non-zero hidden data starting at user-memory byte offset <b x-text="lastTag && lastTag.hidden_data ? lastTag.hidden_data.startByte : 0"></b>.</p>
-      <div class="row" style="gap:8px;margin-bottom:8px" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasStegoVault">
-        <input type="password" x-model="readStegoPass" style="flex:1" placeholder="Enter Stego Vault passphrase to decrypt…" title="Passphrase used to derive the AES-128-CBC + CMAC key for this hidden vault.">
+      <div class="row" style="gap:8px;margin-bottom:8px" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasStegoVault && lastTag.hidden_data.vaultEncrypted">
+        <input type="password" x-model="readStegoPass" style="flex:1" placeholder="Enter vault passphrase to decrypt…" title="Passphrase used to derive the AES-128-CBC + CMAC key for this encrypted post-0xFE vault.">
         <button class="btn-sm btn-primary" @click="decryptReadStegoVault()">Decrypt Hidden Vault</button>
       </div>
-      <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--green)" x-show="readStegoDecrypted">
-        <div class="kv-label">Decrypted Hidden Secret (CMAC Verified)</div>
-        <div class="kv-val mono" x-text="readStegoDecrypted"></div>
+      <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--green)" x-show="readStegoDecrypted || (lastTag && lastTag.hidden_data && lastTag.hidden_data.vaultPlaintext)">
+        <div class="kv-label" x-text="readStegoDecrypted ? 'Decrypted Post-0xFE Vault Payload (AES-128 CMAC Verified)' : 'Post-0xFE Vault Payload (Unencrypted, Integrity Verified)'"></div>
+        <div class="kv-val mono" x-text="readStegoDecrypted || (lastTag && lastTag.hidden_data ? lastTag.hidden_data.vaultPlaintext : '')"></div>
       </div>
       <div class="kv mono" style="font-size:11.5px;word-break:break-all">
         <div class="kv-label">Raw Trailing Bytes After 0xFE</div>
@@ -754,20 +754,20 @@
       <div style="margin-top:14px;padding:10px 12px;border:1px dashed var(--border);border-radius:8px;background:var(--card2)">
         <div class="row" style="justify-content:space-between;margin-bottom:6px">
           <label class="tip-label" style="font-size:12px;font-weight:700" title="Store optional AES-128 encrypted or raw data in unused Type 2 user pages strictly after the 0xFE NDEF terminator. Standard mobile NFC readers stop parsing at 0xFE.">Optional Hidden Trailing Data (Post-0xFE Storage, Type 2 Only)</label>
-          <select x-model="writeHiddenMode" style="width:230px" title="Choose whether to append an AES-128-CBC + CMAC encrypted vault (0xF532), raw trailing bytes, or standard NDEF only after 0xFE.">
+          <select x-model="writeHiddenMode" style="width:260px" title="Choose whether to append a Field532 post-0xFE vault (plaintext 0xF533 or AES-128 encrypted 0xF532 if passphrase set), raw trailing bytes, or standard NDEF only after 0xFE.">
             <option value="none">None (Standard NDEF Only)</option>
-            <option value="stego">AES-128 Encrypted Stego Vault</option>
+            <option value="stego">Post-0xFE Storage Vault (Optional AES-128)</option>
             <option value="raw">Raw Hidden Trailing Text / Hex</option>
           </select>
         </div>
         <div class="grid2" style="gap:8px" x-show="writeHiddenMode !== 'none'">
           <div class="field" style="margin:0">
             <label class="tip-label" title="Hidden payload written strictly after the 0xFE NDEF terminator byte.">Hidden Payload</label>
-            <input type="text" x-model="writeHiddenText" class="mono" placeholder="Hidden secret or raw bytes after 0xFE">
+            <input type="text" x-model="writeHiddenText" class="mono" placeholder="Hidden payload or raw bytes after 0xFE">
           </div>
           <div class="field" style="margin:0" x-show="writeHiddenMode === 'stego'">
-            <label class="tip-label" title="Passphrase used to encrypt the hidden payload with AES-128-CBC + CMAC.">Vault Passphrase</label>
-            <input type="password" x-model="writeHiddenPassphrase" placeholder="Passphrase (required for Stego Vault)">
+            <label class="tip-label" title="Optional passphrase to encrypt the post-0xFE vault with AES-128-CBC + CMAC (0xF532). Leave blank to store an unencrypted integrity-checked vault (0xF533).">Vault Passphrase (Optional)</label>
+            <input type="password" x-model="writeHiddenPassphrase" placeholder="Optional (blank = unencrypted vault)">
           </div>
           <label class="row" style="font-size:12px;margin-top:18px" x-show="writeHiddenMode === 'raw'" title="Interpret Hidden Payload as hexadecimal bytes instead of UTF-8 text."><input type="checkbox" x-model="writeHiddenAsHex"> Parse as Raw Hex</label>
         </div>
@@ -1888,20 +1888,20 @@
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab11')" :aria-expanded="Boolean(labsOpen['lab11'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">12. Post-<code>0xFE</code> Hidden Storage Vault (AES-128)</span>
-          <span class="lab-head-sub">AES-128-CBC + CMAC encrypted payload stored after NDEF 0xFE terminator</span>
+          <span class="lab-head-title">12. Post-<code>0xFE</code> Hidden Storage Vault (Optional AES-128)</span>
+          <span class="lab-head-sub">Stores plaintext (0xF533) or AES-128-CBC + CMAC encrypted (0xF532) payloads after the NDEF 0xFE terminator</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab11'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab11']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Encrypts a payload with AES-128-CBC + CMAC (<code>0xF532</code> header) into unused Type 2 user pages strictly <b>after</b> the NDEF <code>0xFE</code> terminator. Demonstrates covert post-terminator storage behavior and verifies detection against standard mobile NFC readers.</p>
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Writes an integrity-checked vault into unused Type 2 user pages strictly <b>after</b> the NDEF <code>0xFE</code> terminator (where standard mobile NFC readers stop parsing). Leave the passphrase blank to store a compact unencrypted vault (<code>0xF533</code>), or enter a passphrase to encrypt with AES-128-CBC + CMAC (<code>0xF532</code>).</p>
         <div class="grid2" style="gap:8px;margin-bottom:8px">
-          <div class="field" style="margin:0"><label class="tip-label" title="Secret text to encrypt and tuck into trailing pages after the NDEF 0xFE terminator.">Hidden Secret</label><input type="text" x-model="stegoSecret" placeholder="Secret message"></div>
-          <div class="field" style="margin:0"><label class="tip-label" title="Passphrase used to derive the AES-128 encryption & CMAC integrity key (never stored on the tag).">Passphrase</label><input type="password" x-model="stegoPassphrase" placeholder="Vault passphrase"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Text payload written into trailing Type 2 pages after the NDEF 0xFE terminator.">Hidden Payload</label><input type="text" x-model="stegoSecret" placeholder="Payload to store after 0xFE"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Optional passphrase to encrypt with AES-128-CBC + CMAC (0xF532). Leave blank for an unencrypted integrity-checked vault (0xF533).">Passphrase (Optional)</label><input type="password" x-model="stegoPassphrase" placeholder="Optional (blank = unencrypted vault)"></div>
         </div>
         <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="writeStegoVault()" :disabled="!connected || busy" title="Encrypt secret with AES-128-CBC + CMAC and write after 0xFE on an NTAG213/215/216 without altering the visible NDEF record.">Hide After 0xFE</button>
-          <button class="btn-sm btn-blue" @click="readStegoVault()" :disabled="!connected || busy" title="Scan trailing pages after 0xFE for the 0xF532 vault marker, verify CMAC, and decrypt.">Extract &amp; Decrypt</button>
+          <button class="btn-sm btn-primary" @click="writeStegoVault()" :disabled="!connected || busy" title="Write payload (unencrypted 0xF533 if passphrase blank, or AES-128-CBC + CMAC 0xF532 if passphrase set) after 0xFE without altering visible NDEF records.">Write After 0xFE</button>
+          <button class="btn-sm btn-blue" @click="readStegoVault()" :disabled="!connected || busy" title="Scan trailing pages after 0xFE for a 0xF533 (unencrypted) or 0xF532 (AES-128 encrypted) vault, verify integrity, and display the payload.">Read / Decrypt Vault</button>
         </div>
         <div class="kv mono" style="font-size:11.5px;word-break:break-all" x-show="stegoResult" x-text="stegoResult"></div>
       </div>

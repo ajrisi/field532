@@ -119,25 +119,34 @@ export async function sendEcpAndPollCycle(drv, frameHex) {
 }
 
 // =============================================================================
-// 2. NFC DEAD-DROP / POST-0xFE STEGANOGRAPHIC VAULT (AES-128-CBC + CMAC)
+// 2. POST-0xFE HIDDEN STORAGE VAULT (OPTIONAL AES-128-CBC + CMAC)
 // =============================================================================
 
-const STEGO_MAGIC = new Uint8Array([0xF5, 0x32]);
+const STEGO_MAGIC = new Uint8Array([0xF5, 0x32]);       // AES-128-CBC + CMAC encrypted vault
+const STEGO_PLAIN_MAGIC = new Uint8Array([0xF5, 0x33]); // Unencrypted integrity-checked vault
 const STEGO_SALT = parseHex('4649454C44353332535445474F4B4559'); // "FIELD532STEGOKEY"
 
 function deriveVaultKey(passphrase) {
   const pw = new TextEncoder().encode(String(passphrase || ''));
-  if (!pw.length) throw new Error('Passphrase cannot be empty');
+  if (!pw.length) throw new Error('This post-0xFE vault is AES-128 encrypted; enter its passphrase to decrypt');
   return aes128Cmac(STEGO_SALT, pw);
 }
 
 /**
- * Pack a plaintext string into an AES-128-CBC + CMAC authenticated stego blob:
- * [0xF5, 0x32, lenHi, lenLo, iv(16), ciphertext(N*16), cmac4(4)]
+ * Pack a plaintext string into a Field532 post-0xFE vault blob:
+ * - With passphrase:    [0xF5, 0x32, lenHi, lenLo, iv(16), ciphertext(N*16), cmac4(4)]
+ * - Without passphrase: [0xF5, 0x33, lenHi, lenLo, utf8Payload(len), cmac4(4)]
  */
-export function packStegoVault(plaintext, passphrase, ivOverride = null) {
-  const key = deriveVaultKey(passphrase);
+export function packStegoVault(plaintext, passphrase = '', ivOverride = null) {
   const pt = new TextEncoder().encode(String(plaintext || ''));
+  const pwStr = String(passphrase || '');
+  if (!pwStr.length) {
+    const body = concatBytes(STEGO_PLAIN_MAGIC, new Uint8Array([(pt.length >> 8) & 0xFF, pt.length & 0xFF]), pt);
+    const mac = aes128Cmac(STEGO_SALT, body).slice(0, 4);
+    return concatBytes(body, mac);
+  }
+
+  const key = deriveVaultKey(pwStr);
   const padLen = 16 - (pt.length % 16);
   const padded = new Uint8Array(pt.length + padLen);
   padded.set(pt);
@@ -155,27 +164,53 @@ export function packStegoVault(plaintext, passphrase, ivOverride = null) {
 }
 
 /**
- * Locate the 0xF5 0x32 stego marker inside raw trailing bytes and decrypt + verify CMAC.
+ * Locate the 0xF532 (encrypted) or 0xF533 (unencrypted) vault marker inside trailing bytes,
+ * verify CMAC integrity, and decode/decrypt the payload.
  */
-export function unpackStegoVault(rawBytes, passphrase) {
-  const key = deriveVaultKey(passphrase);
+export function unpackStegoVault(rawBytes, passphrase = '') {
   let start = -1;
-  for (let i = 0; i + 26 <= rawBytes.length; i++) {
-    if (rawBytes[i] === 0xF5 && rawBytes[i + 1] === 0x32) {
+  let isEncrypted = false;
+  for (let i = 0; i + 8 <= rawBytes.length; i++) {
+    if (rawBytes[i] === 0xF5 && rawBytes[i + 1] === 0x32 && i + 26 <= rawBytes.length) {
       start = i;
+      isEncrypted = true;
+      break;
+    }
+    if (rawBytes[i] === 0xF5 && rawBytes[i + 1] === 0x33) {
+      start = i;
+      isEncrypted = false;
       break;
     }
   }
-  if (start < 0) throw new Error('No Field532 hidden stego vault (0xF532) found after NDEF terminator');
+  if (start < 0) throw new Error('No Field532 hidden storage vault (0xF532 / 0xF533) found after NDEF terminator');
+
   const ptLen = (rawBytes[start + 2] << 8) | rawBytes[start + 3];
+  if (!isEncrypted) {
+    const bodyEnd = start + 4 + ptLen;
+    if (bodyEnd + 4 > rawBytes.length) throw new Error('Truncated post-0xFE vault payload');
+    const body = rawBytes.slice(start, bodyEnd);
+    const macGot = rawBytes.slice(bodyEnd, bodyEnd + 4);
+    const macExp = aes128Cmac(STEGO_SALT, body).slice(0, 4);
+    if (!equalBytes(macGot, macExp)) throw new Error('Corrupted post-0xFE vault payload (integrity check failed)');
+    const pt = rawBytes.slice(start + 4, bodyEnd);
+    return {
+      offset: start,
+      plaintext: new TextDecoder('utf-8', { fatal: false }).decode(pt),
+      byteLength: ptLen,
+      vaultBytes: body.length + 4,
+      encrypted: false,
+    };
+  }
+
+  const key = deriveVaultKey(passphrase);
   const ctLen = Math.ceil((ptLen + 1) / 16) * 16;
   const bodyEnd = start + 4 + 16 + ctLen;
-  if (bodyEnd + 4 > rawBytes.length) throw new Error('Truncated stego vault payload');
+  if (bodyEnd + 4 > rawBytes.length) throw new Error('Truncated post-0xFE vault payload');
 
   const body = rawBytes.slice(start, bodyEnd);
   const macGot = rawBytes.slice(bodyEnd, bodyEnd + 4);
   const macExp = aes128Cmac(key, body).slice(0, 4);
-  if (!equalBytes(macGot, macExp)) throw new Error('Wrong passphrase or corrupted stego vault (CMAC mismatch)');
+  if (!equalBytes(macGot, macExp)) throw new Error('Wrong passphrase or corrupted post-0xFE vault (CMAC mismatch)');
 
   const iv = rawBytes.slice(start + 4, start + 20);
   const ct = rawBytes.slice(start + 20, bodyEnd);
@@ -186,6 +221,7 @@ export function unpackStegoVault(rawBytes, passphrase) {
     plaintext: new TextDecoder('utf-8', { fatal: false }).decode(pt),
     byteLength: ptLen,
     vaultBytes: body.length + 4,
+    encrypted: true,
   };
 }
 
@@ -207,7 +243,7 @@ function findNdefTerminatorOffset(userBytes) {
   return -1;
 }
 
-export async function writeStegoVaultToTag(drv, plaintext, passphrase) {
+export async function writeStegoVaultToTag(drv, plaintext, passphrase = '') {
   const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
   if (!targets.length) throw new PN532Error('No Type 2 NTAG tag detected');
   const tg = targets[0].tg;
@@ -232,9 +268,10 @@ export async function writeStegoVaultToTag(drv, plaintext, passphrase) {
   if (termOff < 0) termOff = 0;
   // Align vault start to next 4-byte page boundary strictly AFTER 0xFE
   const startByte = Math.ceil((termOff + 2) / 4) * 4;
+  const encrypted = Boolean(String(passphrase || '').length);
   const vault = packStegoVault(plaintext, passphrase);
   if (startByte + vault.length > userBuf.length) {
-    throw new PN532Error(`Stego vault (${vault.length}B) does not fit in ${userBuf.length - startByte}B free space after 0xFE`);
+    throw new PN532Error(`Post-0xFE vault (${vault.length}B) does not fit in ${userBuf.length - startByte}B free space after 0xFE`);
   }
 
   const startPage = profile.userStart + Math.floor(startByte / 4);
@@ -245,13 +282,13 @@ export async function writeStegoVaultToTag(drv, plaintext, passphrase) {
   for (let i = 0; i < totalPages; i++) {
     const page = startPage + i;
     const w = await drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_UL_WRITE, page]), paddedVault.slice(i * 4, (i + 1) * 4)));
-    if (w.status !== 0) throw new PN532Error(`Stego write failed at page ${page}`);
+    if (w.status !== 0) throw new PN532Error(`Post-0xFE vault write failed at page ${page}`);
   }
-  drv.log.add(`Wrote ${vault.length}B AES-128 stego vault at page ${startPage} (after 0xFE terminator)`, { level: 'tag', category: 'tag' });
-  return { startPage, vaultBytes: vault.length, freeAfterFe: userBuf.length - startByte };
+  drv.log.add(`Wrote ${vault.length}B ${encrypted ? 'AES-128 encrypted' : 'unencrypted'} post-0xFE vault at page ${startPage}`, { level: 'tag', category: 'tag' });
+  return { startPage, vaultBytes: vault.length, freeAfterFe: userBuf.length - startByte, encrypted };
 }
 
-export async function readStegoVaultFromTag(drv, passphrase) {
+export async function readStegoVaultFromTag(drv, passphrase = '') {
   const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
   if (!targets.length) throw new PN532Error('No Type 2 NTAG tag detected');
   const tg = targets[0].tg;

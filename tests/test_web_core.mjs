@@ -1509,19 +1509,41 @@ describe('v1.1.0 Suite 13: Integrated Hidden Post-0xFE R/W, v2 Universal Save/Lo
     });
     assert.ok(w1.hidden_bytes >= 24);
 
-    // 2. Read back -> visible NDEF is ONLY the decoy URL, AND hidden_data flags hasStegoVault=true!
+    // 2. Read back -> visible NDEF is ONLY the decoy URL, AND hidden_data flags hasStegoVault=true & vaultEncrypted=true!
     const rd1 = await mgr.readTag();
     assert.equal(rd1.records[0].full_uri, 'https://public.example');
     assert.ok(rd1.hidden_data && rd1.hidden_data.detected);
     assert.equal(rd1.hidden_data.hasStegoVault, true);
+    assert.equal(rd1.hidden_data.vaultEncrypted, true);
+    assert.throws(() => unpackStegoVault(parseHex(rd1.hidden_data.rawAfterFeHex), ''), /AES-128 encrypted/);
     const dec = unpackStegoVault(parseHex(rd1.hidden_data.rawAfterFeHex), 'vault-key');
     assert.equal(dec.plaintext, 'Hidden Cargo 99');
+    assert.equal(dec.encrypted, true);
 
     // 3. Raw .bin & Flipper .nfc imports ALSO detect the hidden post-0xFE vault!
     const binImported = importRawBinary(exportRawBinary(rd1), 'stego.bin');
     assert.equal(binImported.hidden_data.hasStegoVault, true);
     const nfcImported = importFlipperNfc(exportFlipperNfc(rd1));
     assert.equal(nfcImported.hidden_data.hasStegoVault, true);
+
+    // 3b. Passwordless (optional-passphrase) post-0xFE vault (0xF533) auto-decodes on Read and rejects tampering
+    const plainBlob = packStegoVault('Plain Post-0xFE Vault', '');
+    assert.equal(plainBlob[0], 0xF5);
+    assert.equal(plainBlob[1], 0x33);
+    const plainDec = unpackStegoVault(plainBlob, '');
+    assert.equal(plainDec.encrypted, false);
+    assert.equal(plainDec.plaintext, 'Plain Post-0xFE Vault');
+    const tamperedPlain = new Uint8Array(plainBlob);
+    tamperedPlain[4] ^= 0x01;
+    assert.throws(() => unpackStegoVault(tamperedPlain, ''), /integrity check failed/);
+
+    await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Visible' }], {
+      hiddenMode: 'stego', hiddenText: 'No-Password Vault Note', hiddenPassphrase: '',
+    });
+    const rdPlain = await mgr.readTag();
+    assert.equal(rdPlain.hidden_data.hasStegoVault, true);
+    assert.equal(rdPlain.hidden_data.vaultEncrypted, false);
+    assert.equal(rdPlain.hidden_data.vaultPlaintext, 'No-Password Vault Note');
 
     // 4. Write raw plain hidden trailing bytes after 0xFE
     await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Visible' }], {
