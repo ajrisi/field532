@@ -33,7 +33,7 @@
   </div>
   <div class="row">
     <select x-model="transportMode" :disabled="connected" title="Connection transport: Chrome/Edge Web Serial connects directly to USB PN532 with no server; Python Bridge uses local pn532_bridge.py; Simulator Mode runs offline without hardware.">
-      <option value="webserial" x-text="webSerialSupported ? 'Chrome Web Serial (Direct USB)' : 'Web Serial (Chrome/Edge only)'"></option>
+      <option value="webserial" x-text="webSerialSupported ? 'Web Serial (Direct USB)' : 'Web Serial (Chrome/Edge only)'"></option>
       <option value="bridge" x-text="bridgeAvailable ? 'Local Python Bridge (Ready)' : 'Local Python Bridge (Not running)'"></option>
       <option value="mock">Simulator Mode (No Hardware)</option>
     </select>
@@ -58,12 +58,12 @@
 <div class="tabs">
   <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags, MIFARE Classic 1K/4K, DESFire, EMV, FeliCa, FIDO2, OpenPGP, PIV, ePassport, HID SEOS, Calypso, and MIFARE Plus with bit-level Memory Explorer.">Read</button>
   <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 16 NFC Forum NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
-  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
+  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
+  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="21 RF, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
+  <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'" title="Send manual PN532 commands, ISO 7816-4 APDUs, raw CIU ISO 14443-A frames, multi-step protocol sequences with assertions, and NDEF boundary QA vectors.">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'" title="Live human-readable interaction log with raw TX/RX hex bytes, latency, JSON export, and binary Wireshark .pcap capture export.">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
-  <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
-  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="21 RF, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='readme' && 'active'" @click="openReadmeTab()" title="Offline in-app documentation rendered directly from README.md.">README</button>
 </div>
 
@@ -84,7 +84,7 @@
 
   <!-- ==================== READ TAB ==================== -->
   <div x-show="tab==='read'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('read-tab')" @keydown.enter="openReadmeTab('read-tab')" title="Open Read Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>Read &amp; Inspect:</b> Tap any NFC tag (Type 1-4, MIFARE Classic/DESFire/Ultralight, NTAG, FeliCa), smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>).
     </div>
     <div class="card">
@@ -681,7 +681,7 @@
 
   <!-- ==================== WRITE TAB ==================== -->
   <div x-show="tab==='write'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('write-tab')" @keydown.enter="openReadmeTab('write-tab')" title="Open Write Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>Build &amp; Write Tags:</b> Compose any combination of all 16 NFC Forum NDEF record types (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
     </div>
     <div class="card">
@@ -815,11 +815,11 @@
 
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
-    <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+    <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('clone-other-tab')" @keydown.enter="openReadmeTab('clone-other-tab')" title="Open Clone &amp; Other Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click="setAllCloneCards(true)" title="Expand all 13 Clone &amp; Other tool cards.">Expand All</button>
-        <button class="btn-sm" @click="setAllCloneCards(false)" title="Collapse all 13 Clone &amp; Other tool cards.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 13 Clone &amp; Other tool cards.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 13 Clone &amp; Other tool cards.">Collapse All</button>
       </div>
     </div>
 
@@ -1251,7 +1251,7 @@
 
   <!-- ==================== EMULATE TAB ==================== -->
   <div x-show="tab==='emulate'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('emulate-tab-tag-emulation-external-reader-protocol-analyzer')" @keydown.enter="openReadmeTab('emulate-tab-tag-emulation-external-reader-protocol-analyzer')" title="Open Emulate Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>Tag Emulation &amp; Reader Protocol Analyzer:</b> Emulate a phone-scannable ISO 14443-4 Type 4 NDEF tag or custom FeliCa IDm/PMm target, or present the PN532 as an ISO 14443-4 target to capture, classify, and respond to <code>SELECT AID</code> and APDU sequences sent by external readers.
     </div>
     <div class="card">
@@ -1382,7 +1382,7 @@
 
   <!-- ==================== TERMINAL TAB ==================== -->
   <div x-show="tab==='terminal'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('terminal-tab-manual-console-sequencer-boundary-qa')" @keydown.enter="openReadmeTab('terminal-tab-manual-console-sequencer-boundary-qa')" title="Open Terminal Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>Protocol Terminal:</b> Send manual PN532 HSU commands (auto-framed), ISO 7816-4 smartcard APDUs (with live SW1/SW2 + BER-TLV decoding), raw unframed ISO 14443-A RF frames (manual CRC &amp; bit framing), or raw serial bytes.
     </div>
     <div class="card">
@@ -1493,7 +1493,7 @@
 
   <!-- ==================== ACTIVITY & BYTE LOG TAB ==================== -->
   <div x-show="tab==='log'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('activity-byte-log-tab')" @keydown.enter="openReadmeTab('activity-byte-log-tab')" title="Open Activity &amp; Byte Log Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>Live Interaction &amp; Wire Byte Log:</b> Every PN532 command, tag read/write, emulation APDU, and serial frame in plain English alongside exact <code>TX</code> / <code>RX</code> hex bytes and round-trip latency. Filter, search, or export to Wireshark <code>.pcap</code> or JSON.
     </div>
     <div class="card">
@@ -1538,7 +1538,7 @@
 
   <!-- ==================== HARDWARE TAB ==================== -->
   <div x-show="tab==='hardware'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('hardware-tab')" @keydown.enter="openReadmeTab('hardware-tab')" title="Open Hardware Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>PN532 Hardware Workbench:</b> Run the 12-point safe Device Health Check &amp; Diagnostic Report, verify Air-Gap Runtime Integrity or zeroize session state, tune RF Receiver Gain (18-48 dB), switch HSU baud rate, inspect/edit CIU &amp; SFR registers, configure SAM/RF analog profiles, and safely manage GPIO pins.
     </div>
     <!-- Full 12-Point Safe PN532 Device Check & Diagnostic Report -->
@@ -1703,11 +1703,11 @@
 
   <!-- ==================== LABS TAB ==================== -->
   <div x-show="tab==='labs'">
-    <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+    <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" @keydown.enter="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" title="Open Labs Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, hidden post-<code>0xFE</code> storage, 2-unit air-gapped file transfer, offline MIFARE key scanning, sealed evidence bundles, and RF margin profiling. Click any tool below to expand.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 26 Lab tools.">Expand All</button>
-        <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 26 Lab tools.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllLabs(true)" title="Expand all 26 Lab tools.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllLabs(false)" title="Collapse all 26 Lab tools.">Collapse All</button>
       </div>
     </div>
 
@@ -2891,7 +2891,7 @@
     </p>
     <div style="display:flex;flex-direction:column;gap:8px">
       <button class="btn-primary" style="justify-content:center;padding:10px" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy">
-        Connect USB PN532 (Chrome Web Serial)
+        Connect USB PN532 (Web Serial)
       </button>
       <button class="btn-blue" style="justify-content:center;padding:10px" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy">
         Connect via Local Python Bridge

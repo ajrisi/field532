@@ -3009,8 +3009,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.1, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.1');
+  it('enforces version 1.3.2, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.2');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 

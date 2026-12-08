@@ -119,24 +119,36 @@ export class PN532Driver {
   async connect(transport, opts = {}) {
     await this.disconnect();
     this.transport = transport;
-    await this.transport.open(opts);
-    this.log.add(`Connected via ${this.transport.label}`, { level: 'info', category: 'serial' });
-    // Send abort ACK + HSU wakeup so boards left mid-command or in LowVbat respond cleanly (libnfc pattern)
-    await this.abortAndWakeup();
     try {
-      await this.samConfiguration(0x01, 0x14, 0x01);
-    } catch {
-      await this.abortAndWakeup();
-      await this.samConfiguration(0x01, 0x14, 0x01);
+      await this.transport.open(opts);
+      this.log.add(`Connected via ${this.transport.label}`, { level: 'info', category: 'serial' });
+      // Official NXP/libnfc single-burst HSU wakeup + SAMConfiguration (no sleep gap so LowVbat silicon wakes cleanly)
+      try {
+        await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+          prependBytes: WAKEUP_SEQUENCE,
+          logSummary: 'SAMConfiguration (HSU Wakeup + Normal Mode)',
+        });
+      } catch {
+        // Fallback if board was left mid-command: send abort ACK then single-burst wakeup + SAMConfiguration
+        await this.abortAndWakeup();
+        await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+          prependBytes: WAKEUP_SEQUENCE,
+          logSummary: 'SAMConfiguration (Retry Wakeup + Normal Mode)',
+        });
+      }
+      const fw = await this.getFirmwareVersion();
+      this.firmwareInfo = fw;
+      await this.setMaxRetries(0x20, 0x01, 0x20);
+      this.log.add(
+        `PN532 ready - ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
+        { level: 'info', category: 'pn532', details: fw },
+      );
+      return fw;
+    } catch (e) {
+      // Always release the serial port on failed handshake so Chrome/OS doesn't stay locked on the device
+      await this.disconnect();
+      throw e;
     }
-    const fw = await this.getFirmwareVersion();
-    this.firmwareInfo = fw;
-    await this.setMaxRetries(0x20, 0x01, 0x20);
-    this.log.add(
-      `PN532 ready - ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
-      { level: 'info', category: 'pn532', details: fw },
-    );
-    return fw;
   }
 
   async disconnect() {
@@ -246,16 +258,17 @@ export class PN532Driver {
     return { raw, ...parsed };
   }
 
-  async sendCommand(cmd, params = new Uint8Array(0), { timeoutMs = 1200, expectResponse = true, logSummary = null, category = 'pn532', afterResponse = null } = {}) {
+  async sendCommand(cmd, params = new Uint8Array(0), { timeoutMs = 1200, expectResponse = true, logSummary = null, category = 'pn532', afterResponse = null, prependBytes = null } = {}) {
     return this._withLock(async () => {
       this._ensureConnected();
       const t0 = Date.now();
       const payload = concatBytes(new Uint8Array([cmd]), params);
       const frame = buildPn532Frame(payload);
+      const wireBytes = prependBytes && prependBytes.length ? concatBytes(prependBytes, frame) : frame;
       const cmdName = COMMAND_NAMES[cmd] || `CMD_0x${cmd.toString(16).toUpperCase().padStart(2, '0')}`;
 
       await this.transport.flushInput();
-      await this.transport.write(frame);
+      await this.transport.write(wireBytes);
 
       const deadline = Date.now() + timeoutMs;
       let ack;

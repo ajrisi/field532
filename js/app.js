@@ -412,10 +412,55 @@ window.pn532App = function () {
         this.notify('Field532 installed as an app!');
       });
 
-      // Listen for USB serial hot-plug / unplug events
+      // Cross-tab hardware coordination (focused tab tells background tabs to release PN532)
+      this._tabId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      this._hwReleaseWaiters = [];
+      const HW_CLAIM_KEY = 'field532_hw_claim_v1';
+      const handleHwMsg = async (msg) => {
+        if (!msg || msg.tabId === this._tabId) return;
+        if (msg.type === 'claim') {
+          if ((this.connected || driver.connected) && this.transportMode !== 'mock') {
+            await this.disconnect();
+            this.notify('PN532 released to active Field532 tab', 'info');
+            this._postHwMsg({ type: 'released', tabId: this._tabId, ts: Date.now() });
+          }
+        } else if (msg.type === 'released') {
+          const waiters = this._hwReleaseWaiters.splice(0);
+          for (const fn of waiters) fn();
+        }
+      };
+      this._postHwMsg = (msg) => {
+        try { if (this._hwChannel) this._hwChannel.postMessage(msg); } catch {}
+        try { localStorage.setItem(HW_CLAIM_KEY, JSON.stringify(msg)); } catch {}
+      };
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          this._hwChannel = new BroadcastChannel('field532-hw-lock');
+          this._hwChannel.onmessage = (ev) => { handleHwMsg(ev.data); };
+        } catch {}
+      }
+      if (typeof window !== 'undefined') {
+        window.addEventListener('storage', (ev) => {
+          if (ev.key === HW_CLAIM_KEY && ev.newValue) {
+            try { handleHwMsg(JSON.parse(ev.newValue)); } catch {}
+          }
+        });
+        const onTabFocus = () => {
+          if (document.visibilityState === 'visible' && !this.connected && this.transportMode !== 'mock') {
+            this._postHwMsg({ type: 'claim', tabId: this._tabId, ts: Date.now() });
+          }
+        };
+        document.addEventListener('visibilitychange', onTabFocus);
+        window.addEventListener('focus', onTabFocus);
+        window.addEventListener('pagehide', () => {
+          if (driver.connected) driver.disconnect().catch(() => {});
+        });
+      }
+
+      // Listen for USB serial hot-plug / unplug events (only auto-connect in the visible/focused tab)
       if (this.webSerialSupported && navigator.serial.addEventListener) {
         navigator.serial.addEventListener('connect', async (ev) => {
-          if (!this.connected && ev.target) {
+          if (!this.connected && ev.target && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
             this.transportMode = 'webserial';
             await this.connect(ev.target, true);
           }
@@ -473,9 +518,23 @@ window.pn532App = function () {
       try { localStorage.setItem(WELCOME_KEY, '1'); } catch {}
     },
 
-    async openReadmeTab() {
+    async openReadmeTab(sectionId = '') {
       this.tab = 'readme';
       if (!this.readmeLoaded) await this.loadReadme();
+      if (sectionId && typeof document !== 'undefined') {
+        const scrollToTarget = () => {
+          const el = document.getElementById(sectionId);
+          if (!el) return;
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          el.classList.add('md-flash');
+          setTimeout(() => el.classList.remove('md-flash'), 1200);
+        };
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => setTimeout(scrollToTarget, 30));
+        } else {
+          setTimeout(scrollToTarget, 30);
+        }
+      }
     },
 
     async loadReadme() {
@@ -500,12 +559,26 @@ window.pn532App = function () {
       this.toast = { show: true, msg, kind, _t: setTimeout(() => { this.toast.show = false; }, 3800) };
     },
 
+    async _claimHardwareFromOtherTabs() {
+      if (typeof this._postHwMsg !== 'function') return;
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; resolve(); } };
+        if (Array.isArray(this._hwReleaseWaiters)) this._hwReleaseWaiters.push(finish);
+        this._postHwMsg({ type: 'claim', tabId: this._tabId, ts: Date.now() });
+        setTimeout(finish, 260);
+      });
+    },
+
     async connect(preGrantedPort = null, silentFail = false) {
       if (this.busy) return;
       this.busy = true;
       try {
         let transport;
         let opts = { baudrate: this.baudrate };
+        if (this.transportMode !== 'mock') {
+          await this._claimHardwareFromOtherTabs();
+        }
         if (this.transportMode === 'webserial') {
           transport = new WebSerialTransport();
           if (preGrantedPort) opts.port = preGrantedPort;
