@@ -797,24 +797,54 @@ window.pn532App = function () {
       if (!this.autoRead) return;
       if (this._autoReadActive) return;
       this._autoReadActive = true;
-      let lastPresentKey = '';
+      let failedPresentKey = '';
       let idleTicks = 0;
+      let pollTicks = 0;
+      let singleWhileMultiTicks = 0;
       let lowered = false;
+      const coldWake = async () => {
+        try { await driver.setRfField(false); await sleep(45); } catch {}
+        finally { await driver.setRfField(true).catch(() => {}); }
+        await sleep(15);
+      };
       try {
         // MxRtyPassiveActivation = 0x03 discovers BOTH stacked cards in ~42ms (0x00 stops after 1 card!)
         try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
         while (this.autoRead && this.connected) {
           if (!this.busy && !emulator.running && !this._hasActiveBackgroundLoop()) {
             try {
+              pollTicks++;
+              // Every ~4 ticks (~500ms) when <=1 tag is tracked, power-cycle RF for 45ms so any
+              // newly stacked or HALTed 2nd card wakes in IDLE and is discovered by InListPassiveTarget(2).
+              if (this.multiTargets.length <= 1 && pollTicks % 4 === 0) {
+                await coldWake();
+              }
               let found = [];
               try {
                 found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
               } catch {}
+              // If 2 tags were previously on the coil and one was just removed,
+              // the remaining tag may still be in HALT — do an immediate 45ms cold RF wake to detect it!
+              if (this.multiTargets.length > 1 && found.length < 2) {
+                singleWhileMultiTicks++;
+                if (found.length === 0 || singleWhileMultiTicks >= 2) {
+                  singleWhileMultiTicks = 0;
+                  await coldWake();
+                  try {
+                    found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+                  } catch {}
+                  if (found.length < 2) {
+                    this.multiTargets = [];
+                  }
+                }
+              } else {
+                singleWhileMultiTicks = 0;
+              }
               if (!found.length && idleTicks % 5 === 4) {
                 found = await tags.pollForTarget(280, { multiProtocol: true, maxTg: 1, manageRetries: false });
               }
               if (!found.length) {
-                lastPresentKey = '';
+                failedPresentKey = '';
                 idleTicks++;
               } else {
                 idleTicks = 0;
@@ -834,8 +864,10 @@ window.pn532App = function () {
                   this.multiTargets = coTargets;
                 }
                 const alreadyShowing = this.lastTag && uids.includes(this.lastTag.uid_compact);
-                if ((!alreadyShowing && presentKey !== lastPresentKey) || !this.lastTag) {
-                  // Pass already-selected targets directly into readTag (zero double-polling!)
+                if (alreadyShowing) {
+                  failedPresentKey = '';
+                } else if (presentKey !== failedPresentKey || !this.lastTag) {
+                  // Displayed tag is no longer on the coil (or nothing read yet) — read the active/remaining tag!
                   const t = await tags.readTag({
                     passwordHex: this.readPassword,
                     ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
@@ -843,18 +875,20 @@ window.pn532App = function () {
                     preselectedTargets: found,
                   });
                   if (t) {
-                    lastPresentKey = presentKey;
+                    failedPresentKey = '';
                     this.lastTag = t;
                     this.multiTargets = coTargets.length > 1 ? coTargets : [];
                     this.inspectPinned = false;
                     this._initDefaultInspector(t);
                     const multiNote = this.multiTargets.length > 1 ? ` · ${this.multiTargets.length} tags on coil!` : '';
                     this.notify(`Auto-read ${t.chip} (${t.uid}${multiNote})`, 'info');
+                  } else {
+                    failedPresentKey = presentKey;
                   }
                 }
               }
             } catch {
-              lastPresentKey = '';
+              failedPresentKey = '';
             }
           }
           await sleep(120);
@@ -1470,7 +1504,12 @@ window.pn532App = function () {
         if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
         this.notify(`Viewing ${tag.chip} (UID ${tag.uid})`);
       } catch (e) { this.notify(e.message, 'err'); }
-      finally { this.busy = false; }
+      finally {
+        if (this._autoReadActive && this.connected) {
+          await driver.setMaxRetries(0x20, 0x01, 0x03).catch(() => {});
+        }
+        this.busy = false;
+      }
     },
     async readEmvDetails(aidHex) {
       await this._stopEmuIfRunning();
