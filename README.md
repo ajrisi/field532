@@ -333,3 +333,5 @@ field532/
 ## 12. About
 
 **Field532** was created by **Adam Risi** ([ajrisi@gmail.com](mailto:ajrisi@gmail.com)) for install-free work with **NXP PN532** USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.
+
+If you find this tool helpful, consider leaving a tip to support its continued development! [Donate via PayPal](https://paypal.me/serenitynowbrc)

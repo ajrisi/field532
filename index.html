@@ -2811,8 +2811,11 @@
     </div>
 
     <div x-show="helpModalTab==='about'">
-      <p style="margin:0 0 14px;line-height:1.6">
+      <p style="margin:0 0 12px;line-height:1.6">
         <b>Field532</b> was created by <b>Adam Risi</b> (<a href="mailto:ajrisi@gmail.com" style="color:var(--blue)">ajrisi@gmail.com</a>) for install-free work with <b>NXP PN532</b> USB NFC readers. It runs zero-install in Chrome/Edge via Web Serial, or locally via the Python Serial Bridge, and is released under the MIT license.
+      </p>
+      <p style="margin:0 0 14px;line-height:1.6">
+        If you find this tool helpful, consider leaving a tip to support its continued development! <a href="https://paypal.me/serenitynowbrc" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-weight:600">Donate via PayPal</a>
       </p>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Open Full README Docs</button>
@@ -2823,11 +2826,11 @@
     <div x-show="helpModalTab==='guide'" style="font-size:13px;line-height:1.55">
       <ul class="md-list" style="margin-top:0">
         <li><b>Read:</b> Auto-Scan is on by default - tap any tag. Click any NDEF record card to expand full URLs, vCards, and raw bytes. Hover over any hex byte in the Memory Explorer to see its live bit-by-bit spec meaning (click to pin).</li>
-        <li><b>Write:</b> Pick from 15 NDEF record types, drag-reorder them, check capacity, and write with automatic verification (or use Batch Write for stacks of tags).</li>
-        <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, or use the double-guarded Permanent Write Lock.</li>
-        <li><b>Emulate:</b> Read any tag and click Emulate to broadcast it as a phone-scannable NFC Forum Type 4 Tag.</li>
-        <li><b>Terminal &amp; Activity Log:</b> Send any manual PN532 command (auto-framed or raw) and inspect every human-readable event alongside exact TX/RX hex bytes.</li>
-        <li><b>Hardware:</b> Run PN532 Diagnose self-tests, toggle RF field, read/write registers, and control GPIO pins.</li>
+        <li><b>Write:</b> Pick from 16 NDEF record types, drag-reorder them, check capacity, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification (or use Batch Write for stacks of tags).</li>
+        <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, manage MIFARE/DESFire/NTAG 424/BAC keys, or use the double-guarded Permanent Write Lock.</li>
+        <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
+        <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
+        <li><b>Hardware &amp; Labs:</b> Run the 12-point safe PN532 Health Check, verify Air-Gap Runtime Integrity, tune CIU registers/GPIO, and explore 26 RF, forensics, and 2-unit NFC-DEP labs.</li>
       </ul>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Full README</button>
