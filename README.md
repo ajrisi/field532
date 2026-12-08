@@ -262,7 +262,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (58 tests across 23 suites):
+Run the automated JavaScript test suite (59 tests across 23 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -314,7 +314,7 @@ field532/
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Generates js/mifare_tier4.js & bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (58 tests across 23 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (59 tests across 23 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

@@ -163,9 +163,11 @@ export async function runPn532SelfTest(drv, { onProgress = null } = {}) {
     const st = await drv.getGeneralStatus();
     const errHex = (st.lastError ?? 0).toString(16).toUpperCase().padStart(2, '0');
     const samHex = (st.samStatus ?? 0).toString(16).toUpperCase().padStart(2, '0');
+    const extField = (st.externalRfField ?? st.rfFieldPresent) ? 1 : 0;
+    const targets = st.nbTg ?? st.targetCount ?? 0;
     return {
       status: 'pass',
-      detail: `Err=0x${errHex} (${st.lastErrorText || 'OK'}), ExtField=${st.rfFieldPresent ? 1 : 0}, Targets=${st.targetCount ?? 0}, SAM=0x${samHex}`,
+      detail: `Err=0x${errHex} (${st.lastErrorText || 'OK'}), ExtField=${extField}, Targets=${targets}, SAM=0x${samHex}`,
     };
   });
 

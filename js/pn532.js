@@ -121,11 +121,17 @@ export class PN532Driver {
     this.transport = transport;
     await this.transport.open(opts);
     this.log.add(`Connected via ${this.transport.label}`, { level: 'info', category: 'serial' });
-    await this.wakeup();
+    // Send abort ACK + HSU wakeup so boards left mid-command or in LowVbat respond cleanly (libnfc pattern)
+    await this.abortAndWakeup();
+    try {
+      await this.samConfiguration(0x01, 0x14, 0x01);
+    } catch {
+      await this.abortAndWakeup();
+      await this.samConfiguration(0x01, 0x14, 0x01);
+    }
     const fw = await this.getFirmwareVersion();
     this.firmwareInfo = fw;
-    await this.samConfiguration(0x01, 0x14, 0x01);
-    await this.setMaxRetries(0xFF, 0x01, 0x20);
+    await this.setMaxRetries(0x20, 0x01, 0x20);
     this.log.add(
       `PN532 ready - ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
       { level: 'info', category: 'pn532', details: fw },
@@ -151,6 +157,18 @@ export class PN532Driver {
     return this._withLock(async () => {
       this._ensureConnected();
       await this.transport.flushInput();
+      await this.transport.write(WAKEUP_SEQUENCE);
+      await sleep(25);
+      await this.transport.flushInput();
+    });
+  }
+
+  async abortAndWakeup() {
+    return this._withLock(async () => {
+      this._ensureConnected();
+      await this.transport.flushInput();
+      await this.transport.write(ACK_FRAME);
+      await sleep(15);
       await this.transport.write(WAKEUP_SEQUENCE);
       await sleep(25);
       await this.transport.flushInput();
@@ -257,6 +275,14 @@ export class PN532Driver {
       try {
         resp = await this._readResponseFrame(deadline);
       } catch (e) {
+        // Per NXP UM0701-02 §6.2.1.3 & libnfc: abort any stuck blocking command on timeout by sending ACK
+        if (e.message && e.message.includes('Timeout') && this.connected) {
+          try {
+            await this.transport.write(ACK_FRAME);
+            await sleep(15);
+            await this.transport.flushInput();
+          } catch {}
+        }
         this.log.add(`${logSummary || cmdName} - ${e.message}`, {
           level: e.message.includes('Timeout') ? 'warn' : 'error',
           category, tx: frame, rx: ack, ms: Date.now() - t0,
@@ -265,15 +291,16 @@ export class PN532Driver {
       }
 
       const fullRx = concatBytes(ack, resp.raw);
+      // PN532 application-level error frame (00 00 FF 01 FF 7F 81 00) has TFI=0x7F and empty payload
+      if (resp.tfi === 0x7F || (resp.payload.length && resp.payload[0] === 0x7F)) {
+        this.log.add(`${cmdName} - PN532 syntax/application error frame (0x7F)`, { level: 'error', category, tx: frame, rx: fullRx, ms: Date.now() - t0 });
+        throw new PN532Error('PN532 syntax/application error frame (0x7F)', 0x7F);
+      }
       if (resp.tfi !== TFI_PN532_TO_HOST) {
         throw new PN532Error(`Unexpected TFI 0x${resp.tfi.toString(16)}`);
       }
       if (!resp.payload.length) throw new PN532Error('Empty PN532 response');
       const expectedCmd = (cmd + 1) & 0xFF;
-      if (resp.payload[0] === 0x7F) {
-        this.log.add(`${cmdName} - PN532 syntax error frame (0x7F)`, { level: 'error', category, tx: frame, rx: fullRx, ms: Date.now() - t0 });
-        throw new PN532Error('PN532 syntax error frame (0x7F)');
-      }
       if (resp.payload[0] !== expectedCmd) {
         throw new PN532Error(`Unexpected response opcode 0x${resp.payload[0].toString(16)} (expected 0x${expectedCmd.toString(16)})`);
       }
@@ -434,9 +461,15 @@ export class PN532Driver {
 
   // --- Initiator Commands ---
   async inListPassiveTarget(maxTg = 1, brTy = 0x00, initiatorData = new Uint8Array(0), timeoutMs = 1200) {
+    // Per NXP UM0701-02 §7.3.5: Type B (0x03) requires 1B AFI, and FeliCa (0x01/0x02) requires 5B Polling payload
+    let initData = initiatorData instanceof Uint8Array ? initiatorData : new Uint8Array(initiatorData || []);
+    if (!initData.length) {
+      if (brTy === 0x03) initData = new Uint8Array([0x00]); // AFI = 0x00 (all families)
+      else if (brTy === 0x01 || brTy === 0x02) initData = new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]); // FeliCa wildcard Polling
+    }
     const r = await this.sendCommand(
       CMD_IN_LIST_PASSIVE_TARGET,
-      concatBytes(new Uint8Array([maxTg, brTy]), initiatorData),
+      concatBytes(new Uint8Array([maxTg, brTy]), initData),
       { timeoutMs, logSummary: `InListPassiveTarget (BrTy=0x${brTy.toString(16).padStart(2, '0')})`, category: 'tag' },
     );
     if (!r.length || r[0] === 0) return [];
@@ -452,7 +485,8 @@ export class PN532Driver {
         const uid = r.slice(pos + 5, pos + 5 + uidLen);
         pos += 5 + uidLen;
         let ats = new Uint8Array(0);
-        if (pos < r.length && (sak & 0x20)) {
+        // Guard ATS bounds in case fAutomaticRATS is disabled or clone card omits ATS despite SAK&0x20
+        if (pos < r.length && (sak & 0x20) && r[pos] > 0 && pos + r[pos] <= r.length) {
           const atsLen = r[pos];
           ats = r.slice(pos, pos + atsLen);
           pos += atsLen;
@@ -515,7 +549,21 @@ export class PN532Driver {
       { timeoutMs, logSummary: `InDataExchange (tg=${tg}, ${fmtHex(data.slice(0, 6))}${data.length > 6 ? '…' : ''})`, category: 'tag' },
     );
     if (!r.length) throw new PN532Error('Empty InDataExchange response');
-    return { status: r[0] & 0x3F, data: r.slice(1) };
+    let status = r[0] & 0x3F;
+    let mi = Boolean(r[0] & 0x40); // ISO-DEP More Information (chaining >254B response)
+    const chunks = [r.slice(1)];
+    while (status === 0 && mi && chunks.length < 16) {
+      const next = await this.sendCommand(
+        CMD_IN_DATA_EXCHANGE,
+        new Uint8Array([tg]),
+        { timeoutMs, logSummary: `InDataExchange (tg=${tg}, MI chain #${chunks.length + 1})`, category: 'tag' },
+      );
+      if (!next.length) break;
+      status = next[0] & 0x3F;
+      mi = Boolean(next[0] & 0x40);
+      chunks.push(next.slice(1));
+    }
+    return { status, data: concatBytes(...chunks), chained: chunks.length > 1 };
   }
 
   async inCommunicateThru(data, timeoutMs = 1200) {

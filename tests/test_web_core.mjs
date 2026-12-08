@@ -80,6 +80,117 @@ describe('PN532 HSU Framing', () => {
     const badDcs = new Uint8Array(frame); badDcs[badDcs.length - 2] ^= 0x01;
     assert.throws(() => parsePn532Frame(badDcs), PN532Error);
   });
+
+  it('handles libnfc PN532 quirks: timeout ACK abort, 0x7F error frame, Type B/FeliCa InitiatorData, MI chaining, LowVbat connect retry & ATS bounds', async () => {
+    const ACK = parseHex('0000FF00FF00');
+    const ERR7F = parseHex('0000FF01FF7F8100');
+    const t = new MockPN532Transport(new MockNTAG215());
+    const origW = t.write.bind(t);
+    let samTries = 0;
+    let ackCount = 0;
+    let seenTypeBParams = null;
+    let seenFelicaParams = null;
+    let miStep = 0;
+    let triggerTimeout = false;
+    let trigger7F = false;
+
+    t.write = async (bytes) => {
+      if (equalBytes(bytes, ACK)) { ackCount++; return; }
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      // Simulate first SAMConfiguration timing out on waking LowVbat board
+      if (cmd === 0x14 && samTries === 0) {
+        samTries++;
+        t._pushBytes(ACK); // ACK arrives, response never comes -> triggers abort ACK + retry!
+        return;
+      }
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        if (triggerTimeout) {
+          triggerTimeout = false;
+          t._pushBytes(ACK); // ACK only -> response timeout -> must send abort ACK
+          return;
+        }
+        if (trigger7F) {
+          trigger7F = false;
+          t._pushBytes(ACK);
+          t._pushBytes(ERR7F);
+          return;
+        }
+        const brTy = p.payload[2];
+        if (brTy === 0x03) {
+          seenTypeBParams = p.payload.slice(3);
+          t._enqueue(cmd, new Uint8Array([0x00]));
+          return;
+        }
+        if (brTy === 0x01) {
+          seenFelicaParams = p.payload.slice(3);
+          t._enqueue(cmd, new Uint8Array([0x00]));
+          return;
+        }
+        // Return single target with SAK=0x20 and truncated/oversized ATS byte (must not corrupt parse)
+        if (p.payload[1] === 2 && brTy === 0x00) {
+          t._enqueue(cmd, parseHex('01 01 0004 20 04 11223344 99'));
+          return;
+        }
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE && miStep > 0) {
+        if (miStep === 1) {
+          miStep = 2;
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x40]), parseHex('DEADBEEF'))); // MI=1
+          return;
+        }
+        if (miStep === 2) {
+          miStep = 0;
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), parseHex('CAFEBABE9000'))); // MI=0
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    assert.equal(samTries, 1);
+    assert.ok(ackCount >= 2); // initial abortAndWakeup + retry abort
+
+    // 1. Timeout sends abort ACK
+    const beforeAcks = ackCount;
+    triggerTimeout = true;
+    await assert.rejects(() => drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 120), /Timeout/);
+    assert.equal(ackCount, beforeAcks + 1);
+
+    // 2. 0x7F application error frame throws PN532Error(code=0x7F) instead of Unexpected TFI
+    trigger7F = true;
+    await assert.rejects(
+      () => drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 200),
+      (err) => err instanceof PN532Error && err.code === 0x7F && err.message.includes('0x7F'),
+    );
+
+    // 3. Auto-supplied InitiatorData for Type B (AFI=0x00) and FeliCa (5B Polling)
+    await drv.inListPassiveTarget(1, 0x03);
+    assert.equal(fmtHex(seenTypeBParams), '00');
+    await drv.inListPassiveTarget(1, 0x01);
+    assert.equal(fmtHex(seenFelicaParams), '00 FF FF 01 00');
+
+    // 4. ATS bounds check on SAK=0x20 with invalid/oversized TL byte (does not corrupt or throw)
+    const guarded = await drv.inListPassiveTarget(2, 0x00);
+    assert.equal(guarded.length, 1);
+    assert.equal(fmtHex(guarded[0].uid), '11 22 33 44');
+    assert.equal(guarded[0].ats.length, 0);
+
+    // 5. ISO-DEP MI=1 chaining auto-drain
+    miStep = 1;
+    const ex = await drv.inDataExchange(1, parseHex('00B0000000'));
+    assert.equal(ex.status, 0);
+    assert.equal(ex.chained, true);
+    assert.equal(fmtHex(ex.data), 'DE AD BE EF CA FE BA BE 90 00');
+
+    // 6. Self-test Check #6 reports actual Targets=1 from GetGeneralStatus (externalRfField/nbTg)
+    const rep = await runPn532SelfTest(drv);
+    const stChk = rep.checks.find((c) => c.id === 'gen_status');
+    assert.ok(stChk.detail.includes('Targets=1'), `Expected Targets=1, got: ${stChk.detail}`);
+  });
 });
 
 describe('NDEF Codec (All 15 NDEF Record Types)', () => {
