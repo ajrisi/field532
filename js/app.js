@@ -205,6 +205,8 @@ window.pn532App = function () {
     selfTestRunning: false,
     selfTestReport: null,
 
+    // Clone & Other collapsible cards (#1 Clone and #2 Erase default to open)
+    cloneCardsOpen: { clone_dup: true, clone_erase: true },
     // Layer 3 Labs
     labsOpen: {},
     appVersion: FIELD532_VERSION,
@@ -1259,7 +1261,8 @@ window.pn532App = function () {
       const h = this.computedTrailerHex();
       if (h.startsWith('Invalid')) { this.notify(h, 'err'); return; }
       this.mfcBlockForm.hex = h.replace(/\s+/g, '');
-      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer', 'info');
+      this.cloneCardsOpen.clone_magic = true;
+      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer (#8)', 'info');
     },
     async formatMifareMadNdef() {
       if (!window.confirm('WARNING: Format MIFARE Classic 1K as NFC Forum MAD1 NDEF?\n\nThis overwrites Sector 0 Blocks 1-3 (MAD1, Key A = A0A1A2A3A4A5) and Sector 1..15 trailers (Key A = D3F7D3F7D3F7) so phones natively read NDEF. Continue?')) return;
@@ -2189,6 +2192,21 @@ window.pn532App = function () {
         this.notify('P2P NFC-DEP probe completed', 'info');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+
+    // ==================== CLONE & OTHER COLLAPSIBLE CARDS ====================
+    toggleCloneCard(id) {
+      this.cloneCardsOpen[id] = !this.cloneCardsOpen[id];
+    },
+    setAllCloneCards(open) {
+      const ids = [
+        'clone_dup', 'clone_erase', 'clone_pwd', 'clone_lock', 'clone_mirror',
+        'clone_mfc', 'clone_ulc', 'clone_magic', 'clone_trailer', 'clone_ev1_i2c',
+        'clone_desfire', 'clone_ntag424', 'clone_bac',
+      ];
+      const next = {};
+      for (const id of ids) next[id] = Boolean(open);
+      this.cloneCardsOpen = next;
     },
 
     // ==================== LAYER 3 LABS ====================

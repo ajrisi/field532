@@ -815,44 +815,75 @@
 
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
-      <b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.
+    <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.</div>
+      <div class="row" style="gap:6px">
+        <button class="btn-sm" @click="setAllCloneCards(true)" title="Expand all 13 Clone &amp; Other tool cards.">Expand All</button>
+        <button class="btn-sm" @click="setAllCloneCards(false)" title="Collapse all 13 Clone &amp; Other tool cards.">Collapse All</button>
+      </div>
     </div>
-    <div class="grid2">
-      <div class="card">
-        <h3>Clone / Duplicate Tag</h3>
+
+    <!-- 1. Clone / Duplicate Tag (Default Open) -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_dup')" :aria-expanded="Boolean(cloneCardsOpen['clone_dup'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>1. Clone / Duplicate Tag</span>
+          <span class="pill pill-blue" x-show="batchCloneRunning" x-text="'● Batch (' + batchCloneCount + ')'"></span></span>
+          <span class="lab-head-sub">Copy decoded NDEF records across tag sizes or clone Type 2 user memory page-for-page, including Batch Clone</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_dup'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_dup']">
         <div class="kv" style="margin-bottom:12px">
           <div class="kv-label">Loaded Source Tag</div>
           <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None - read a tag on the Read tab first'"></div>
         </div>
-        <div class="field">
-          <label class="tip-label" title="NDEF Mode copies decoded NDEF records onto any tag family/size. Full User Memory Mode copies every Type 2 user page byte-for-byte onto a matching chip.">Clone Mode</label>
-          <select x-model="cloneMode">
-            <option value="ndef">NDEF Records Clone (works across different tag sizes)</option>
-            <option value="full">Full User Memory Clone (page-for-page, matching Type 2 chip)</option>
-          </select>
+        <div class="grid2" style="gap:10px">
+          <div class="field">
+            <label class="tip-label" title="NDEF Mode copies decoded NDEF records onto any tag family/size. Full User Memory Mode copies every Type 2 user page byte-for-byte onto a matching chip.">Clone Mode</label>
+            <select x-model="cloneMode">
+              <option value="ndef">NDEF Records Clone (works across different tag sizes)</option>
+              <option value="full">Full User Memory Clone (page-for-page, matching Type 2 chip)</option>
+            </select>
+          </div>
+          <div class="field"><label class="tip-label" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password if the destination tag is already password-protected.">Target Tag Password (optional, 8 hex)</label><input type="text" x-model="clonePassword" class="mono" placeholder="Leave empty if unprotected"></div>
         </div>
-        <div class="field"><label class="tip-label" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password if the destination tag is already password-protected.">Target Tag Password (optional, 8 hex)</label><input type="text" x-model="clonePassword" class="mono" placeholder="Leave empty if unprotected"></div>
         <div class="row">
-          <button class="btn-primary" @click="cloneTag()" :disabled="!connected || !lastTag || busy">Tap Target &amp; Clone</button>
-          <button :class="batchCloneRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchClone()" :disabled="!connected || !lastTag">
+          <button class="btn-primary" @click="cloneTag()" :disabled="!connected || !lastTag || busy" title="Write the loaded source tag payload onto the next tag tapped on the reader.">Tap Target &amp; Clone</button>
+          <button :class="batchCloneRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchClone()" :disabled="!connected || !lastTag" title="Continuously clone the loaded source tag onto a stack of blank tags one after another.">
             <span x-text="batchCloneRunning ? ('■ Stop Batch (' + batchCloneCount + ')') : 'Batch Clone'"></span>
           </button>
         </div>
       </div>
+    </div>
 
-      <div class="card">
-        <h3>Erase / Format Tag</h3>
-        <p class="muted" style="margin-top:0">Clears all user memory pages and optionally writes a clean NFC Forum NDEF Capability Container + empty NDEF TLV.</p>
+    <!-- 2. Erase / Format Tag (Default Open) -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_erase')" :aria-expanded="Boolean(cloneCardsOpen['clone_erase'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">2. Erase / Format Tag</span>
+          <span class="lab-head-sub">Clear all user memory pages and optionally write a clean NFC Forum Capability Container + empty NDEF TLV</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_erase'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_erase']">
+        <p class="muted" style="margin-top:0;font-size:12px">Clears all user memory pages and optionally writes a clean NFC Forum NDEF Capability Container + empty NDEF TLV.</p>
         <div class="field"><label class="tip-label" title="Optional 4-byte (8 hex char) NTAG21x password required to unlock writes before erasing a protected tag.">Tag Password (optional, 8 hex)</label><input type="text" x-model="erasePassword" class="mono" placeholder="Leave empty if unprotected"></div>
         <label class="row" style="margin-bottom:12px" title="After zeroing user pages, write a valid NFC Forum Type 2 Capability Container (page 3) and an empty NDEF TLV (03 00 FE 00) at page 4."><input type="checkbox" x-model="eraseFormat"> Format as clean NDEF tag after erasing</label>
-        <button class="btn-blue" @click="eraseTag()" :disabled="!connected || busy">Erase &amp; Format Tag</button>
+        <button class="btn-blue" @click="eraseTag()" :disabled="!connected || busy" title="Zero user memory pages on the tapped Type 2 tag and optionally write a fresh NDEF header.">Erase &amp; Format Tag</button>
       </div>
     </div>
 
-    <div class="grid2">
-      <div class="card">
-        <h3>NTAG21x Password Protection</h3>
+    <!-- 3. NTAG21x Password Protection -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_pwd')" :aria-expanded="Boolean(cloneCardsOpen['clone_pwd'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">3. NTAG21x Password Protection</span>
+          <span class="lab-head-sub">Set or remove 4-byte PWD, 2-byte PACK, AUTH0 start page, read/write protection bit, and AUTHLIM</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_pwd'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_pwd']">
         <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
           <b>Safety Warning:</b> Record your password and PACK before applying. If you forget the password (or exceed a non-zero <code>AUTHLIM</code>), protected pages can be permanently locked out.
         </div>
@@ -865,13 +896,22 @@
         <div class="field"><label class="tip-label" title="Existing 4-byte password (8 hex chars) needed to authenticate before changing or removing protection on an already-protected tag.">Current Password (if already protected)</label><input type="text" x-model="pwdForm.currentPassword" placeholder="Optional 8 hex" class="mono"></div>
         <label class="row" style="margin-bottom:12px" title="Set ACCESS bit 7 (PROT=1) so PWD_AUTH is required for both reading and writing pages from AUTH0 onward. Leave unchecked for write-only protection (PROT=0)."><input type="checkbox" x-model="pwdForm.protectRead"> Protect reads as well as writes</label>
         <div class="row">
-          <button class="btn-primary" @click="setPassword()" :disabled="!connected || busy">Set Password</button>
-          <button @click="removePassword()" :disabled="!connected || busy">Remove Password</button>
+          <button class="btn-primary" @click="setPassword()" :disabled="!connected || busy" title="Write PWD, PACK, ACCESS, and AUTH0 configuration pages to enable password protection.">Set Password</button>
+          <button @click="removePassword()" :disabled="!connected || busy" title="Reset AUTH0 to 0xFF and clear protection flags to disable password protection.">Remove Password</button>
         </div>
       </div>
+    </div>
 
-      <div class="card danger-box">
-        <h3 style="color:var(--red)">Permanent Write Lock (Irreversible)</h3>
+    <!-- 4. Permanent Write Lock (Irreversible) -->
+    <div class="lab-card" style="border-color:color-mix(in srgb,var(--red) 45%,var(--border))">
+      <div class="lab-head" @click="toggleCloneCard('clone_lock')" :aria-expanded="Boolean(cloneCardsOpen['clone_lock'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title" style="color:var(--red)">4. Permanent Write Lock (Irreversible)</span>
+          <span class="lab-head-sub">Burn hardware OTP static and dynamic lock bits to make a Type 2 tag permanently read-only (double-guarded)</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_lock'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_lock']">
         <p style="margin-top:0;font-size:12.5px">Making a tag read-only burns OTP lock bits in hardware and <b>cannot be undone</b>.</p>
         <label class="row" style="margin-bottom:10px;font-weight:600" title="Arm the irreversible OTP write-lock controls and preview the exact static/dynamic lock bytes that will be written to the tag.">
           <input type="checkbox" x-model="lockArmed" @change="if(lockArmed) fetchLockPreview()">
@@ -885,50 +925,65 @@
             </template>
           </div>
           <div class="field"><label class="tip-label" title="Safety confirmation: type LOCK in uppercase to enable the irreversible OTP write-lock button.">Type <b>LOCK</b> to enable:</label><input type="text" x-model="lockPhrase" placeholder="Type LOCK" class="mono"></div>
-          <button class="btn-danger" @click="lockTag()" :disabled="!connected || busy || lockPhrase !== 'LOCK'">Permanently Lock Tag</button>
+          <button class="btn-danger" @click="lockTag()" :disabled="!connected || busy || lockPhrase !== 'LOCK'" title="Burn OTP static/dynamic lock bits and CC3 read-only nibble permanently.">Permanently Lock Tag</button>
         </div>
       </div>
     </div>
 
-    <!-- NTAG21x Mirroring & Tap Counter -->
-    <div class="card">
-      <h3>NTAG21x ASCII Mirroring &amp; Tap Counter</h3>
-      <div class="grid2" style="gap:10px">
-        <div class="field"><label class="tip-label" title="CFG0 MIRROR_CONF (bits 7..6): Dynamically injects the tag's 14-char ASCII UID and/or 6-char ASCII tap counter into user memory (e.g. inside a URL query string) on every read.">Mirror Mode (MIRROR_CONF)</label>
-          <select x-model.number="mirrorForm.mirrorConf">
-            <option value="0">0 - Disabled</option>
-            <option value="1">1 - UID ASCII Mirror</option>
-            <option value="2">2 - NFC Counter ASCII Mirror</option>
-            <option value="3">3 - UID + NFC Counter Mirror</option>
-          </select>
+    <!-- 5. NTAG21x ASCII Mirroring & Tap Counter -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_mirror')" :aria-expanded="Boolean(cloneCardsOpen['clone_mirror'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">5. NTAG21x ASCII Mirroring &amp; Tap Counter</span>
+          <span class="lab-head-sub">Dynamically mirror the tag UID and/or 24-bit monotonic tap counter as ASCII into user memory on every read</span>
         </div>
-        <div class="field"><label class="tip-label" title="CFG0 Byte 2 (MIRROR_PAGE): User memory page (4..225) where the mirrored ASCII string begins.">Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
-        <div class="field"><label class="tip-label" title="CFG0 MIRROR_BYTE (bits 5..4): Starting byte offset (0-3) within MIRROR_PAGE for the mirrored ASCII string.">Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
-        <div class="field"><label class="tip-label" title="Optional 4-byte NTAG21x password (8 hex chars) if config pages are currently password-protected.">Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_mirror'] ? '−' : '+'"></span>
       </div>
-      <div class="row" style="margin-bottom:12px">
-        <label class="row" title="Set ACCESS bit 4 (NFC_CNT_EN=1) so the tag automatically increments its internal 24-bit read counter each time the tag is read."><input type="checkbox" x-model="mirrorForm.counterEn"> Enable 24-bit NFC Tap Counter</label>
-        <label class="row" title="Set ACCESS bit 3 (NFC_CNT_PWD_PROT=1) so READ_CNT (0x39) requires PWD_AUTH authentication before returning the tap count."><input type="checkbox" x-model="mirrorForm.counterPwdProt"> Password-protect Counter Reads</label>
-        <label class="row" title="Set CFG0 bit 0 (STRG_MOD_EN=1) to enable strong load modulation for improved RF coupling on small antennas."><input type="checkbox" x-model="mirrorForm.strongMod"> Strong Load Modulation</label>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_mirror']">
+        <div class="grid2" style="gap:10px">
+          <div class="field"><label class="tip-label" title="CFG0 MIRROR_CONF (bits 7..6): Dynamically injects the tag's 14-char ASCII UID and/or 6-char ASCII tap counter into user memory (e.g. inside a URL query string) on every read.">Mirror Mode (MIRROR_CONF)</label>
+            <select x-model.number="mirrorForm.mirrorConf">
+              <option value="0">0 - Disabled</option>
+              <option value="1">1 - UID ASCII Mirror</option>
+              <option value="2">2 - NFC Counter ASCII Mirror</option>
+              <option value="3">3 - UID + NFC Counter Mirror</option>
+            </select>
+          </div>
+          <div class="field"><label class="tip-label" title="CFG0 Byte 2 (MIRROR_PAGE): User memory page (4..225) where the mirrored ASCII string begins.">Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
+          <div class="field"><label class="tip-label" title="CFG0 MIRROR_BYTE (bits 5..4): Starting byte offset (0-3) within MIRROR_PAGE for the mirrored ASCII string.">Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
+          <div class="field"><label class="tip-label" title="Optional 4-byte NTAG21x password (8 hex chars) if config pages are currently password-protected.">Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
+        </div>
+        <div class="row" style="margin-bottom:12px">
+          <label class="row" title="Set ACCESS bit 4 (NFC_CNT_EN=1) so the tag automatically increments its internal 24-bit read counter each time the tag is read."><input type="checkbox" x-model="mirrorForm.counterEn"> Enable 24-bit NFC Tap Counter</label>
+          <label class="row" title="Set ACCESS bit 3 (NFC_CNT_PWD_PROT=1) so READ_CNT (0x39) requires PWD_AUTH authentication before returning the tap count."><input type="checkbox" x-model="mirrorForm.counterPwdProt"> Password-protect Counter Reads</label>
+          <label class="row" title="Set CFG0 bit 0 (STRG_MOD_EN=1) to enable strong load modulation for improved RF coupling on small antennas."><input type="checkbox" x-model="mirrorForm.strongMod"> Strong Load Modulation</label>
+        </div>
+        <button class="btn-primary" @click="applyMirrorAndCounter()" :disabled="!connected || busy" title="Write CFG0 and ACCESS mirror/counter configuration bytes to the tapped NTAG21x tag.">Apply Mirror &amp; Counter Config</button>
       </div>
-      <button class="btn-primary" @click="applyMirrorAndCounter()" :disabled="!connected || busy">Apply Mirror &amp; Counter Config</button>
     </div>
 
-    <!-- MIFARE Classic Custom Keys, Value Blocks & Ultralight C 3DES -->
-    <div class="grid2">
-      <div class="card">
-        <h3>MIFARE Classic Custom Keys &amp; Value Blocks</h3>
+    <!-- 6. MIFARE Classic Custom Keys, MAD1 & Value Blocks -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_mfc')" :aria-expanded="Boolean(cloneCardsOpen['clone_mfc'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title"><span>6. MIFARE Classic Custom Keys, MAD1 &amp; Value Blocks</span>
+          <span class="pill pill-blue" x-show="customKeys.length" x-text="customKeys.length + ' pinned'"></span></span>
+          <span class="lab-head-sub">Pin custom 6-byte keys for Read/Write, import .dic key lists, format MAD1 NDEF, and modify Value Blocks</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_mfc'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_mfc']">
         <div class="row" style="margin-bottom:10px">
           <input type="text" x-model="newCustomKey" placeholder="Add 6-byte key (12 hex)" class="mono" style="flex:1" title="Custom 6-byte MIFARE Classic Key A/B (12 hex chars) tried automatically during Read and Write.">
-          <button class="btn-sm btn-primary" @click="addCustomKey()">Add Key</button>
-          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, or Flipper mf_classic_dict.nfc key dictionary file.">Import .dic<input type="file" accept=".dic,.keys,.nfc,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
+          <button class="btn-sm btn-primary" @click="addCustomKey()" title="Pin this 6-byte key into localStorage for automatic Read/Write authentication.">Add Key</button>
+          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, or Flipper mf_classic_dict.nfc key dictionary file. Lists >32 keys route automatically to Lab #21.">Import .dic<input type="file" accept=".dic,.keys,.nfc,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
           <button class="btn-sm btn-blue" @click="formatMifareMadNdef()" :disabled="!connected || busy" title="Format a blank MIFARE Classic 1K card as a phone-readable NFC Forum MAD1 NDEF tag (Sector 0 MAD1 + Key A D3F7D3F7D3F7).">Format MAD1 NDEF</button>
         </div>
         <div class="row" style="margin-bottom:12px" x-show="customKeys.length">
           <template x-for="(k, ki) in customKeys" :key="k">
             <span class="pill pill-blue mono">
               <span x-text="k"></span>
-              <button @click="removeCustomKey(ki)" style="border:none;background:none;padding:0 2px;color:inherit;font-size:12px">&times;</button>
+              <button @click="removeCustomKey(ki)" style="border:none;background:none;padding:0 2px;color:inherit;font-size:12px" title="Remove this pinned key.">&times;</button>
             </span>
           </template>
         </div>
@@ -940,91 +995,116 @@
         </div>
         <div class="row" style="margin-top:6px">
           <select x-model="vbForm.keyType" style="width:90px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
-          <button class="btn-sm btn-primary" @click="formatValueBlock()" :disabled="!connected || busy">Format Value</button>
-          <button class="btn-sm btn-green" @click="modifyValueBlock('increment')" :disabled="!connected || busy">+ Inc</button>
-          <button class="btn-sm btn-blue" @click="modifyValueBlock('decrement')" :disabled="!connected || busy">- Dec</button>
-          <button class="btn-sm" @click="modifyValueBlock('restore')" :disabled="!connected || busy">Restore</button>
+          <button class="btn-sm btn-primary" @click="formatValueBlock()" :disabled="!connected || busy" title="Format the target block with a valid MIFARE Classic Value Block layout.">Format Value</button>
+          <button class="btn-sm btn-green" @click="modifyValueBlock('increment')" :disabled="!connected || busy" title="Send Increment (0xC1) + Transfer (0xB0) to add Delta to the Value Block.">+ Inc</button>
+          <button class="btn-sm btn-blue" @click="modifyValueBlock('decrement')" :disabled="!connected || busy" title="Send Decrement (0xC0) + Transfer (0xB0) to subtract Delta from the Value Block.">- Dec</button>
+          <button class="btn-sm" @click="modifyValueBlock('restore')" :disabled="!connected || busy" title="Send Restore (0xC2) + Transfer (0xB0) to copy the Value Block via the internal transfer buffer.">Restore</button>
         </div>
       </div>
+    </div>
 
-      <div class="card">
-        <h3>MIFARE Ultralight C (3DES Auth 0x1A)</h3>
+    <!-- 7. MIFARE Ultralight C (3DES Auth 0x1A) -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_ulc')" :aria-expanded="Boolean(cloneCardsOpen['clone_ulc'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">7. MIFARE Ultralight C (3DES Auth <code>0x1A</code>)</span>
+          <span class="lab-head-sub">Authenticate Ultralight C with 2-key 3DES-CBC and update pages 44-47 key and AUTH0/AUTH1 settings</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_ulc'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_ulc']">
         <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
           <b>Safety Warning:</b> Writing a new 16-byte 3DES key to pages 44-47 with <code>AUTH0 &lt; 48</code> will permanently lock out protected pages if the key is lost.
         </div>
-        <div class="field">
-          <label class="tip-label" title="16-byte (32 hex char) 2-key 3DES key used for Ultralight C 0x1A mutual authentication. Default NXP key is 49454D4B41455242214E4143554F5946.">Current 3DES Key (32 hex)</label>
-          <input type="text" x-model="ulcForm.keyHex" class="mono">
+        <div class="grid2" style="gap:10px">
+          <div class="field">
+            <label class="tip-label" title="16-byte (32 hex char) 2-key 3DES key used for Ultralight C 0x1A mutual authentication. Default NXP key is 49454D4B41455242214E4143554F5946.">Current 3DES Key (32 hex)</label>
+            <input type="text" x-model="ulcForm.keyHex" class="mono">
+          </div>
+          <div class="field">
+            <label class="tip-label" title="New 16-byte 3DES key written to Ultralight C pages 44-47.">New 3DES Key (32 hex)</label>
+            <input type="text" x-model="ulcForm.newKeyHex" class="mono">
+          </div>
         </div>
         <label class="row" style="margin-bottom:10px;font-size:12.5px" title="When checked, Read and Write automatically perform 3DES 0x1A authentication with the key above."><input type="checkbox" x-model="ulcForm.activeForReadWrite"> Use 3DES key automatically on Read &amp; Write</label>
-        <div class="field">
-          <label class="tip-label" title="New 16-byte 3DES key written to Ultralight C pages 44-47.">New 3DES Key (32 hex)</label>
-          <input type="text" x-model="ulcForm.newKeyHex" class="mono">
-        </div>
-        <div class="row">
+        <div class="row" style="margin-bottom:10px">
           <div class="field" style="flex:1"><label class="tip-label" title="First page requiring 3DES auth (4-47; 48 disables auth).">AUTH0 Page</label><input type="number" x-model.number="ulcForm.auth0" min="3" max="48"></div>
           <div class="field" style="flex:1"><label class="tip-label" title="0 = Read & Write require auth; 1 = Write-only requires auth.">AUTH1 Mode</label><select x-model.number="ulcForm.auth1"><option value="0">0 - Read &amp; Write</option><option value="1">1 - Write-Only</option></select></div>
         </div>
-        <button class="btn-primary" @click="setUltralightCKey()" :disabled="!connected || busy">Update Ultralight C Key &amp; AUTH</button>
+        <button class="btn-primary" @click="setUltralightCKey()" :disabled="!connected || busy" title="Authenticate with the current 3DES key and write the new 16-byte key + AUTH0/AUTH1 pages.">Update Ultralight C Key &amp; AUTH</button>
       </div>
     </div>
 
-    <!-- Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
-    <div class="card">
-      <h3>Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer &amp; Raw Block Editor</h3>
-      <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red);font-size:12px">
-        <b>Tag Damage Warning:</b> Writing Block 0 to an OTP FUID card or an incompatible card, or writing corrupt access bits to a sector trailer, can <b>permanently brick the card</b>. BCC is auto-calculated for Block 0.
+    <!-- 8. Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_magic')" :aria-expanded="Boolean(cloneCardsOpen['clone_magic'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">8. Magic Card (Gen1a / Gen2 CUID) Block 0 Writer &amp; Raw Block Editor</span>
+          <span class="lab-head-sub">Probe/dump Gen1a backdoor, write Block 0 with auto-BCC, 1-click full 1K clone, or write any MIFARE Classic block</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_magic'] ? '−' : '+'"></span>
       </div>
-      <div class="grid2" style="gap:10px">
-        <div class="field">
-          <label class="tip-label" title="Gen2 (CUID/FUID) accepts standard MIFARE Auth + Write to Block 0. Gen1a (Chinese Magic) uses raw 7-bit 0x40 + 8-bit 0x43 CIU backdoor commands with CRC disabled.">Magic Card Type</label>
-          <select x-model="magicForm.mode">
-            <option value="gen2">Gen2 (CUID) - Standard Key A Auth + Block 0 Write</option>
-            <option value="gen1a">Gen1a (Backdoor) - 7-bit 0x40 + 0x43 CIU Unlock</option>
-          </select>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_magic']">
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red);font-size:12px">
+          <b>Tag Damage Warning:</b> Writing Block 0 to an OTP FUID card or an incompatible card, or writing corrupt access bits to a sector trailer, can <b>permanently brick the card</b>. BCC is auto-calculated for Block 0.
         </div>
-        <div class="field">
-          <label class="tip-label" title="New 4-byte UID (8 hex chars). The 5th byte (BCC = UID0 XOR UID1 XOR UID2 XOR UID3) is calculated automatically to prevent bricking the card.">New 4-Byte UID (8 hex)</label>
-          <input type="text" x-model="magicForm.uidHex" class="mono" placeholder="01020304">
-        </div>
-        <div class="row" style="gap:10px">
-          <div class="field" style="flex:1">
-            <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K.">SAK (2 hex)</label>
-            <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08">
+        <div class="grid2" style="gap:10px">
+          <div class="field">
+            <label class="tip-label" title="Gen2 (CUID/FUID) accepts standard MIFARE Auth + Write to Block 0. Gen1a (Chinese Magic) uses raw 7-bit 0x40 + 8-bit 0x43 CIU backdoor commands with CRC disabled.">Magic Card Type</label>
+            <select x-model="magicForm.mode">
+              <option value="gen2">Gen2 (CUID) - Standard Key A Auth + Block 0 Write</option>
+              <option value="gen1a">Gen1a (Backdoor) - 7-bit 0x40 + 0x43 CIU Unlock</option>
+            </select>
           </div>
-          <div class="field" style="flex:1">
-            <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = MIFARE Classic 1K, 0200 = MIFARE Classic 4K.">ATQA (4 hex)</label>
-            <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400">
+          <div class="field">
+            <label class="tip-label" title="New 4-byte UID (8 hex chars). The 5th byte (BCC = UID0 XOR UID1 XOR UID2 XOR UID3) is calculated automatically to prevent bricking the card.">New 4-Byte UID (8 hex)</label>
+            <input type="text" x-model="magicForm.uidHex" class="mono" placeholder="01020304">
+          </div>
+          <div class="row" style="gap:10px">
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K.">SAK (2 hex)</label>
+              <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08">
+            </div>
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = MIFARE Classic 1K, 0200 = MIFARE Classic 4K.">ATQA (4 hex)</label>
+              <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400">
+            </div>
+          </div>
+          <div class="field" x-show="magicForm.mode === 'gen2'">
+            <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 (CUID) cards. Default is FFFFFFFFFFFF.">Sector 0 Key A (12 hex)</label>
+            <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF">
           </div>
         </div>
-        <div class="field" x-show="magicForm.mode === 'gen2'">
-          <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 (CUID) cards. Default is FFFFFFFFFFFF.">Sector 0 Key A (12 hex)</label>
-          <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF">
+        <div class="row" style="margin-top:8px;margin-bottom:14px">
+          <button class="btn-blue" @click="probeGen1a()" :disabled="!connected || busy" title="Send the 7-bit 0x40 + 0x43 CIU backdoor sequence to test whether the card on the reader is a Gen1a Magic Card.">Probe Gen1a Backdoor</button>
+          <button class="btn-sm" @click="dumpGen1aBackdoor()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) of a Gen1a Magic Card without needing sector keys and open it in the Read tab.">Dump 1K via Gen1a Backdoor</button>
+          <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
+          <button class="btn-danger" @click="cloneFullMagic1k()" :disabled="!connected || busy || !lastTag" title="Clone the entire loaded MIFARE Classic 1K dump (Block 0 UID + all 64 blocks) onto a Gen1a or Gen2 Magic Card in one click.">Clone Full 1K to Magic Card</button>
         </div>
-      </div>
-      <div class="row" style="margin-top:8px;margin-bottom:14px">
-        <button class="btn-blue" @click="probeGen1a()" :disabled="!connected || busy" title="Send the 7-bit 0x40 + 0x43 CIU backdoor sequence to test whether the card on the reader is a Gen1a Magic Card.">Probe Gen1a Backdoor</button>
-        <button class="btn-sm" @click="dumpGen1aBackdoor()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) of a Gen1a Magic Card without needing sector keys and open it in the Read tab.">Dump 1K via Gen1a Backdoor</button>
-        <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
-        <button class="btn-danger" @click="cloneFullMagic1k()" :disabled="!connected || busy || !lastTag" title="Clone the entire loaded MIFARE Classic 1K dump (Block 0 UID + all 64 blocks) onto a Gen1a or Gen2 Magic Card in one click.">Clone Full 1K to Magic Card</button>
-      </div>
-      <div style="border-top:1px solid var(--border);padding-top:12px">
-        <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B or Gen1a Backdoor)</div>
-        <div class="row" style="gap:8px;flex-wrap:wrap">
-          <input type="number" x-model.number="mfcBlockForm.block" min="1" max="255" style="width:78px" title="Target block number (1-63 for 1K, 1-255 for 4K). Sector trailers require extra confirmation.">
-          <input type="text" x-model="mfcBlockForm.hex" class="mono" style="flex:1;min-width:240px" placeholder="16-byte block data (32 hex chars)" title="Exact 16 bytes (32 hex chars) to write to the target block.">
-          <input type="text" x-model="mfcBlockForm.keyHex" x-show="!mfcBlockForm.useGen1a" class="mono" style="width:130px" placeholder="Key (12 hex)" title="6-byte authentication key (12 hex chars).">
-          <select x-model="mfcBlockForm.keyType" x-show="!mfcBlockForm.useGen1a" style="width:80px"><option value="A">Key A</option><option value="B">Key B</option></select>
-          <label class="row" style="font-size:12px" title="Bypass sector authentication using the Gen1a 7-bit 0x40/0x43 CIU backdoor."><input type="checkbox" x-model="mfcBlockForm.useGen1a"> Gen1a Backdoor</label>
-          <button class="btn-sm btn-primary" @click="writeMifareBlockAction()" :disabled="!connected || busy">Write Block</button>
+        <div style="border-top:1px solid var(--border);padding-top:12px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B or Gen1a Backdoor)</div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input type="number" x-model.number="mfcBlockForm.block" min="1" max="255" style="width:78px" title="Target block number (1-63 for 1K, 1-255 for 4K). Sector trailers require extra confirmation.">
+            <input type="text" x-model="mfcBlockForm.hex" class="mono" style="flex:1;min-width:240px" placeholder="16-byte block data (32 hex chars)" title="Exact 16 bytes (32 hex chars) to write to the target block.">
+            <input type="text" x-model="mfcBlockForm.keyHex" x-show="!mfcBlockForm.useGen1a" class="mono" style="width:130px" placeholder="Key (12 hex)" title="6-byte authentication key (12 hex chars).">
+            <select x-model="mfcBlockForm.keyType" x-show="!mfcBlockForm.useGen1a" style="width:80px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
+            <label class="row" style="font-size:12px" title="Bypass sector authentication using the Gen1a 7-bit 0x40/0x43 CIU backdoor."><input type="checkbox" x-model="mfcBlockForm.useGen1a"> Gen1a Backdoor</label>
+            <button class="btn-sm btn-primary" @click="writeMifareBlockAction()" :disabled="!connected || busy" title="Write these 16 bytes to the target MIFARE Classic block.">Write Block</button>
+          </div>
         </div>
       </div>
     </div>
 
-    <!-- Visual MIFARE Classic Sector Trailer Calculator + EV1/I2C + DESFire/424 SUN -->
-    <div class="grid2">
-      <div class="card">
-        <h3>MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3)</h3>
+    <!-- 9. MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3) -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_trailer')" :aria-expanded="Boolean(cloneCardsOpen['clone_trailer'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">9. MIFARE Classic Sector Trailer Access-Bits Calculator (<code>C1/C2/C3</code>)</span>
+          <span class="lab-head-sub">Visually compute valid inverted C1/C2/C3 access bytes, Key A/B, and GPB for MIFARE Classic sector trailers</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_trailer'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_trailer']">
         <div class="grid2" style="gap:8px">
           <div class="field"><label class="tip-label" title="6-byte Key A (12 hex chars) stored in bytes 0..5 of the sector trailer.">Key A (12 hex)</label><input type="text" x-model="trailerCalc.keyA" class="mono"></div>
           <div class="field"><label class="tip-label" title="6-byte Key B (12 hex chars) stored in bytes 10..15 of the sector trailer.">Key B (12 hex)</label><input type="text" x-model="trailerCalc.keyB" class="mono"></div>
@@ -1039,17 +1119,26 @@
         </div>
         <div class="row" style="margin-top:8px">
           <input type="text" x-model="trailerCalc.gpb" class="mono" style="width:72px" title="General Purpose Byte (Byte 9, e.g. 69 factory, C1 MAD1, 40 NDEF).">
-          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()">Copy to Block Writer</button>
-          <button class="btn-sm" @click="copyText(computedTrailerHex())">Copy Hex</button>
+          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()" title="Copy this 16-byte trailer into the Raw Block Writer in card #8 and open it.">Copy to Block Writer</button>
+          <button class="btn-sm" @click="copyText(computedTrailerHex())" title="Copy the computed 16-byte sector trailer hex to clipboard.">Copy Hex</button>
         </div>
       </div>
+    </div>
 
-      <div class="card">
-        <h3>Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</h3>
+    <!-- 10. Ultralight EV1 Multi-Counters & NTAG I2C Plus Sector Select -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_ev1_i2c')" :aria-expanded="Boolean(cloneCardsOpen['clone_ev1_i2c'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">10. Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</span>
+          <span class="lab-head-sub">Read/increment EV1 3x 24-bit counters &amp; tearing flags (0x39/0xA5/0x3E) and switch NTAG I2C Plus sectors (0xC2)</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_ev1_i2c'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_ev1_i2c']">
         <div class="row" style="margin-bottom:10px">
           <button class="btn-sm btn-blue" @click="readEv1Counters()" :disabled="!connected || busy" title="Read all three 24-bit one-way counters (READ_CNT 0x39) and tearing flags (CHECK_TEARING_EVENT 0x3E).">Read EV1 Counters &amp; Tearing</button>
-          <select x-model.number="ev1IncrIdx" style="width:95px"><option value="0">Cnt #0</option><option value="1">Cnt #1</option><option value="2">Cnt #2</option></select>
-          <input type="number" x-model.number="ev1IncrDelta" min="1" max="1000" style="width:75px">
+          <select x-model.number="ev1IncrIdx" style="width:95px" title="Select Ultralight EV1 counter index (0, 1, or 2)."><option value="0">Cnt #0</option><option value="1">Cnt #1</option><option value="2">Cnt #2</option></select>
+          <input type="number" x-model.number="ev1IncrDelta" min="1" max="1000" style="width:75px" title="Positive increment amount (1-1000) for one-way INCR_CNT (0xA5).">
           <button class="btn-sm btn-danger" @click="incrEv1Counter()" :disabled="!connected || busy" title="One-way INCR_CNT (0xA5): counters cannot be decremented.">+ Incr</button>
         </div>
         <div class="kv" x-show="ev1Counters" style="margin-bottom:10px">
@@ -1060,23 +1149,31 @@
         <div style="border-top:1px solid var(--border);padding-top:10px">
           <div style="font-size:12px;font-weight:700;margin-bottom:6px">NTAG I2C Plus (NT3H2111 / NT3H2211) Sector Select (0xC2)</div>
           <div class="row">
-            <select x-model.number="i2cSector" style="flex:1"><option value="0">Sector 0 (User Memory + Config)</option><option value="1">Sector 1 (2K Extended Memory)</option><option value="3">Sector 3 (Register / SRAM Access)</option></select>
-            <button class="btn-sm btn-primary" @click="selectI2cSector()" :disabled="!connected || busy">Select Sector</button>
+            <select x-model.number="i2cSector" style="flex:1" title="Select NTAG I2C Plus memory sector (0 = User/Config, 1 = Extended 2K, 3 = Register/SRAM)."><option value="0">Sector 0 (User Memory + Config)</option><option value="1">Sector 1 (2K Extended Memory)</option><option value="3">Sector 3 (Register / SRAM Access)</option></select>
+            <button class="btn-sm btn-primary" @click="selectI2cSector()" :disabled="!connected || busy" title="Send NTAG I2C Plus SECTOR_SELECT (0xC2) to switch active memory bank.">Select Sector</button>
           </div>
         </div>
       </div>
     </div>
 
-    <!-- DESFire AES-128 Auth / File R/W & NTAG 424 DNA SUN Verifier -->
-    <div class="grid2">
-      <div class="card">
-        <h3>MIFARE DESFire AES-128 Auth &amp; File Read / Write</h3>
+    <!-- 11. MIFARE DESFire Auth (AES / 3DES / DES) & File / Value R/W -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_desfire')" :aria-expanded="Boolean(cloneCardsOpen['clone_desfire'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">11. MIFARE DESFire Auth (AES / 3DES / DES) &amp; File / Value R/W</span>
+          <span class="lab-head-sub">Authenticate DESFire EV1/2/3 applications (0xAA/0x1A/0x0A) and read/write files (0xBD/0x3D) or Value Files (0x6C)</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_desfire'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_desfire']">
         <div class="grid2" style="gap:8px">
           <div class="field"><label class="tip-label" title="3-byte (6 hex char) DESFire Application ID to select via 0x5A (000000 = PICC Master Application).">AID (3B / 6 hex)</label><input type="text" x-model="dfForm.aidHex" class="mono"></div>
-          <div class="field"><label class="tip-label" title="Key Number (0-13) for AuthenticateAES (0xAA), and File ID (0-31) for ReadData (0xBD) / WriteData (0x3D).">Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="DESFire Key Number (0-13)."><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="DESFire File ID (0-31)."></div></div>
+          <div class="field"><label class="tip-label" title="Key Number (0-13) for Authenticate (0xAA/0x1A/0x0A), and File ID (0-31) for ReadData (0xBD) / WriteData (0x3D) / GetValue (0x6C).">Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="DESFire Key Number (0-13)."><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="DESFire File ID (0-31)."></div></div>
         </div>
-        <div class="field"><label class="tip-label" title="16-byte (32 hex char) AES-128 key for AuthenticateAES (0xAA + 0xAF). Factory default is 32 zeros.">AES-128 Key (16B / 32 hex)</label><input type="text" x-model="dfForm.keyHex" class="mono"></div>
-        <div class="field"><label class="tip-label" title="Raw hex payload to write into the selected DESFire Standard/Backup file at offset 0 via WriteData (0x3D).">Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload"></div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" title="16-byte (32 hex char) AES-128 or 2K3DES key (or 8-byte / 16 hex Legacy DES key). Factory default is all zeros.">Key Hex (16B AES/3DES or 8B DES)</label><input type="text" x-model="dfForm.keyHex" class="mono"></div>
+          <div class="field"><label class="tip-label" title="Raw hex payload to write into the selected DESFire Standard/Backup file at offset 0 via WriteData (0x3D).">Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload"></div>
+        </div>
         <div class="row" style="flex-wrap:wrap;gap:6px">
           <button class="btn-sm btn-blue" @click="runDesfireOp('auth')" :disabled="!connected || busy" title="Perform DESFire AES-128 mutual authentication (0xAA + 0xAF) and derive the 16-byte session key.">Auth AES (0xAA)</button>
           <button class="btn-sm" @click="runDesfireOp('auth_3des')" :disabled="!connected || busy" title="Perform DESFire ISO 2K3DES mutual authentication (0x1A + 0xAF) for legacy EV1 systems.">Auth 3DES (0x1A)</button>
@@ -1087,9 +1184,18 @@
         </div>
         <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="dfResult" x-text="dfResult"></div>
       </div>
+    </div>
 
-      <div class="card">
-        <h3>NTAG 424 DNA SUN (Verify &amp; SDM ChangeFileSettings 0x5F)</h3>
+    <!-- 12. NTAG 424 DNA SUN Verifier & SDM ChangeFileSettings (0x5F) -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_ntag424')" :aria-expanded="Boolean(cloneCardsOpen['clone_ntag424'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">12. NTAG 424 DNA SUN Verifier &amp; SDM <code>ChangeFileSettings (0x5F)</code></span>
+          <span class="lab-head-sub">Decrypt SUN PICCData + verify truncated AES-CMAC locally, and configure File 02 SDM mirroring (0x5F)</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_ntag424'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_ntag424']">
         <div class="grid2" style="gap:8px">
           <div class="field"><label class="tip-label" title="16-byte (32 hex char) encrypted PICCData mirrored in the NTAG 424 DNA SUN URL query parameter (e.g. picc_data=...).">PICCData Hex (32 hex)</label><input type="text" x-model="sunForm.piccDataHex" class="mono" placeholder="From SUN URL param"></div>
           <div class="field"><label class="tip-label" title="Optional 8-byte (16 hex char) truncated AES-CMAC from the SUN URL (e.g. cmac=...).">CMAC Hex (16 hex, opt.)</label><input type="text" x-model="sunForm.cmacHex" class="mono" placeholder="8-byte truncated CMAC"></div>
@@ -1109,29 +1215,37 @@
             <input type="number" x-model.number="sdmCfgForm.sdmMacOffset" min="0" max="256" style="width:68px" title="SDMMACOffset in NDEF file (bytes).">
           </div>
           <div class="kv mono muted" style="font-size:11px;margin-bottom:6px;word-break:break-all" x-text="'0x5F Payload: ' + sdmPreviewHex()"></div>
-          <button class="btn-sm btn-danger" @click="applyNtag424Sdm()" :disabled="!connected || busy" title="Authenticate with the DESFire AES key on the left and send NTAG 424 DNA ChangeFileSettings (0x5F) for File 02.">Write NTAG 424 SDM Settings (0x5F)</button>
+          <button class="btn-sm btn-danger" @click="applyNtag424Sdm()" :disabled="!connected || busy" title="Authenticate with the DESFire AES key in card #11 and send NTAG 424 DNA ChangeFileSettings (0x5F) for File 02.">Write NTAG 424 SDM Settings (0x5F)</button>
         </div>
       </div>
     </div>
 
-    <!-- Optional #3: Offline ICAO 9303 ePassport MRZ BAC Key Derivation & Mutual Auth -->
-    <div class="card">
-      <h3>ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation &amp; Verification</h3>
-      <p class="muted" style="margin-top:0;font-size:12px">100% offline ICAO Doc 9303 Part 11 BAC (SHA-1 + 3DES parity + Retail MAC). Enter your own passport or test eMRTD printed MRZ fields to verify check digits, derive <code>K_enc</code> / <code>K_mac</code> locally, or test BAC mutual authentication (<code>00 84</code> / <code>00 82</code>) with zero network transmission.</p>
-      <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
-        <div class="field" style="flex:1;min-width:150px;margin:0"><label class="tip-label" title="9-character passport/document number from MRZ line 2 (padded with < automatically).">Document # (up to 9 chars)</label><input type="text" x-model="bacForm.docNumber" class="mono" placeholder="L898902C<"></div>
-        <div class="field" style="width:130px;margin:0"><label class="tip-label" title="Date of birth in YYMMDD format from MRZ line 2.">DOB (YYMMDD)</label><input type="text" x-model="bacForm.dob" class="mono" placeholder="690806"></div>
-        <div class="field" style="width:130px;margin:0"><label class="tip-label" title="Document expiry date in YYMMDD format from MRZ line 2.">Expiry (YYMMDD)</label><input type="text" x-model="bacForm.expiry" class="mono" placeholder="940623"></div>
+    <!-- 13. ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation & Verification -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_bac')" :aria-expanded="Boolean(cloneCardsOpen['clone_bac'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">13. ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation &amp; Verification</span>
+          <span class="lab-head-sub">Compute MRZ check digits, derive 3DES K_enc/K_mac offline (Doc 9303 Part 11), and test BAC mutual auth (00 84 / 00 82)</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_bac'] ? '−' : '+'"></span>
       </div>
-      <div class="row" style="gap:6px;flex-wrap:wrap">
-        <button class="btn-sm btn-blue" @click="deriveBacKeysOffline()" title="Compute ICAO 9303 MRZ check digits and derive 16-byte odd-parity 3DES K_enc and K_mac completely offline.">Derive BAC Keys Offline</button>
-        <button class="btn-sm btn-primary" @click="runBacAuthOffline()" :disabled="!connected || busy" title="Run SELECT eMRTD -> GET CHALLENGE (00 84) -> EXTERNAL AUTHENTICATE (00 82) with Retail MAC against a lab-owned ePassport on the reader.">Test BAC Mutual Auth on Card</button>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_bac']">
+        <p class="muted" style="margin-top:0;font-size:12px">100% offline ICAO Doc 9303 Part 11 BAC (SHA-1 + 3DES parity + Retail MAC). Enter your own passport or test eMRTD printed MRZ fields to verify check digits, derive <code>K_enc</code> / <code>K_mac</code> locally, or test BAC mutual authentication (<code>00 84</code> / <code>00 82</code>) with zero network transmission.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div class="field" style="flex:1;min-width:150px;margin:0"><label class="tip-label" title="9-character passport/document number from MRZ line 2 (padded with < automatically).">Document # (up to 9 chars)</label><input type="text" x-model="bacForm.docNumber" class="mono" placeholder="L898902C<"></div>
+          <div class="field" style="width:130px;margin:0"><label class="tip-label" title="Date of birth in YYMMDD format from MRZ line 2.">DOB (YYMMDD)</label><input type="text" x-model="bacForm.dob" class="mono" placeholder="690806"></div>
+          <div class="field" style="width:130px;margin:0"><label class="tip-label" title="Document expiry date in YYMMDD format from MRZ line 2.">Expiry (YYMMDD)</label><input type="text" x-model="bacForm.expiry" class="mono" placeholder="940623"></div>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button class="btn-sm btn-blue" @click="deriveBacKeysOffline()" title="Compute ICAO 9303 MRZ check digits and derive 16-byte odd-parity 3DES K_enc and K_mac completely offline.">Derive BAC Keys Offline</button>
+          <button class="btn-sm btn-primary" @click="runBacAuthOffline()" :disabled="!connected || busy" title="Run SELECT eMRTD -> GET CHALLENGE (00 84) -> EXTERNAL AUTHENTICATE (00 82) with Retail MAC against a lab-owned ePassport on the reader.">Test BAC Mutual Auth on Card</button>
+        </div>
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="bacDerived">
+          <div x-text="bacDerived ? ('MRZ_info: ' + bacDerived.mrzInfo + '  (Check digits: doc=' + bacDerived.checkDigits.doc + ', dob=' + bacDerived.checkDigits.dob + ', exp=' + bacDerived.checkDigits.expiry + ')') : ''"></div>
+          <div x-text="bacDerived ? ('K_enc: ' + bacDerived.kEncHex + '  |  K_mac: ' + bacDerived.kMacHex) : ''"></div>
+        </div>
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px;border-left:3px solid var(--green)" x-show="bacAuthResult" x-text="bacAuthResult ? ('BAC AUTHENTICATED · RND.IC: ' + bacAuthResult.rndIcHex + ' · Session KS_enc: ' + bacAuthResult.ksEncHex.slice(0,16) + '…') : ''"></div>
       </div>
-      <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="bacDerived">
-        <div x-text="bacDerived ? ('MRZ_info: ' + bacDerived.mrzInfo + '  (Check digits: doc=' + bacDerived.checkDigits.doc + ', dob=' + bacDerived.checkDigits.dob + ', exp=' + bacDerived.checkDigits.expiry + ')') : ''"></div>
-        <div x-text="bacDerived ? ('K_enc: ' + bacDerived.kEncHex + '  |  K_mac: ' + bacDerived.kMacHex) : ''"></div>
-      </div>
-      <div class="kv mono" style="margin-top:8px;font-size:11.5px;border-left:3px solid var(--green)" x-show="bacAuthResult" x-text="bacAuthResult ? ('BAC AUTHENTICATED · RND.IC: ' + bacAuthResult.rndIcHex + ' · Session KS_enc: ' + bacAuthResult.ksEncHex.slice(0,16) + '…') : ''"></div>
     </div>
   </div>
 

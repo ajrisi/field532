@@ -150,6 +150,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.
 
 ### Clone & Other Tab
+Organized as **13 full-width collapsible cards** (**#1 Clone / Duplicate** and **#2 Erase / Format** open by default, with **Expand All / Collapse All** controls):
 * **Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
 * **Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
 * **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
