@@ -63,7 +63,7 @@
   <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="21 RF, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'" title="Send manual PN532 commands, ISO 7816-4 APDUs, raw CIU ISO 14443-A frames, multi-step protocol sequences with assertions, and NDEF boundary QA vectors.">Terminal</button>
-  <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'" title="Live human-readable interaction log with raw TX/RX hex bytes, latency, JSON export, and binary Wireshark .pcap capture export.">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'" title="Live human-readable interaction log with raw TX/RX hex bytes, latency, JSON export, and binary Wireshark .pcap capture export.">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px;min-width:28px;justify-content:center;font-variant-numeric:tabular-nums"></span></button>
   <button class="tab" :class="tab==='readme' && 'active'" @click="openReadmeTab()" title="Offline in-app documentation rendered directly from README.md.">README</button>
 </div>
 
@@ -102,9 +102,12 @@
         </div>
       </h3>
 
-      <template x-if="!lastTag">
+      <template x-if="!lastTag && !multiTargets.length">
         <div class="muted" style="padding:28px 0;text-align:center">
-          Connect your PN532 (or switch to <b>Simulator Mode</b> to try it immediately), tap a tag, and click <b>Tap &amp; Read Tag</b>.
+          <span x-show="!connected">Connect your PN532 (or switch to <b>Simulator Mode</b> to try it immediately), tap a tag, and click <b>Tap &amp; Read Tag</b>.</span>
+          <span x-show="connected && busy" style="color:var(--accent);font-weight:600">◉ Waiting for tag - hold an NFC tag or card against the PN532 reader…</span>
+          <span x-show="connected && !busy && autoRead" style="color:var(--green);font-weight:600">● Auto-Scan active - place any NFC tag or card on the PN532 reader to scan automatically.</span>
+          <span x-show="connected && !busy && !autoRead">PN532 connected and ready - place a tag on the reader and click <b>Tap &amp; Read Tag</b> (or enable <b>Auto-Scan</b>).</span>
         </div>
       </template>
 
@@ -118,6 +121,7 @@
             <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
             <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
             <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)')" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
+            <span class="pill pill-amber" x-show="multiTargets.length > 1" x-text="'⚠ ' + multiTargets.length + ' Tags Detected'" title="Multiple contactless tags were detected on the antenna coil at the same time. Details for Tg #1 are shown below."></span>
             <span style="flex:1"></span>
             <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
             <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected">Emulate</button>
@@ -139,14 +143,6 @@
             <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label"><span class="tip-label" title="Hardware 24-bit one-way NFC tap counter (NTAG21x READ_CNT 0x39). Automatically increments by +1 on each RF field tap when enabled.">NFC Tap Counter</span></div><div class="kv-val" x-text="lastTag.counter"></div></div>
           </div>
 
-          <!-- Multi-Tag Anti-Collision Results -->
-          <div class="kv" style="margin-top:12px" x-show="multiTargets.length">
-            <div class="kv-label">Multi-Tag Anti-Collision Scan (<span x-text="multiTargets.length"></span> ISO 14443-A target(s))</div>
-            <template x-for="mt in multiTargets" :key="mt.tg">
-              <div class="mono" style="font-size:12px" x-text="'Tg #' + mt.tg + ' · UID: ' + mt.uid + ' · ATQA: ' + mt.atqa + ' · SAK: ' + mt.sak"></div>
-            </template>
-          </div>
-
           <!-- Tag Diff Result -->
           <div class="kv" style="margin-top:12px" x-show="tagDiff">
             <div class="kv-label">Tag Diff (<span x-text="compareTag ? compareTag.uid : ''"></span> vs <span x-text="lastTag.uid"></span>)</div>
@@ -157,6 +153,17 @@
           </div>
         </div>
       </template>
+
+      <!-- Multi-Tag Anti-Collision Results (auto-shown when 2+ tags detected, or whenever Multi-Tag (2) is clicked) -->
+      <div class="kv" :class="multiTargets.length > 1 ? 'multi-tag-warn' : ''" style="margin-top:12px" x-show="multiTargets.length > 0">
+        <div class="kv-label" x-text="multiTargets.length > 1 ? ('Multiple Tags Detected on Coil (' + multiTargets.length + ' targets - click a tag below to read & display it)') : ('Multi-Tag Anti-Collision Scan (' + multiTargets.length + ' ISO 14443-A target - click to read)')"></div>
+        <template x-for="mt in multiTargets" :key="mt.uid_compact || mt.tg">
+          <button type="button" class="multi-tag-row mono" :class="(lastTag && lastTag.uid_compact === mt.uid_compact) ? 'active' : ''" @click="readMultiTarget(mt)" :disabled="!connected || busy" :title="'Click to select and read Tg #' + mt.tg + ' (UID ' + mt.uid + ')'">
+            <span x-text="'Tg #' + mt.tg + ' · UID: ' + mt.uid + ' · ATQA: ' + mt.atqa + ' · SAK: ' + mt.sak"></span>
+            <span class="pill" :class="(lastTag && lastTag.uid_compact === mt.uid_compact) ? 'pill-blue' : 'pill-amber'" x-text="(lastTag && lastTag.uid_compact === mt.uid_compact) ? 'Viewing' : 'Click to Read'"></span>
+          </button>
+        </template>
+      </div>
     </div>
 
     <!-- MIFARE Classic 1K / 4K Sector & Directory Inspector Card -->

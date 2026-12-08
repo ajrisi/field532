@@ -1172,6 +1172,7 @@ describe('v1.1.0 Suite 9: MIFARE Tools, Crypto Primitives, ISO 14443-B & Multi-T
     const t = new MockPN532Transport(null);
     const origW = t.write.bind(t);
     const mem = new Uint8Array(128);
+    let multiMode = true;
     t.write = async (bytes) => {
       let p;
       try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
@@ -1179,7 +1180,7 @@ describe('v1.1.0 Suite 9: MIFARE Tools, Crypto Primitives, ISO 14443-B & Multi-T
       if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
         const maxTg = p.payload[1];
         const brTy = p.payload[2];
-        if (maxTg === 2 && brTy === 0x00) {
+        if (multiMode && maxTg === 2 && brTy === 0x00) {
           // Return 2 simultaneous ISO 14443-A targets
           const tg1 = concatBytes(new Uint8Array([0x01, 0x00, 0x44, 0x00, 0x04]), parseHex('11223344'));
           const tg2 = concatBytes(new Uint8Array([0x02, 0x00, 0x04, 0x08, 0x04]), parseHex('55667788'));
@@ -1222,6 +1223,7 @@ describe('v1.1.0 Suite 9: MIFARE Tools, Crypto Primitives, ISO 14443-B & Multi-T
     assert.equal(multi[0].uid_compact, '11223344');
     assert.equal(multi[1].uid_compact, '55667788');
 
+    multiMode = false;
     const w4b = await mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Type4B OK' }]);
     assert.ok(w4b.chip.includes('Type 4'));
     const r4b = await mgr.readTag();
@@ -3009,8 +3011,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.2, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.2');
+  it('enforces version 1.3.3, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.3');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 

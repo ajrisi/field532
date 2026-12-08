@@ -714,8 +714,10 @@ window.pn532App = function () {
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
           customKeys: this.customKeys,
           timeoutMs: silent ? 1500 : 8000,
+          resetRf: !silent,
         });
         this.lastTag = tag;
+        this.multiTargets = (tag.co_detected_targets && tag.co_detected_targets.length > 1) ? tag.co_detected_targets : [];
         this.readStegoDecrypted = '';
         this.emvPublicResult = null;
         this.felicaServiceResult = null;
@@ -727,7 +729,8 @@ window.pn532App = function () {
           const extra = tag.mifare
             ? `${tag.mifare.unlocked_sectors}/${tag.mifare.total_sectors} sectors unlocked, ${tag.records.length} record${tag.records.length === 1 ? '' : 's'}`
             : `${tag.records.length} record${tag.records.length === 1 ? '' : 's'}`;
-          this.notify(`Read ${tag.chip} (${extra})`);
+          const multiNote = this.multiTargets.length > 1 ? ` · ${this.multiTargets.length} tags on coil!` : '';
+          this.notify(`Read ${tag.chip} (${extra}${multiNote})`);
         }
         return tag;
       } catch (e) {
@@ -794,31 +797,70 @@ window.pn532App = function () {
       if (!this.autoRead) return;
       if (this._autoReadActive) return;
       this._autoReadActive = true;
-      let lastUid = '';
+      let lastPresentKey = '';
+      let idleTicks = 0;
+      let lowered = false;
       try {
+        // MxRtyPassiveActivation = 0x03 discovers BOTH stacked cards in ~42ms (0x00 stops after 1 card!)
+        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
         while (this.autoRead && this.connected) {
           if (!this.busy && !emulator.running && !this._hasActiveBackgroundLoop()) {
             try {
-              const t = await tags.readTag({
-                passwordHex: this.readPassword,
-                ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
-                customKeys: this.customKeys,
-                timeoutMs: 400,
-              });
-              if (t && (t.uid_compact !== lastUid || !this.lastTag)) {
-                lastUid = t.uid_compact;
-                this.lastTag = t;
-                this.inspectPinned = false;
-                this._initDefaultInspector(t);
-                this.notify(`Auto-read ${t.chip} (${t.uid})`, 'info');
+              let found = [];
+              try {
+                found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+              } catch {}
+              if (!found.length && idleTicks % 5 === 4) {
+                found = await tags.pollForTarget(280, { multiProtocol: true, maxTg: 1, manageRetries: false });
+              }
+              if (!found.length) {
+                lastPresentKey = '';
+                idleTicks++;
+              } else {
+                idleTicks = 0;
+                const uids = found.map((x) => fmtHex(x.uid).replace(/\s+/g, ''));
+                const presentKey = [...uids].sort().join(',');
+                const coTargets = found.length > 1
+                  ? found.map((x) => ({
+                    tg: x.tg,
+                    protocol: x.protocol || 'ISO14443-A',
+                    uid: fmtHex(x.uid),
+                    uid_compact: fmtHex(x.uid).replace(/\s+/g, ''),
+                    atqa: fmtHex(x.atqa),
+                    sak: `0x${(x.sak ?? 0).toString(16).toUpperCase().padStart(2, '0')}`,
+                  })).sort((a, b) => a.uid_compact.localeCompare(b.uid_compact))
+                  : [];
+                if (coTargets.length > 1) {
+                  this.multiTargets = coTargets;
+                }
+                const alreadyShowing = this.lastTag && uids.includes(this.lastTag.uid_compact);
+                if ((!alreadyShowing && presentKey !== lastPresentKey) || !this.lastTag) {
+                  // Pass already-selected targets directly into readTag (zero double-polling!)
+                  const t = await tags.readTag({
+                    passwordHex: this.readPassword,
+                    ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+                    customKeys: this.customKeys,
+                    preselectedTargets: found,
+                  });
+                  if (t) {
+                    lastPresentKey = presentKey;
+                    this.lastTag = t;
+                    this.multiTargets = coTargets.length > 1 ? coTargets : [];
+                    this.inspectPinned = false;
+                    this._initDefaultInspector(t);
+                    const multiNote = this.multiTargets.length > 1 ? ` · ${this.multiTargets.length} tags on coil!` : '';
+                    this.notify(`Auto-read ${t.chip} (${t.uid}${multiNote})`, 'info');
+                  }
+                }
               }
             } catch {
-              lastUid = '';
+              lastPresentKey = '';
             }
           }
-          await sleep(500);
+          await sleep(120);
         }
       } finally {
+        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
         this._autoReadActive = false;
       }
     },
@@ -1399,6 +1441,34 @@ window.pn532App = function () {
       try {
         this.multiTargets = await tags.scanMultiTargets();
         this.notify(`Multi-Tag Poll found ${this.multiTargets.length} ISO 14443-A target(s)`, 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async readMultiTarget(mt) {
+      if (!this.connected || this.busy || !mt) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const tag = await tags.readTag({
+          passwordHex: this.readPassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          customKeys: this.customKeys,
+          timeoutMs: 4000,
+          resetRf: true,
+          targetUidCompact: mt.uid_compact,
+        });
+        this.lastTag = tag;
+        if (tag.co_detected_targets && tag.co_detected_targets.length > 1) {
+          this.multiTargets = tag.co_detected_targets;
+        }
+        this.readStegoDecrypted = '';
+        this.emvPublicResult = null;
+        this.felicaServiceResult = null;
+        this.expandedRecords = {};
+        this.inspectPinned = false;
+        this._initDefaultInspector(tag);
+        if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
+        this.notify(`Viewing ${tag.chip} (UID ${tag.uid})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },

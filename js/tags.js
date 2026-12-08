@@ -234,32 +234,41 @@ export class TagManager {
    * For short timeouts (<= 800ms, e.g. Auto-Scan) performs a single snappy sweep.
    * For interactive clicks (e.g. 8000ms) repeatedly polls until a tag is tapped or deadline expires.
    */
-  async pollForTarget(timeoutMs = 8000, { multiProtocol = true, maxTg = 1 } = {}) {
+  async pollForTarget(timeoutMs = 8000, { multiProtocol = true, maxTg = 1, manageRetries = true } = {}) {
     const deadline = Date.now() + Math.max(250, timeoutMs);
     const singleShot = timeoutMs <= 800;
     const extraBrTy = multiProtocol ? [0x01, 0x02, 0x03, 0x04] : [];
+    // With MaxTg=2, MxRtyPassiveActivation=0x03 discovers BOTH stacked cards in ~42ms (0x00 stops after 1 card!)
+    let loweredRetries = false;
+    if (manageRetries && maxTg > 1) {
+      try { await this.drv.setMaxRetries(0x20, 0x01, 0x03); loweredRetries = true; } catch {}
+    }
 
-    while (true) {
-      const rem = deadline - Date.now();
-      const stepTimeout = Math.min(Math.max(rem, 300), 1200);
-      let targets = [];
-      try {
-        targets = await this.drv.inListPassiveTarget(maxTg, 0x00, new Uint8Array(0), stepTimeout);
-      } catch {}
-      if (targets.length) return targets;
+    try {
+      while (true) {
+        const rem = deadline - Date.now();
+        const stepTimeout = Math.min(Math.max(rem, 300), 1200);
+        let targets = [];
+        try {
+          targets = await this.drv.inListPassiveTarget(maxTg, 0x00, new Uint8Array(0), stepTimeout);
+        } catch {}
+        if (targets.length) return targets;
 
-      if (extraBrTy.length) {
-        for (const brTy of extraBrTy) {
-          if (!singleShot && Date.now() >= deadline) break;
-          try {
-            targets = await this.drv.inListPassiveTarget(maxTg, brTy, new Uint8Array(0), 300);
-            if (targets.length) return targets;
-          } catch {}
+        if (extraBrTy.length) {
+          for (const brTy of extraBrTy) {
+            if (!singleShot && Date.now() >= deadline) break;
+            try {
+              targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 250);
+              if (targets.length) return targets;
+            } catch {}
+          }
         }
-      }
 
-      if (singleShot || Date.now() >= deadline) return [];
-      await new Promise((r) => setTimeout(r, Math.min(80, Math.max(10, deadline - Date.now()))));
+        if (singleShot || Date.now() >= deadline) return [];
+        await new Promise((r) => setTimeout(r, Math.min(60, Math.max(10, deadline - Date.now()))));
+      }
+    } finally {
+      if (loweredRetries) await this.drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
     }
   }
 
@@ -468,19 +477,66 @@ export class TagManager {
     };
   }
 
-  async readTag({ passwordHex = '', ulcKeyHex = '', customKeys = [], timeoutMs = 8000 } = {}) {
-    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 1 });
+  async readTag({ passwordHex = '', ulcKeyHex = '', customKeys = [], timeoutMs = 8000, resetRf = false, preselectedTargets = null, targetUidCompact = '' } = {}) {
+    const coldRfReset = async () => {
+      try {
+        await this.drv.setRfField(false);
+        await new Promise((r) => setTimeout(r, 45));
+      } catch {}
+      finally {
+        await this.drv.setRfField(true).catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    };
+
+    let targets = Array.isArray(preselectedTargets) && preselectedTargets.length ? preselectedTargets : null;
+    if (!targets) {
+      if (resetRf) await coldRfReset();
+      targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 2 });
+    }
     if (!targets.length) throw new PN532Error('No NFC tag detected - place a tag on the reader and try again');
 
-    const t = targets[0];
+    // If caller clicked a specific UID from the Multi-Tag list, select that exact target (even if Tg #1/#2 order flipped)
+    let t = targets[0];
+    if (targetUidCompact) {
+      const want = String(targetUidCompact).replace(/\s+/g, '').toUpperCase();
+      const match = targets.find((x) => fmtHexCompact(x.uid) === want);
+      if (match) t = match;
+    }
+    // When 2+ ISO 14443-A cards are stacked, MaxTg=2 leaves Tg #1 in HALT (for Type 2 / Classic).
+    // Use PN532 native UID-targeted anti-collision (InListPassiveTarget MaxTg=1 with 4B/7B UID prefix)
+    // after a 45ms cold RF reset so ONLY the chosen card is active as tg=1 (~23ms on real hardware).
+    if ((targets.length > 1 || targetUidCompact) && (t.protocol || 'ISO14443-A') === 'ISO14443-A' && t.uid && t.uid.length >= 4) {
+      try {
+        await coldRfReset();
+        const initUid = t.uid.length === 7
+          ? new Uint8Array([0x88, t.uid[0], t.uid[1], t.uid[2]])
+          : t.uid.slice(0, 4);
+        const sel = await this.drv.inListPassiveTarget(1, 0x00, initUid, 400);
+        if (sel.length) t = sel[0];
+      } catch {
+        if (t.tg > 1) await this.drv.inSelect(t.tg).catch(() => {});
+      }
+    }
     const uid = t.uid || new Uint8Array(0);
     const sak = t.sak ?? 0;
+    const coDetected = targets.length > 1
+      ? targets.map((x) => ({
+        tg: x.tg,
+        protocol: x.protocol || 'ISO14443-A',
+        uid: fmtHex(x.uid),
+        uid_compact: fmtHexCompact(x.uid),
+        atqa: fmtHex(x.atqa),
+        sak: `0x${(x.sak ?? 0).toString(16).toUpperCase().padStart(2, '0')}`,
+      })).sort((a, b) => a.uid_compact.localeCompare(b.uid_compact))
+      : [];
     const result = {
       protocol: t.protocol || 'ISO14443-A',
       uid: fmtHex(uid),
       uid_compact: fmtHexCompact(uid),
       atqa: fmtHex(t.atqa),
       sak: `0x${sak.toString(16).toUpperCase().padStart(2, '0')}`,
+      co_detected_targets: coDetected,
       chip: t.protocol || 'ISO14443-A',
       family: 'unknown',
       user_bytes: 0,
@@ -1397,6 +1453,15 @@ export class TagManager {
   // --- Extended Multi-Protocol & Tag Spec Operations ---
 
   async scanMultiTargets(timeoutMs = 5000) {
+    // 45ms cold RF reset wakes any HALTed stacked cards back to IDLE before MaxTg=2 anti-collision
+    try {
+      await this.drv.setRfField(false);
+      await new Promise((r) => setTimeout(r, 45));
+    } catch {}
+    finally {
+      await this.drv.setRfField(true).catch(() => {});
+    }
+    await new Promise((r) => setTimeout(r, 15));
     const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false, maxTg: 2 });
     return targets.map((t) => ({
       tg: t.tg,
@@ -1405,7 +1470,7 @@ export class TagManager {
       uid_compact: fmtHexCompact(t.uid),
       atqa: fmtHex(t.atqa),
       sak: `0x${(t.sak ?? 0).toString(16).toUpperCase().padStart(2, '0')}`,
-    }));
+    })).sort((a, b) => a.uid_compact.localeCompare(b.uid_compact));
   }
 
   async formatMifareClassicNdef({ currentKeyHex = 'FFFFFFFFFFFF', keyBHex = 'FFFFFFFFFFFF' } = {}) {
