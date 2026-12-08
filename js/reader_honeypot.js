@@ -206,7 +206,7 @@ export function summarizeReaderPosture(sessions) {
 export function formatHoneypotReport(sessions) {
   const sum = summarizeReaderPosture(sessions);
   const lines = [
-    '=== Field532 Reader Interrogation & APDU Honeypot Report ===',
+    '=== Field532 External Reader Protocol & APDU Responder Report ===',
     `Generated: ${new Date().toISOString()}`,
     `Sessions Captured: ${sum.sessionCount} | Total APDUs: ${sum.totalApdus} | UID-Only Sessions: ${sum.uidOnlySessions}`,
     '',
@@ -296,7 +296,7 @@ export class ReaderHoneypot {
     this._stopRequested = false;
     this.running = true;
     this.drv.log.add(
-      `Started Reader Interrogator / APDU Honeypot (mode=${mode}, UID=08 ${fmtHex(this.uid3)}, ${this.rules.length} rule(s))`,
+      `Started External Reader Protocol Analyzer (mode=${mode}, UID=08 ${fmtHex(this.uid3)}, ${this.rules.length} rule(s))`,
       { level: 'emu', category: 'emulation' },
     );
     this._emit();
@@ -312,7 +312,7 @@ export class ReaderHoneypot {
       this._loopPromise = null;
     }
     this.running = false;
-    this.drv.log.add('Stopped Reader Interrogator / APDU Honeypot', { level: 'emu', category: 'emulation' });
+    this.drv.log.add('Stopped External Reader Protocol Analyzer', { level: 'emu', category: 'emulation' });
     this._emit();
     return this.status();
   }
@@ -358,7 +358,7 @@ export class ReaderHoneypot {
         };
         session.apdus.push(entry);
         this.drv.log.add(
-          `Honeypot #${session.id}: Reader sent ${info.insName} (${info.targetLabel}) -> replied ${entry.txHex}`,
+          `Reader Analyzer #${session.id}: Reader sent ${info.insName} (${info.targetLabel}) -> replied ${entry.txHex}`,
           { level: 'emu', category: 'emulation', rx: res.data, tx: reply },
         );
         this._emit();

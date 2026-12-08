@@ -212,7 +212,7 @@ window.pn532App = function () {
     honeypotState: { running: false, mode: 'audit_reject', uid: '08 53 20 01', sessions: [], summary: { sessionCount: 0, totalApdus: 0, uidOnlySessions: 0, probedTargets: [], findings: [] } },
     honeypotMode: 'audit_reject',
     honeypotUid: '532001',
-    honeypotRulesText: '# Scripted Mock Smartcard Rules (PREFIX_HEX -> REPLY_HEX)\n00A4040007D2760000850101 -> 9000\n9060 -> 04010112001A059100\n* -> 6A82',
+    honeypotRulesText: '# Scripted APDU Responder Rules (PREFIX_HEX -> REPLY_HEX)\n00A4040007D2760000850101 -> 9000\n9060 -> 04010112001A059100\n* -> 6A82',
     // Pillar 2: Forensic Case Workspace, Fleet Auditor, Sealed Bundles & Air-Gap Integrity
     caseMeta: { caseId: '', analyst: '', notes: '' },
     caseFleet: [],
@@ -1596,12 +1596,12 @@ window.pn532App = function () {
       this.autoRead = false;
       try {
         await honeypot.start({ mode: this.honeypotMode, uidHex: this.honeypotUid, rulesText: this.honeypotRulesText });
-        this.notify('Reader Interrogator / Honeypot active - present PN532 to a wall reader or phone', 'info');
+        this.notify('External Reader Protocol Analyzer active - present PN532 to an external reader or phone', 'info');
       } catch (e) { this.notify(e.message, 'err'); }
     },
     async stopReaderHoneypot() {
       await honeypot.stop();
-      this.notify('Reader Interrogator stopped', 'info');
+      this.notify('External Reader Protocol Analyzer stopped', 'info');
     },
     clearReaderHoneypot() {
       honeypot.clear();

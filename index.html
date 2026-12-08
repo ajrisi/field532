@@ -59,7 +59,7 @@
   <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags, MIFARE Classic 1K/4K, DESFire, EMV, FeliCa, FIDO2, OpenPGP, PIV, ePassport, HID SEOS, Calypso, and MIFARE Plus with bit-level Memory Explorer.">Read</button>
   <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 16 NFC Forum NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
-  <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the Reader Interrogator &amp; Programmable APDU Honeypot to audit external readers.">Emulate</button>
+  <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'" title="Send manual PN532 commands, ISO 7816-4 APDUs, raw CIU ISO 14443-A frames, multi-step protocol sequences with assertions, and NDEF boundary QA vectors.">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'" title="Live human-readable interaction log with raw TX/RX hex bytes, latency, JSON export, and binary Wireshark .pcap capture export.">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
@@ -681,7 +681,7 @@
 
   <!-- ==================== WRITE TAB ==================== -->
   <div x-show="tab==='write'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--accent);font-size:12.5px">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
       <b>Build &amp; Write Tags:</b> Compose any combination of all 16 NFC Forum NDEF record types (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
     </div>
     <div class="card">
@@ -815,8 +815,8 @@
 
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--amber);font-size:12.5px">
-      <b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES, and verify NTAG 424 DNA SUN signatures.
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+      <b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.
     </div>
     <div class="grid2">
       <div class="card">
@@ -1137,12 +1137,15 @@
 
   <!-- ==================== EMULATE TAB ==================== -->
   <div x-show="tab==='emulate'">
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+      <b>Tag Emulation &amp; Reader Protocol Analyzer:</b> Emulate a phone-scannable ISO 14443-4 Type 4 NDEF tag or custom FeliCa IDm/PMm target, or present the PN532 as an ISO 14443-4 target to capture, classify, and respond to <code>SELECT AID</code> and APDU sequences sent by external readers.
+    </div>
     <div class="card">
       <h3>
-        <span>NFC Forum Type 4 Tag Emulation (Phone-Scannable)</span>
-        <span class="pill" :class="emulation.running ? 'pill-green' : 'pill-amber'" x-text="emulation.running ? '◉ ACTIVE - Tap phone to PN532' : '○ Idle'"></span>
+        <span>NFC Forum Type 4 &amp; FeliCa Tag Emulation</span>
+        <span class="pill" :class="emulation.running ? 'pill-green' : 'pill-amber'" x-text="emulation.running ? '◉ ACTIVE - Present phone or reader to PN532' : '○ Idle'"></span>
       </h3>
-      <p class="muted" style="margin-top:0">Emulates a phone-scannable ISO 14443-4 NDEF Type 4 Tag. Read any tag or build records on the Write tab, start emulation, and tap an iPhone or Android phone to the PN532.</p>
+      <p class="muted" style="margin-top:0">Emulates a phone-scannable ISO 14443-4 NDEF Type 4 Tag or custom 8-byte FeliCa IDm/PMm target via <code>TgInitAsTarget</code>. Load NDEF data from the Read or Write tab, start emulation, and tap a phone or external reader to the PN532.</p>
       <div class="grid2">
         <div>
           <div class="field">
@@ -1187,22 +1190,22 @@
       </div>
     </div>
 
-    <!-- Pillar 1: Reader Interrogator & Programmable APDU Honeypot (Card -> Reader Auditing) -->
+    <!-- External Reader Protocol Analyzer & Programmable APDU Responder -->
     <div class="card">
       <h3>
-        <span>Reader Interrogator &amp; Programmable APDU Honeypot (Card -&gt; Reader Audit)</span>
-        <span class="pill" :class="honeypotState.running ? 'pill-green' : 'pill-amber'" x-text="honeypotState.running ? '◉ LISTENING - Present PN532 to Wall Reader / Phone' : '○ Idle'"></span>
+        <span>External Reader Protocol Analyzer &amp; Programmable APDU Responder</span>
+        <span class="pill" :class="honeypotState.running ? 'pill-green' : 'pill-amber'" x-text="honeypotState.running ? '◉ LISTENING - Present PN532 to External Reader' : '○ Idle'"></span>
       </h3>
-      <p class="muted" style="margin-top:0;font-size:12.5px"><b>How &amp; Why:</b> Audits the <b>reader</b> rather than the card. Presents the PN532 as an ISO 14443-4 smartcard (`TgInitAsTarget`) and captures every `SELECT AID`, DESFire command, or APDU an external door reader, kiosk, POS terminal, or smartphone sends. Detects UID-only access control downgrade behavior and reveals every protocol a reader probes.</p>
+      <p class="muted" style="margin-top:0;font-size:12.5px"><b>How &amp; Why:</b> Audits the <b>reader</b> rather than the card. Presents the PN532 as an ISO 14443-4 smartcard (<code>TgInitAsTarget</code>) and logs every <code>SELECT AID</code>, DESFire command, or APDU transmitted by an external access reader, kiosk, terminal, or phone. Identifies UID-only fallback behavior and enumerates all application protocols probed by the reader.</p>
       <div class="grid2" style="gap:12px">
         <div>
           <div class="row" style="gap:8px;margin-bottom:8px">
             <div class="field" style="flex:1;margin:0">
-              <label class="tip-label" title="Fallback Walk replies 6A 82 to force the reader through its full fallback priority list; Permissive Probe replies 90 00 to elicit the reader's next command; Scripted matches custom PREFIX -> REPLY rules.">Interrogation Mode</label>
+              <label class="tip-label" title="Fallback Walk replies 6A 82 to step the reader through its full application fallback order; Permissive Probe replies 90 00 to elicit the reader's next APDU; Scripted matches custom PREFIX -> REPLY rules.">Responder Mode</label>
               <select x-model="honeypotMode" :disabled="honeypotState.running">
-                <option value="audit_reject">Fallback Walk (Reject 6A 82 - reveals full priority list)</option>
+                <option value="audit_reject">Fallback Walk (Reject 6A 82 - enumerates full AID list)</option>
                 <option value="audit_permissive">Permissive Probe (Accept 90 00 - elicits follow-up APDU)</option>
-                <option value="scripted">Scripted Mock Smartcard Rules (PREFIX -&gt; REPLY)</option>
+                <option value="scripted">Scripted APDU Responder Rules (PREFIX -&gt; REPLY)</option>
               </select>
             </div>
             <div class="field" style="width:145px;margin:0">
@@ -1215,10 +1218,10 @@
             <textarea rows="4" x-model="honeypotRulesText" class="mono" style="font-size:11.5px" :disabled="honeypotState.running"></textarea>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
-            <button class="btn-green" @click="startReaderHoneypot()" :disabled="!connected || honeypotState.running" title="Start listening as an ISO 14443-4 target to interrogate external readers and capture every APDU they transmit.">▶ Start Reader Interrogator</button>
-            <button class="btn-danger" @click="stopReaderHoneypot()" :disabled="!honeypotState.running" title="Stop the Reader Interrogator and return PN532 to initiator mode.">■ Stop</button>
-            <button class="btn-sm" @click="clearReaderHoneypot()" :disabled="!honeypotState.sessions.length" title="Clear all captured reader interrogation sessions.">Clear</button>
-            <button class="btn-sm" @click="exportHoneypotReport()" :disabled="!honeypotState.sessions.length" title="Download a plain-text Reader Interrogation & Security Posture Report.">Export .txt</button>
+            <button class="btn-green" @click="startReaderHoneypot()" :disabled="!connected || honeypotState.running" title="Listen as an ISO 14443-4 target to capture and classify every APDU sent by an external reader.">▶ Start Reader Analyzer</button>
+            <button class="btn-danger" @click="stopReaderHoneypot()" :disabled="!honeypotState.running" title="Stop the External Reader Protocol Analyzer and return the PN532 to initiator mode.">■ Stop</button>
+            <button class="btn-sm" @click="clearReaderHoneypot()" :disabled="!honeypotState.sessions.length" title="Clear all captured external reader sessions.">Clear</button>
+            <button class="btn-sm" @click="exportHoneypotReport()" :disabled="!honeypotState.sessions.length" title="Download a plain-text External Reader Protocol & Security Posture Report.">Export .txt</button>
             <button class="btn-sm" @click="exportHoneypotJson()" :disabled="!honeypotState.sessions.length" title="Download full captured sessions and APDUs as JSON.">Export .json</button>
           </div>
         </div>
@@ -1377,7 +1380,7 @@
   <!-- ==================== ACTIVITY & BYTE LOG TAB ==================== -->
   <div x-show="tab==='log'">
     <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
-      <b>Live Interaction &amp; Wire Byte Log:</b> Every PN532 command, tag read/write, emulation APDU, and serial frame in plain English alongside exact <code>TX</code> / <code>RX</code> hex bytes and round-trip latency. Filter, search, or export to JSON.
+      <b>Live Interaction &amp; Wire Byte Log:</b> Every PN532 command, tag read/write, emulation APDU, and serial frame in plain English alongside exact <code>TX</code> / <code>RX</code> hex bytes and round-trip latency. Filter, search, or export to Wireshark <code>.pcap</code> or JSON.
     </div>
     <div class="card">
       <h3>
@@ -1421,8 +1424,8 @@
 
   <!-- ==================== HARDWARE TAB ==================== -->
   <div x-show="tab==='hardware'">
-    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--green);font-size:12.5px">
-      <b>PN532 Hardware Workbench:</b> Run the 100% safe 12-point Device Health Check &amp; Diagnostic Report, tune RF Receiver Gain (18–48 dB), switch HSU baud rate, inspect/edit CIU &amp; SFR registers, configure SAM/RF analog profiles, and safely manage GPIO pins.
+    <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px">
+      <b>PN532 Hardware Workbench:</b> Run the 12-point safe Device Health Check &amp; Diagnostic Report, verify Air-Gap Runtime Integrity or zeroize session state, tune RF Receiver Gain (18-48 dB), switch HSU baud rate, inspect/edit CIU &amp; SFR registers, configure SAM/RF analog profiles, and safely manage GPIO pins.
     </div>
     <!-- Full 12-Point Safe PN532 Device Check & Diagnostic Report -->
     <div class="card">
@@ -1459,7 +1462,7 @@
         <div class="row">
           <span class="pill" x-show="airGapAudit" :class="airGapAudit && airGapAudit.airGapPass ? 'pill-green' : 'pill-amber'" x-text="airGapAudit ? airGapAudit.verdict : ''"></span>
           <button class="btn-sm btn-blue" @click="runAirGapCheck()" title="Verify zero third-party network requests, Service Worker offline cache coverage, offline status, and live SHA-256 fingerprint of this SPA.">Verify Air-Gap Integrity</button>
-          <button class="btn-sm btn-danger" @click="zeroizeLabSession()" title="Permanently wipe all localStorage custom keys, NDEF profiles, Case Fleet dumps, Activity Logs, Forensics reports, and Honeypot sessions from this browser.">Zeroize Lab Session</button>
+          <button class="btn-sm btn-danger" @click="zeroizeLabSession()" title="Permanently wipe all localStorage custom keys, NDEF profiles, Case Fleet dumps, Activity Logs, Forensics reports, and Reader Analyzer sessions from this browser.">Zeroize Lab Session</button>
         </div>
       </h3>
       <p class="muted" style="margin-top:0;font-size:12px">Confirms that this Field532 <code>v<span x-text="appVersion"></span></code> instance made zero external third-party network requests and computes a live SHA-256 integrity hash of the running SPA. Use <b>Zeroize Lab Session</b> to sanitize all locally stored keys, dumps, and logs when closing an air-gapped assessment.</p>
@@ -1586,8 +1589,8 @@
 
   <!-- ==================== LABS TAB ==================== -->
   <div x-show="tab==='labs'">
-    <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--accent);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, steganographic storage, and 2-unit air-gapped file transfer. Click any tool below to expand.</div>
+    <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--blue);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, hidden post-<code>0xFE</code> storage, 2-unit air-gapped file transfer, offline MIFARE key scanning, sealed evidence bundles, and RF margin profiling. Click any tool below to expand.</div>
       <div class="row" style="gap:6px">
         <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 21 Lab tools.">Expand All</button>
         <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 21 Lab tools.">Collapse All</button>
@@ -2345,7 +2348,7 @@
         <span class="lab-toggle" x-text="labsOpen['lab20'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab20']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Collect multiple scanned badges into a local Case Fleet to detect duplicate/cloned UIDs, mixed silicon supply chains, shared static MIFARE keys vs UID-diversified keys, and factory-default exposure. Seal the entire investigation (case notes, hardware self-test, fleet dumps, forensics reports, reader honeypot sessions, and wire logs) into a single tamper-evident <b>SHA-256 Sealed Evidence Bundle</b> verified 100% offline.</p>
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Collect multiple scanned badges into a local Case Fleet to detect duplicate/cloned UIDs, mixed silicon supply chains, shared static MIFARE keys vs UID-diversified keys, and factory-default exposure. Seal the entire investigation (case notes, hardware self-test, fleet dumps, forensics reports, reader analyzer sessions, and wire logs) into a single tamper-evident <b>SHA-256 Sealed Evidence Bundle</b> verified 100% offline.</p>
 
         <div class="grid2" style="gap:8px;margin-bottom:10px">
           <div class="field" style="margin:0"><label class="tip-label" title="Unique case or engagement identifier embedded in the SHA-256 sealed manifest.">Case ID</label><input type="text" x-model="caseMeta.caseId" class="mono" placeholder="CASE-2026-LAB01"></div>
@@ -2358,7 +2361,7 @@
 
         <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
           <button class="btn-sm btn-blue" @click="addCurrentTagToFleet()" :disabled="!lastTag" title="Add the currently loaded tag from the Read tab into this Case Fleet.">+ Add Current Read Tag to Fleet</button>
-          <button class="btn-sm btn-primary" @click="exportSealedCaseBundle()" title="Export Case metadata, PN532 health check, Fleet tags, Forensics report, Honeypot sessions, and Activity Logs as a SHA-256 Sealed Evidence Bundle (.json).">Export SHA-256 Sealed Bundle (.json)</button>
+          <button class="btn-sm btn-primary" @click="exportSealedCaseBundle()" title="Export Case metadata, PN532 health check, Fleet tags, Forensics report, Reader Analyzer sessions, and Activity Logs as a SHA-256 Sealed Evidence Bundle (.json).">Export SHA-256 Sealed Bundle (.json)</button>
           <label class="btn btn-sm" style="margin:0" title="Verify any Field532 SHA-256 Sealed Evidence Bundle (.json) completely offline to confirm zero tampering.">Verify Sealed Bundle<input type="file" accept=".json" @change="verifySealedBundleFile($event)" style="display:none"></label>
           <button class="btn-sm" @click="exportLogsPcap()" :disabled="!logs.length" title="Export the Activity Log's raw TX/RX frames as a Wireshark .pcap file.">Export Wireshark .pcap</button>
           <button class="btn-sm btn-danger" @click="zeroizeLabSession()" title="Wipe all local keys, profiles, fleet tags, logs, and reports from this browser session.">Zeroize Session</button>
@@ -2367,7 +2370,7 @@
         <!-- Sealed Bundle Verification Result -->
         <div class="kv" style="margin-bottom:10px" :style="bundleVerifyResult && bundleVerifyResult.valid ? 'border-left:3px solid var(--green)' : 'border-left:3px solid var(--red)'" x-show="bundleVerifyResult">
           <div class="kv-label" x-text="bundleVerifyResult ? ((bundleVerifyResult.valid ? 'SHA-256 SEAL VERIFIED (INTACT)' : 'TAMPER DETECTED (SHA-256 MISMATCH)') + ' · Case: ' + bundleVerifyResult.caseId + ' · Analyst: ' + bundleVerifyResult.analyst) : ''"></div>
-          <div class="mono" style="font-size:11px;word-break:break-all" x-text="bundleVerifyResult ? ('Payload SHA-256: ' + bundleVerifyResult.computedSha256 + ' · ' + bundleVerifyResult.tagCount + ' tag(s) · ' + bundleVerifyResult.honeypotCount + ' honeypot session(s) · ' + bundleVerifyResult.logCount + ' log(s)') : ''"></div>
+          <div class="mono" style="font-size:11px;word-break:break-all" x-text="bundleVerifyResult ? ('Payload SHA-256: ' + bundleVerifyResult.computedSha256 + ' · ' + bundleVerifyResult.tagCount + ' tag(s) · ' + bundleVerifyResult.honeypotCount + ' reader session(s) · ' + bundleVerifyResult.logCount + ' log(s)') : ''"></div>
         </div>
 
         <!-- Badge Fleet Comparative Audit -->
