@@ -1,8 +1,8 @@
 # Field532
 
-**Field532** is a no-install NFC workbench for the **NXP PN532** contactless controller. It combines an easy-to-use interface with full low-level access to the PN532 command set, a **self-documenting byte-and-bit memory explorer**, **read-then-emulate** phone-scannable tag emulation, and a **live human-readable and raw-byte interaction log**.
+**Field532** is a 100% air-gapped, no-install NFC and contactless research workbench for the **NXP PN532** controller. It combines an approachable tag/NDEF interface with full low-level access to all 32 PN532 commands, a **self-documenting byte-and-bit memory explorer**, **Type 4/FeliCa tag emulation and external reader protocol analysis**, deep smartcard/MIFARE/DESFire auditing, **Wireshark `.pcap` and SHA-256 sealed forensic bundles**, a **live wire-byte log**, and **26 RF and hardware lab tools**.
 
-It runs directly in Chrome and Edge over USB (and can be installed as an offline desktop app from any HTTPS host), or locally via the standalone executable and Python Serial Bridge for Safari and Firefox.
+It runs directly in Chrome and Edge over USB Web Serial (installable as an offline desktop PWA or opened as a single self-contained HTML file with zero external CDNs), or locally via the standalone desktop executable and Python Serial Bridge for Safari and Firefox.
 
 | | |
 |---|---|
@@ -20,7 +20,7 @@ It runs directly in Chrome and Edge over USB (and can be installed as an offline
 
 1. [Overview & How It Works](#1-overview--how-it-works)
 2. [Hardware Setup](#2-hardware-setup)
-3. [Quick Start (4 Ways to Run)](#3-quick-start-4-ways-to-run)
+3. [Quick Start (5 Ways to Run)](#3-quick-start-5-ways-to-run)
 4. [Supported Tags & Protocols](#4-supported-tags--protocols)
 5. [Supported NDEF Record Types](#5-supported-ndef-record-types)
 6. [Using the Interface](#6-using-the-interface)
@@ -57,15 +57,18 @@ Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART s
 
 ---
 
-## 3. Quick Start (4 Ways to Run)
+## 3. Quick Start (5 Ways to Run)
 
 ### Option A: Hosted HTTPS Web App / Installable PWA (Zero Install)
 1. Open the hosted HTTPS URL in **Chrome, Edge, or Brave**.
 2. Click **Connect USB PN532 (Chrome Web Serial)** in the startup prompt and pick your USB serial device.
-3. **Auto-Scan** is enabled by default - just tap an NFC tag to your reader!
+3. **Auto-Scan** is enabled by default; tap an NFC tag to the reader to inspect it.
 4. Click **Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
 
-### Option B: Standalone Single-File Binary (No Python Required)
+### Option B: Single-File Offline HTML Bundle (Air-Gapped)
+Download `field532-standalone.html` (or build `dist/index.html` via `python3 build_singlefile.py`) and open it directly in **Chrome or Edge** on any air-gapped machine. All JavaScript, CSS, icons, documentation, and offline MIFARE key dictionaries are embedded in one HTML file with zero network requests.
+
+### Option C: Standalone Single-File Binary (No Python Required)
 Download (or build) the single-file executable for your OS from `dist/`:
 * **macOS:** `./dist/field532-macos-x86_64` (or `arm64`)
 * **Windows:** `field532-windows-x86_64.exe`
@@ -73,7 +76,7 @@ Download (or build) the single-file executable for your OS from `dist/`:
 
 Double-click or run it from a terminal. It starts a local server on `http://127.0.0.1:8765`, opens your browser, and connects to your PN532 automatically.
 
-### Option C: Local Python Bridge (from source)
+### Option D: Local Python Bridge (from source)
 ```bash
 pip install pyserial
 python3 pn532_bridge.py
@@ -83,7 +86,7 @@ Optional flags:
 * `--no-browser` - Start the server without opening a browser tab.
 * `--no-auto-connect` - Let you pick the transport manually on load.
 
-### Option D: Simulator Mode (No Hardware)
+### Option E: Simulator Mode (No Hardware)
 Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and click **Connect**. A virtual NTAG215 tag is ready for reading, writing, cloning, password testing, lock-guard testing, and emulation.
 
 ---
@@ -122,7 +125,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 13. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
 14. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
 15. **Absolute URI** (`TNF 0x03`) - Full RFC 3986 URI in the Type field with optional hex payload.
-16. **Raw / Empty** (`TNF 0x00–0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
+16. **Raw / Empty** (`TNF 0x00-0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
 
 ---
 
@@ -141,7 +144,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 ### Write Tab
 * Click any of the **16 record types** to add it via a documented form with per-field hover tooltips.
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar against NTAG213/215/216/Ultralight sizes.
-* **Optional Hidden Trailing Data (Post-`0xFE`):** Embed an AES-128 encrypted vault or raw hidden bytes strictly after the `0xFE` NDEF terminator on Type 2 tags while keeping visible NDEF records intact.
+* **Optional Hidden Trailing Data (Post-`0xFE`):** Embed a password-optional post-`0xFE` vault (`0xF533` unencrypted or `0xF532` AES-128-CBC + CMAC encrypted) or raw hidden bytes strictly after the `0xFE` NDEF terminator on Type 2 tags while keeping visible NDEF records intact.
 * **Write to Tag** writes and automatically reads back to verify every byte.
 * **Batch Write:** Toggle Batch Write to program stacks of tags back-to-back automatically.
 * **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.
@@ -171,7 +174,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 ### Hardware Tab
 * **Full 12-Point Safe PN532 Device Health Check & Report:** One-click non-destructive diagnostic suite testing HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore (`0x6316`), GPIO read-only, RF carrier toggle, Antenna self-test, `InAutoPoll`, and Target Emulation readiness, with `.txt` and `.json` report export (also runnable from CLI via `python3 pn532_device_check.py`).
 * **Air-Gap Readiness & Runtime Integrity Audit + Session Zeroize:** Verify zero external network requests, inspect bundled offline dictionary/module status, and wipe all in-memory keys, dumps, logs, and case state in one click.
-* Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30–P35`.
+* Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30-P35`.
 * **PN532 CIU Tuning:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ### Labs Tab (RF, Forensics & 2-Unit Experiments)
@@ -247,7 +250,7 @@ python3 build_binaries.py
 # Optional flags: --dict <path> | --no-tier4
 ```
 
-Each OS executable is built on its target platform. Pushing a `v*` tag (or running the release workflow manually in GitHub Actions) automatically builds and publishes all four binaries:
+Each OS executable is built on its target platform. Pushing a `v*` tag (or running the release workflow manually in GitHub Actions) automatically builds and publishes all four platform binaries plus the single-file offline HTML bundle:
 
 * `field532-macos-arm64` (Apple Silicon)
 * `field532-macos-x86_64` (Intel Mac)
@@ -322,7 +325,7 @@ field532/
 * **Permanent Write Lock (`Lock0`/`Lock1`/`DLock`/`CC3`):** OTP lock bits can only flip from `0` to `1` and cannot be undone. Field532 requires arming the lock control, reviewing a byte preview, and typing `LOCK` before writing.
 * **`CFGLCK` & `AUTHLIM`:** Password setup leaves `CFGLCK = 0` so you can change or remove the password later, and defaults `AUTHLIM = 0` (unlimited attempts) to avoid locking out a tag.
 * **Magic Card Block 0 & MIFARE Sector Trailers:** Writing Block 0 to an OTP FUID card or writing invalid access bits to a MIFARE Classic sector trailer can permanently brick the card or sector; Field532 auto-calculates Block 0 BCC and guards sector trailers with explicit warnings.
-* **GPIO Pins (`P30–P35`):** PN532 GPIO outputs are 3.3V CMOS logic only (low current, ~10 mA max). Outputs must be explicitly armed before toggling; never drive relays, motors, or 5V loads directly without a transistor/MOSFET driver.
+* **GPIO Pins (`P30-P35`):** PN532 GPIO outputs are 3.3V CMOS logic only (low current, ~10 mA max). Outputs must be explicitly armed before toggling; never drive relays, motors, or 5V loads directly without a transistor/MOSFET driver.
 * **RF / Harmonic Experiments:** 13.56 MHz OOK, Harmonic FM/AM, and `RFRegulationTest` features are strictly for ultra-short-range bench and near-field testing.
 
 ---
