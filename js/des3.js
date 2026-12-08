@@ -147,4 +147,22 @@ export function des3CbcDecrypt(data, key16, iv8 = new Uint8Array(8)) {
   return out;
 }
 
+export function desRetailMac(data, key16) {
+  if (key16.length !== 16) throw new Error('ISO 9797-1 Alg 3 Retail MAC requires a 16-byte 2-key 3DES key');
+  const k1 = keySchedule(key16.slice(0, 8));
+  const k2 = keySchedule(key16.slice(8, 16));
+  // ISO 9797-1 Padding Method 2: append 0x80 then 0x00 to 8-byte boundary
+  const padLen = 8 - (data.length % 8);
+  const padded = new Uint8Array(data.length + padLen);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  let y = new Uint8Array(8);
+  for (let off = 0; off < padded.length; off += 8) {
+    const x = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) x[i] = padded[off + i] ^ y[i];
+    y = desBlock(x, k1, false);
+  }
+  return desBlock(desBlock(y, k2, true), k1, false);
+}
+
 export const ULTRALIGHT_C_DEFAULT_KEY = '49454D4B41455242214E4143554F5946'; // "IEMKAERB!NACUOYF" ("BREAKMEIFYOUCAN!" reversed)

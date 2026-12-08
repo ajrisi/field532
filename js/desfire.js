@@ -3,6 +3,7 @@
 
 import { fmtHex, parseHex, concatBytes, equalBytes } from './constants.js';
 import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac } from './crypto_extra.js';
+import { des3CbcEncrypt, des3CbcDecrypt } from './des3.js';
 
 const DESFIRE_FILE_TYPES = {
   0x00: 'Standard Data',
@@ -320,6 +321,111 @@ export async function desfireGetValue(drv, tg, aidHex, fileId) {
   if (!r.ok || r.data.length < 4) throw new Error(`DESFire GetValue failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
   const dv = new DataView(r.data.buffer, r.data.byteOffset, 4);
   return { fileId, value: dv.getInt32(0, true) };
+}
+
+/**
+ * MIFARE DESFire Legacy DES (0x0A) or ISO 2K3DES (0x1A) Mutual Authentication.
+ */
+export async function desfireAuthLegacyDes3(drv, tg, { keyNo = 0, keyHex = '00000000000000000000000000000000', mode = '3des', rndAOverride = null } = {}) {
+  let key = parseHex(keyHex);
+  if (key.length === 8) key = concatBytes(key, key);
+  if (key.length !== 16) throw new Error('DESFire DES/3DES key must be 8 bytes (16 hex) or 16 bytes (32 hex)');
+  const cmd = mode === 'des' ? 0x0A : 0x1A;
+
+  const r1 = await desfireExchange(drv, tg, cmd, new Uint8Array([keyNo & 0xFF]), false);
+  if (r1.sw !== 0x91AF || r1.data.length !== 8) {
+    throw new Error(`DESFire Auth ${mode.toUpperCase()} (0x${cmd.toString(16).toUpperCase()}) step 1 failed (SW=0x${r1.sw.toString(16).toUpperCase()})`);
+  }
+  const encRndB = r1.data;
+  const rndB = des3CbcDecrypt(encRndB, key, new Uint8Array(8));
+  const rndBPrime = concatBytes(rndB.slice(1), rndB.slice(0, 1));
+
+  const rndA = rndAOverride ? new Uint8Array(rndAOverride) : new Uint8Array(8);
+  if (!rndAOverride) {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(rndA);
+    else for (let i = 0; i < 8; i++) rndA[i] = Math.floor(Math.random() * 256);
+  }
+
+  // Legacy 0x0A uses CBC-decrypt with IV=0; ISO 0x1A uses CBC-encrypt with IV=encRndB
+  const plain = concatBytes(rndA, rndBPrime);
+  const token = cmd === 0x0A
+    ? des3CbcDecrypt(plain, key, new Uint8Array(8))
+    : des3CbcEncrypt(plain, key, encRndB);
+
+  const r2 = await desfireExchange(drv, tg, 0xAF, token, false);
+  if (!r2.ok || r2.data.length !== 8) {
+    throw new Error(`DESFire Auth ${mode.toUpperCase()} step 2 rejected (wrong key? SW=0x${r2.sw.toString(16).toUpperCase()})`);
+  }
+
+  const iv3 = cmd === 0x0A ? new Uint8Array(8) : token.slice(8, 16);
+  const rndAPrimeGot = des3CbcDecrypt(r2.data, key, iv3);
+  const rndAPrimeExp = concatBytes(rndA.slice(1), rndA.slice(0, 1));
+  if (!equalBytes(rndAPrimeGot, rndAPrimeExp)) {
+    throw new Error(`DESFire Auth ${mode.toUpperCase()} mutual verification failed (RndA mismatch)`);
+  }
+
+  const sessionKey = concatBytes(rndA.slice(0, 4), rndB.slice(0, 4), rndA.slice(4, 8), rndB.slice(4, 8));
+  drv.log.add(`DESFire ${mode.toUpperCase()} Auth (0x${cmd.toString(16).toUpperCase()}) succeeded (Key #${keyNo})`, { level: 'tag', category: 'tag' });
+  return { authenticated: true, mode, keyNo, sessionKey, sessionKeyHex: fmtHex(sessionKey) };
+}
+
+/**
+ * Build an NXP AN12196 NTAG 424 DNA ChangeFileSettings (0x5F) parameter payload for File 02 (NDEF SDM/SUN).
+ */
+export function buildNtag424SdmSettings({
+  fileNo = 0x02,
+  commMode = 0x00,
+  accessHex = 'E0EE',
+  uidMirror = true,
+  ctrMirror = true,
+  asciiEncoding = true,
+  piccDataOffset = 32,
+  sdmMacInputOffset = 64,
+  sdmMacOffset = 64,
+  sdmMetaReadKeyNo = 0x00,
+  sdmFileReadKeyNo = 0x00,
+  sdmCtrRetKeyNo = 0x0F,
+} = {}) {
+  const access = parseHex(accessHex);
+  if (access.length !== 2) throw new Error('NTAG 424 Access Rights must be 2 bytes (4 hex chars, e.g. E0EE)');
+  const fileOption = (commMode & 0x03) | 0x40; // Bit 6 = SDM & Mirroring enabled
+  const sdmOptions = (uidMirror ? 0x80 : 0x00) | (ctrMirror ? 0x40 : 0x00) | (asciiEncoding ? 0x01 : 0x00);
+  // SDMAccessRights (2 bytes): [RFU(4)|SDMCtrRet(4)], [SDMMetaRead(4)|SDMFileRead(4)]
+  const sdmAccess = new Uint8Array([
+    0xF0 | (sdmCtrRetKeyNo & 0x0F),
+    ((sdmMetaReadKeyNo & 0x0F) << 4) | (sdmFileReadKeyNo & 0x0F),
+  ]);
+  const le3 = (v) => new Uint8Array([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]);
+
+  const parts = [new Uint8Array([fileNo & 0xFF, fileOption]), access, new Uint8Array([sdmOptions]), sdmAccess];
+  if (sdmMetaReadKeyNo !== 0x0F && sdmMetaReadKeyNo !== 0x0E) {
+    parts.push(le3(piccDataOffset));
+  } else {
+    if (uidMirror) parts.push(le3(piccDataOffset));
+    if (ctrMirror) parts.push(le3(piccDataOffset + 14));
+  }
+  if (sdmFileReadKeyNo !== 0x0F) {
+    parts.push(le3(sdmMacInputOffset), le3(sdmMacOffset));
+  }
+  const payload = concatBytes(...parts);
+  return {
+    fileNo,
+    fileOptionHex: `0x${fileOption.toString(16).toUpperCase().padStart(2, '0')}`,
+    sdmOptionsHex: `0x${sdmOptions.toString(16).toUpperCase().padStart(2, '0')}`,
+    payload,
+    payloadHex: fmtHex(payload),
+  };
+}
+
+/**
+ * Send NTAG 424 DNA ChangeFileSettings (0x5F) in plain mode (requires prior AES Auth on File 02 Change key).
+ */
+export async function configureNtag424Sdm(drv, tg, opts = {}) {
+  const built = buildNtag424SdmSettings(opts);
+  const r = await desfireExchange(drv, tg, 0x5F, built.payload);
+  if (!r.ok) throw new Error(`NTAG 424 ChangeFileSettings (0x5F) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  drv.log.add(`Configured NTAG 424 DNA SDM on File 0x0${built.fileNo} (${built.payloadHex})`, { level: 'warn', category: 'tag' });
+  return { ok: true, ...built };
 }
 
 /**

@@ -25,7 +25,10 @@ import {
   MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
   MIFARE_TIER4_KEY_COUNT,
 } from './mifare_tools.js';
-import { verifyNtag424Sun } from './desfire.js';
+import { verifyNtag424Sun, buildNtag424SdmSettings } from './desfire.js';
+import { deriveBacKeysFromMrz, authenticateEPassportBac } from './security_cards.js';
+import { SEQUENCER_PRESETS, runProtocolSequence, NDEF_BOUNDARY_VECTORS, buildNdefBoundaryVector } from './sequencer.js';
+import { runTimingProfiler, runRfShmooPlot, samplePerimeterStatus, exportPerimeterEvents } from './rf_profiler.js';
 import {
   sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, receiveOokMessage,
   sweepAntennaImpedance, getCwConductance, setCwConductance,
@@ -215,9 +218,37 @@ window.pn532App = function () {
     fleetAudit: null,
     bundleVerifyResult: null,
     airGapAudit: null,
-    // Pillar 3: Offline Tier 5 KDF Workbench
+    // Pillar 3: Offline Tier 5 KDF Workbench & Optional #3 (NTAG 424 SDM + ePassport BAC)
     kdfForm: { method: 'an10922', masterKeyHex: '00112233445566778899AABBCCDDEEFF', uidHex: '', aidHex: '3042F5', systemIdHex: '', sector: 1 },
     kdfResult: null,
+    sdmCfgForm: { accessHex: 'E0EE', uidMirror: true, ctrMirror: true, piccDataOffset: 32, sdmMacInputOffset: 64, sdmMacOffset: 64, sdmMetaReadKeyNo: 0, sdmFileReadKeyNo: 0 },
+    bacForm: { docNumber: '', dob: '', expiry: '' },
+    bacDerived: null,
+    bacAuthResult: null,
+    // Pillar 4A: Multi-Step Protocol Sequencer & NDEF Boundary Vector Generator
+    sequencerPresets: SEQUENCER_PRESETS,
+    seqScript: SEQUENCER_PRESETS[0].script,
+    seqRunning: false,
+    seqAbort: false,
+    seqResult: null,
+    ndefBoundaryVectors: NDEF_BOUNDARY_VECTORS,
+    selectedBoundaryVec: 'empty_record',
+    boundaryPreview: null,
+    // Pillar 4B: Relay Timing Profiler, 2D RF Shmoo Plotter & RF Perimeter Logger (Lab #21)
+    timingSamples: 30,
+    timingProbeMode: 'poll',
+    timingRunning: false,
+    timingAbort: false,
+    timingProgress: null,
+    timingResult: null,
+    shmooRunning: false,
+    shmooAbort: false,
+    shmooProgress: null,
+    shmooResult: null,
+    perimRunning: false,
+    perimPollCard: false,
+    perimEvents: [],
+    perimLastState: null,
     mifarePublicKeyLists: MIFARE_PUBLIC_KEY_LISTS,
     otherChipDefaults: OTHER_CHIP_FACTORY_DEFAULTS,
     tier4KeyCount: MIFARE_TIER4_KEY_COUNT,
@@ -1649,6 +1680,13 @@ window.pn532App = function () {
       this.forensicsReport = null;
       this.selfTestReport = null;
       this.kdfResult = null;
+      this.bacForm = { docNumber: '', dob: '', expiry: '' };
+      this.bacDerived = null;
+      this.bacAuthResult = null;
+      this.seqResult = null;
+      this.timingResult = null;
+      this.shmooResult = null;
+      this.perimEvents = [];
       honeypot.clear();
       log.clear();
       tags.lastReadTag = null;
@@ -1678,6 +1716,205 @@ window.pn532App = function () {
         localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
       }
       this.notify(`Added derived 6B key ${k} to Read custom keys`);
+    },
+
+    // --- Optional #3: NTAG 424 DNA SDM Configurator & Offline ePassport BAC ---
+    sdmPreviewHex() {
+      try { return buildNtag424SdmSettings(this.sdmCfgForm).payloadHex; }
+      catch (e) { return `Invalid: ${e.message}`; }
+    },
+    async applyNtag424Sdm() {
+      if (!window.confirm('WARNING: Configure NTAG 424 DNA File 02 SDM/SUN settings (ChangeFileSettings 0x5F) using the DESFire AES key above? Ensure offsets match your NDEF URL placeholder. Continue?')) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.desfireRunAuthAndFile({ ...this.dfForm, op: 'configure_sdm', sdmOpts: this.sdmCfgForm });
+        this.dfResult = `SDM Configured (0x5F): ${r.payloadHex}`;
+        this.notify('NTAG 424 DNA SDM FileSettings updated');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    deriveBacKeysOffline() {
+      try {
+        this.bacDerived = deriveBacKeysFromMrz(this.bacForm);
+        this.notify(`Derived ICAO 9303 BAC K_enc/K_mac offline (MRZ check digits valid)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async runBacAuthOffline() {
+      if (!this.connected) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      this.bacAuthResult = null;
+      try {
+        const targets = await tags.pollForTarget(5000, { multiProtocol: true, maxTg: 1 });
+        if (!targets.length) throw new Error('No ePassport / eMRTD detected on reader');
+        this.bacAuthResult = await authenticateEPassportBac(driver, targets[0].tg, this.bacForm);
+        this.notify('ePassport BAC mutual authentication succeeded (session keys established)');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    // --- Pillar 4A: Multi-Step Protocol Sequencer & NDEF Boundary Vector Generator ---
+    async runSequencer() {
+      if (!this.connected || this.seqRunning) return;
+      await this._stopEmuIfRunning();
+      this.seqRunning = true;
+      this.seqAbort = false;
+      this.seqResult = { total: 0, passed: 0, failed: 0, allPassed: false, elapsedMs: 0, results: [] };
+      try {
+        this.seqResult = await runProtocolSequence(driver, this.seqScript, {
+          shouldStop: () => this.seqAbort,
+          onStep: (_rec, all) => { this.seqResult = { ...this.seqResult, results: [...all] }; },
+        });
+        this.notify(`Sequencer: ${this.seqResult.passed}/${this.seqResult.total} step(s) passed`, this.seqResult.allPassed ? 'ok' : 'err');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.seqRunning = false; this.seqAbort = false; }
+    },
+    stopSequencer() { this.seqAbort = true; },
+    saveSequencerScript() {
+      this.downloadBlob(JSON.stringify({ format: 'field532-sequence-v1', script: this.seqScript }, null, 2), 'field532-sequence.json', 'application/json');
+    },
+    loadSequencerScript(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const txt = String(rd.result || '');
+          if (txt.trim().startsWith('{')) {
+            const obj = JSON.parse(txt);
+            if (obj.script) this.seqScript = obj.script;
+          } else {
+            this.seqScript = txt;
+          }
+          this.notify(`Loaded protocol sequence from ${f.name}`, 'info');
+        } catch (e) { this.notify(e.message, 'err'); }
+      };
+      rd.readAsText(f);
+      ev.target.value = '';
+    },
+    previewBoundaryVector() {
+      try {
+        this.boundaryPreview = buildNdefBoundaryVector(this.selectedBoundaryVec);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async emulateBoundaryVector() {
+      if (!this.connected) return;
+      const v = buildNdefBoundaryVector(this.selectedBoundaryVec);
+      this.boundaryPreview = v;
+      this.emuProtocol = 'type4';
+      this.emuSource = 'custom_hex';
+      this.emuCustomHex = v.ndefHex;
+      this.tab = 'emulate';
+      await this.startEmulation();
+      this.notify(`Emulating NDEF boundary vector "${v.id}" (${v.ndefLen}B)`, 'info');
+    },
+    downloadBoundaryVector() {
+      const v = buildNdefBoundaryVector(this.selectedBoundaryVec);
+      this.boundaryPreview = v;
+      this.downloadBlob(v.ndefBytes, `field532-boundary-${v.id}.ndef`, 'application/octet-stream');
+    },
+
+    // --- Pillar 4B: Relay Timing Profiler, 2D RF Shmoo Plotter & Perimeter Anomaly Logger ---
+    async runTimingProfile() {
+      if (!this.connected || this.timingRunning) return;
+      await this._stopEmuIfRunning();
+      this.autoRead = false;
+      this.timingRunning = true;
+      this.timingAbort = false;
+      this.timingResult = null;
+      this.timingProgress = { done: 0, total: this.timingSamples, ok: 0, failures: 0 };
+      try {
+        this.timingResult = await runTimingProfiler(driver, {
+          samples: this.timingSamples,
+          probeMode: this.timingProbeMode,
+          shouldStop: () => this.timingAbort,
+          onProgress: (p) => { this.timingProgress = p; },
+        });
+        this.notify(this.timingResult.stats.verdict, this.timingResult.stats.risk === 'high' ? 'err' : 'ok');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.timingRunning = false; this.timingAbort = false; }
+    },
+    stopTimingProfile() { this.timingAbort = true; },
+    exportTimingJson() {
+      if (this.timingResult) this.downloadBlob(JSON.stringify(this.timingResult, null, 2), 'field532-timing-profile.json', 'application/json');
+    },
+    async runShmooPlot() {
+      if (!this.connected || this.shmooRunning) return;
+      await this._stopEmuIfRunning();
+      this.autoRead = false;
+      this.shmooRunning = true;
+      this.shmooAbort = false;
+      this.shmooResult = null;
+      this.shmooProgress = { completed: 0, totalCells: 48, pct: 0, cw: 0, db: 0, ok: false };
+      try {
+        this.shmooResult = await runRfShmooPlot(driver, {
+          shouldStop: () => this.shmooAbort,
+          onProgress: (p) => { this.shmooProgress = p; },
+        });
+        this.notify(`2D RF Shmoo complete: ${this.shmooResult.marginPct}% operating margin`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.shmooRunning = false; this.shmooAbort = false; }
+    },
+    stopShmooPlot() { this.shmooAbort = true; },
+    exportShmooJson() {
+      if (this.shmooResult) this.downloadBlob(JSON.stringify(this.shmooResult, null, 2), 'field532-rf-shmoo.json', 'application/json');
+    },
+    async togglePerimeterLogger() {
+      if (this.perimRunning) {
+        this.perimRunning = false;
+        await driver.setRfField(true).catch(() => {});
+        this.rfFieldOn = driver.rfFieldOn;
+        return;
+      }
+      if (!this.connected) return;
+      await this._stopEmuIfRunning();
+      this.autoRead = false;
+      this.perimRunning = true;
+      let prevExt = false;
+      let prevUid = '';
+      if (!this.perimPollCard) await driver.setRfField(false).catch(() => {});
+      this.perimEvents.unshift({ utc: new Date().toISOString(), type: 'MONITOR_START', externalField: false, status1Hex: '-', cardUid: '', detail: `Mode: ${this.perimPollCard ? 'External RF + Card Poll' : 'Passive External RF Only'}` });
+      while (this.perimRunning && this.connected) {
+        try {
+          const s = await samplePerimeterStatus(driver, { pollCard: this.perimPollCard });
+          this.perimLastState = s;
+          if (s.externalField !== prevExt) {
+            this.perimEvents.unshift({
+              utc: s.utc,
+              type: s.externalField ? 'EXTERNAL_RF_DETECTED' : 'EXTERNAL_RF_CLEARED',
+              externalField: s.externalField,
+              status1Hex: s.status1Hex,
+              cardUid: s.cardUid,
+              detail: s.externalField ? 'External 13.56 MHz carrier appeared near antenna' : 'External 13.56 MHz carrier turned off',
+            });
+            prevExt = s.externalField;
+          }
+          if (s.cardUid && s.cardUid !== prevUid) {
+            this.perimEvents.unshift({
+              utc: s.utc,
+              type: 'UNEXPECTED_CARD_PRESENT',
+              externalField: s.externalField,
+              status1Hex: s.status1Hex,
+              cardUid: s.cardUid,
+              detail: `Card detected on coil: ${s.cardUid}`,
+            });
+            prevUid = s.cardUid;
+          } else if (!s.cardUid) {
+            prevUid = '';
+          }
+          if (this.perimEvents.length > 500) this.perimEvents.length = 500;
+        } catch {}
+        await sleep(300);
+      }
+      this.perimRunning = false;
+      await driver.setRfField(true).catch(() => {});
+      this.rfFieldOn = driver.rfFieldOn;
+    },
+    exportPerimeter(fmt) {
+      if (!this.perimEvents.length) return;
+      const body = exportPerimeterEvents(this.perimEvents, fmt);
+      this.downloadBlob(body, `field532-rf-perimeter.${fmt}`, fmt === 'jsonl' ? 'application/x-ndjson' : 'text/csv');
     },
     exportTagJson() {
       if (this.lastTag) this.downloadBlob(exportTagJson(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.json`, 'application/json');
@@ -1936,7 +2173,7 @@ window.pn532App = function () {
       this.labsOpen[id] = !this.labsOpen[id];
     },
     setAllLabs(open) {
-      const ids = ['p2p', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8', 'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17', 'lab19', 'lab20'];
+      const ids = ['p2p', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8', 'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17', 'lab19', 'lab20', 'lab21'];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);
       this.labsOpen = next;

@@ -3,9 +3,10 @@
 // ICAO 9303 ePassport (PACE OIDs), HID iCLASS SEOS, and Calypso Transit.
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
-import { fmtHex, fmtHexCompact, parseHex, concatBytes } from './constants.js';
+import { fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes } from './constants.js';
 import { parseBerTlv } from './iso7816.js';
-import { sha256Hex } from './crypto_extra.js';
+import { sha256Hex, sha1Bytes } from './crypto_extra.js';
+import { des3CbcEncrypt, des3CbcDecrypt, desRetailMac } from './des3.js';
 
 function isSw9000(r) {
   return r && r.status === 0 && r.data.length >= 2 && r.data[r.data.length - 2] === 0x90 && r.data[r.data.length - 1] === 0x00;
@@ -523,15 +524,164 @@ export async function inspectCalypsoCard(drv, tg) {
 }
 
 /**
+ * Audit MIFARE Plus Security Level (SL0 / SL1 / SL2 / SL3) on an ISO 14443-4 target (read-only).
+ * Probes MIFARE Plus FirstAuth (0x70 0x00 0x40 0x00) for Sector 0 AES key (0x4000) to detect SL3 AES enforcement
+ * vs SL1 Classic-compatible fallback.
+ */
+export async function inspectMifarePlusLevel(drv, tg, sak = 0x20) {
+  try {
+    // MIFARE Plus SL3 FirstAuthenticate: [0x70, BlockNrLSB=0x00, BlockNrMSB=0x40, LenCap=0x00]
+    const r = await drv.inDataExchange(tg, new Uint8Array([0x70, 0x00, 0x40, 0x00]), 800);
+    if (r.status === 0 && r.data.length >= 17 && r.data[0] === 0x90) {
+      return {
+        present: true,
+        securityLevel: 'SL3',
+        aesEnforced: true,
+        detail: 'MIFARE Plus SL3 (AES-128 enforced; FirstAuth 0x70 returned 16B encrypted RndB challenge)',
+      };
+    }
+    // SL1 cards with ISO 14443-4 SAK (0x28/0x38) often respond to 0x70 on Card Master Key 0x9000 or return 0x06/0x0B/0x0C
+    if (r.status === 0 && r.data.length === 1 && [0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C].includes(r.data[0])) {
+      const isClassicCompat = (sak === 0x08 || sak === 0x18 || sak === 0x28 || sak === 0x38);
+      return {
+        present: true,
+        securityLevel: isClassicCompat ? 'SL1' : 'SL0/SL1',
+        aesEnforced: false,
+        statusByte: `0x${r.data[0].toString(16).toUpperCase().padStart(2, '0')}`,
+        detail: isClassicCompat
+          ? 'WEAK: MIFARE Plus running in SL1 (Crypto1 MIFARE Classic compatible mode - upgrade to SL3 recommended)'
+          : `MIFARE Plus responded with status 0x${r.data[0].toString(16).toUpperCase().padStart(2, '0')} (non-SL3 / unpersonalized or locked key)`,
+      };
+    }
+  } catch {}
+  return null;
+}
+
+// ============================================================================
+// ICAO Doc 9303 Part 11: Offline ePassport MRZ Check Digit & BAC Key Derivation
+// ============================================================================
+
+export function computeMrzCheckDigit(str) {
+  const weights = [7, 3, 1];
+  let sum = 0;
+  const s = String(str || '').toUpperCase();
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    let val = 0;
+    if (ch >= '0' && ch <= '9') val = ch.charCodeAt(0) - 48;
+    else if (ch >= 'A' && ch <= 'Z') val = ch.charCodeAt(0) - 55;
+    else val = 0; // '<' filler
+    sum += val * weights[i % 3];
+  }
+  return sum % 10;
+}
+
+function adjustDesOddParity(bytes16) {
+  const out = new Uint8Array(bytes16.length);
+  for (let i = 0; i < bytes16.length; i++) {
+    let b = bytes16[i] & 0xFE;
+    let ones = 0;
+    for (let bit = 1; bit < 8; bit++) if (b & (1 << bit)) ones++;
+    if (ones % 2 === 0) b |= 1; // Ensure odd parity
+    out[i] = b;
+  }
+  return out;
+}
+
+/**
+ * Derive ICAO 9303 BAC K_enc and K_mac (16-byte 2-key 3DES with odd parity) from MRZ fields.
+ * Matches ICAO Doc 9303 Part 11 Appendix D.1 worked example.
+ */
+export function deriveBacKeysFromMrz({ docNumber, dob, expiry }) {
+  const docClean = String(docNumber || '').toUpperCase().replace(/[^A-Z0-9<]/g, '').padEnd(9, '<').slice(0, 9);
+  const dobClean = String(dob || '').replace(/[^0-9]/g, '').slice(0, 6);
+  const expClean = String(expiry || '').replace(/[^0-9]/g, '').slice(0, 6);
+  if (dobClean.length !== 6 || expClean.length !== 6) {
+    throw new Error('DOB and Expiry must be 6 digits (YYMMDD)');
+  }
+  const cdDoc = computeMrzCheckDigit(docClean);
+  const cdDob = computeMrzCheckDigit(dobClean);
+  const cdExp = computeMrzCheckDigit(expClean);
+  const mrzInfo = `${docClean}${cdDoc}${dobClean}${cdDob}${expClean}${cdExp}`;
+  const kSeed = sha1Bytes(mrzInfo).slice(0, 16);
+  const kEnc = adjustDesOddParity(sha1Bytes(concatBytes(kSeed, new Uint8Array([0x00, 0x00, 0x00, 0x01]))).slice(0, 16));
+  const kMac = adjustDesOddParity(sha1Bytes(concatBytes(kSeed, new Uint8Array([0x00, 0x00, 0x00, 0x02]))).slice(0, 16));
+  return {
+    mrzInfo,
+    checkDigits: { doc: cdDoc, dob: cdDob, expiry: cdExp },
+    kSeedHex: fmtHexCompact(kSeed),
+    kEnc,
+    kMac,
+    kEncHex: fmtHexCompact(kEnc),
+    kMacHex: fmtHexCompact(kMac),
+  };
+}
+
+/**
+ * Perform offline ICAO 9303 BAC Mutual Authentication on a lab-owned ePassport / eMRTD.
+ * Does NOT transmit MRZ data over any network.
+ */
+export async function authenticateEPassportBac(drv, tg, { docNumber, dob, expiry, rndIfdOverride = null, kIfdOverride = null } = {}) {
+  const keys = deriveBacKeysFromMrz({ docNumber, dob, expiry });
+  const sel = await drv.inDataExchange(tg, selectAidApdu('A0000002471001'), 1500);
+  if (!isSw9000(sel)) throw new Error('ePassport eMRTD application SELECT (A0000002471001) failed');
+
+  const ch = await drv.inDataExchange(tg, parseHex('0084000008'), 1500);
+  if (!isSw9000(ch) || ch.data.length < 10) throw new Error('ePassport GET CHALLENGE (00 84 00 00 08) failed');
+  const rndIc = ch.data.slice(0, 8);
+
+  const randBytes = (n) => {
+    const a = new Uint8Array(n);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(a);
+    else for (let i = 0; i < n; i++) a[i] = Math.floor(Math.random() * 256);
+    return a;
+  };
+  const rndIfd = rndIfdOverride ? new Uint8Array(rndIfdOverride) : randBytes(8);
+  const kIfd = kIfdOverride ? new Uint8Array(kIfdOverride) : randBytes(16);
+
+  const s = concatBytes(rndIfd, rndIc, kIfd);
+  const eIfd = des3CbcEncrypt(s, keys.kEnc, new Uint8Array(8));
+  const mIfd = desRetailMac(eIfd, keys.kMac);
+  const extAuthApdu = concatBytes(new Uint8Array([0x00, 0x82, 0x00, 0x00, 0x28]), eIfd, mIfd, new Uint8Array([0x28]));
+  const resp = await drv.inDataExchange(tg, extAuthApdu, 2000);
+  if (!isSw9000(resp) || resp.data.length < 42) {
+    throw new Error('ePassport BAC EXTERNAL AUTHENTICATE rejected (check MRZ Document #, DOB, Expiry)');
+  }
+  const eIc = resp.data.slice(0, 32);
+  const mIc = resp.data.slice(32, 40);
+  const expMIc = desRetailMac(eIc, keys.kMac);
+  if (!equalBytes(mIc, expMIc)) throw new Error('ePassport BAC response Retail MAC verification failed');
+
+  const decIc = des3CbcDecrypt(eIc, keys.kEnc, new Uint8Array(8));
+  const rndIfdGot = decIc.slice(8, 16);
+  if (!equalBytes(rndIfdGot, rndIfd)) throw new Error('ePassport BAC mutual authentication RND.IFD mismatch');
+  const kIc = decIc.slice(16, 32);
+  const kSeedSession = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) kSeedSession[i] = kIfd[i] ^ kIc[i];
+  const ksEnc = adjustDesOddParity(sha1Bytes(concatBytes(kSeedSession, new Uint8Array([0x00, 0x00, 0x00, 0x01]))).slice(0, 16));
+  const ksMac = adjustDesOddParity(sha1Bytes(concatBytes(kSeedSession, new Uint8Array([0x00, 0x00, 0x00, 0x02]))).slice(0, 16));
+
+  drv.log.add('ICAO 9303 ePassport BAC mutual authentication succeeded (session keys established)', { level: 'tag', category: 'tag' });
+  return {
+    authenticated: true,
+    mrzInfo: keys.mrzInfo,
+    rndIcHex: fmtHexCompact(rndIc),
+    ksEncHex: fmtHexCompact(ksEnc),
+    ksMacHex: fmtHexCompact(ksMac),
+  };
+}
+
+/**
  * Run all read-only cryptographic & access-control smartcard inspectors on the selected ISO 14443-4 target.
  */
-export async function inspectSecurityCardDeep(drv, tg) {
+export async function inspectSecurityCardDeep(drv, tg, sak = 0x20) {
   const fido2 = await inspectFido2Card(drv, tg).catch(() => null);
   const openpgp = await inspectOpenPgpCard(drv, tg).catch(() => null);
   const piv = await inspectPivCard(drv, tg).catch(() => null);
   const epassport = await inspectEPassportCard(drv, tg).catch(() => null);
   const seos = await inspectSeosCard(drv, tg).catch(() => null);
   const calypso = await inspectCalypsoCard(drv, tg).catch(() => null);
-  if (!fido2 && !openpgp && !piv && !epassport && !seos && !calypso) return null;
-  return { fido2, openpgp, piv, epassport, seos, calypso };
+  const mifare_plus = await inspectMifarePlusLevel(drv, tg, sak).catch(() => null);
+  if (!fido2 && !openpgp && !piv && !epassport && !seos && !calypso && !mifare_plus) return null;
+  return { fido2, openpgp, piv, epassport, seos, calypso, mifare_plus };
 }

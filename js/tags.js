@@ -9,7 +9,7 @@ import {
 import { PN532Error } from './pn532.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from './ndef.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
-import { inspectDesfire, desfireAuthAes, desfireReadData, desfireWriteData } from './desfire.js';
+import { inspectDesfire, desfireAuthAes, desfireAuthLegacyDes3, desfireReadData, desfireWriteData, desfireGetValue, configureNtag424Sdm } from './desfire.js';
 import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
 import { inspectSecurityCardDeep } from './security_cards.js';
 import { verifyNxpOriginalitySignature } from './crypto_extra.js';
@@ -645,7 +645,8 @@ export class TagManager {
       }
     } catch {}
     try {
-      const sec = await inspectSecurityCardDeep(this.drv, tg);
+      const sakNum = parseInt(String(result.sak || '0x20'), 16) || 0x20;
+      const sec = await inspectSecurityCardDeep(this.drv, tg, sakNum);
       if (sec) {
         result.security_card = sec;
         if (!result.desfire && !result.emv) {
@@ -655,6 +656,7 @@ export class TagManager {
           else if (sec.piv) result.chip = 'NIST PIV Smartcard';
           else if (sec.seos) result.chip = 'HID iCLASS SEOS Access Card';
           else if (sec.calypso) result.chip = 'Calypso Transit Smartcard';
+          else if (sec.mifare_plus) result.chip = `MIFARE Plus (${sec.mifare_plus.securityLevel})`;
         }
       }
     } catch {}
@@ -1484,16 +1486,29 @@ export class TagManager {
     return readEmvPublicData(this.drv, targets[0].tg, aidHex);
   }
 
-  async desfireRunAuthAndFile({ aidHex = '000000', keyNo = 0, keyHex = '00000000000000000000000000000000', op = 'auth', fileId = 0, offset = 0, length = 32, dataHex = '' } = {}) {
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
-    if (!targets.length) throw new PN532Error('No DESFire card detected');
+  async desfireRunAuthAndFile({ aidHex = '000000', keyNo = 0, keyHex = '00000000000000000000000000000000', op = 'auth', fileId = 0, offset = 0, length = 32, dataHex = '', sdmOpts = null } = {}) {
+    const targets = await this.pollForTarget(5000, { multiProtocol: false, maxTg: 1 });
+    if (!targets.length) throw new PN532Error('No DESFire / NTAG 424 card detected');
     const tg = targets[0].tg;
-    if (op === 'auth') {
+    const selectAid = async () => {
       if (aidHex) {
         const aid = parseHex(aidHex);
         if (aid.length === 3) await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([0x90, 0x5A, 0x00, 0x00, 0x03]), aid, new Uint8Array([0x00])));
       }
+    };
+    if (op === 'auth') {
+      await selectAid();
       return desfireAuthAes(this.drv, tg, keyNo, keyHex);
+    }
+    if (op === 'auth_3des' || op === 'auth_des') {
+      await selectAid();
+      return desfireAuthLegacyDes3(this.drv, tg, { keyNo, keyHex, mode: op === 'auth_des' ? 'des' : '3des' });
+    }
+    if (op === 'get_value') return desfireGetValue(this.drv, tg, aidHex, fileId);
+    if (op === 'configure_sdm') {
+      await selectAid();
+      await desfireAuthAes(this.drv, tg, keyNo, keyHex);
+      return configureNtag424Sdm(this.drv, tg, sdmOpts || {});
     }
     if (op === 'read') return desfireReadData(this.drv, tg, aidHex, fileId, offset, length);
     if (op === 'write') return desfireWriteData(this.drv, tg, aidHex, fileId, offset, dataHex);

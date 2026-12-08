@@ -35,6 +35,8 @@ MODULES = [
     "js/tags.js",
     "js/forensics.js",
     "js/forensics_lab.js",
+    "js/sequencer.js",
+    "js/rf_profiler.js",
     "js/p2p_link.js",
     "js/emulator.js",
     "js/reader_honeypot.js",
