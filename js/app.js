@@ -12,6 +12,7 @@ import { PN532Driver, buildPn532Frame } from './pn532.js';
 import { encodeRecords, wrapNdefTlv } from './ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags } from './tags.js';
 import { CardEmulator } from './emulator.js';
+import { ReaderHoneypot, formatHoneypotReport } from './reader_honeypot.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS, TNF_DOCS, TAG_FAMILY_DOCS } from './ndefdocs.js';
@@ -19,7 +20,11 @@ import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
 import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
-import { DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary } from './mifare_tools.js';
+import {
+  DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary,
+  MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
+  MIFARE_TIER4_KEY_COUNT,
+} from './mifare_tools.js';
 import { verifyNtag424Sun } from './desfire.js';
 import {
   sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, receiveOokMessage,
@@ -34,6 +39,11 @@ import {
   checkDualLaunchKey, HARMONIC_FREQUENCIES, RHYTHM_PATTERNS, transmitRhythmBeacon,
 } from './labs_strange.js';
 import { runDeepTagForensics, formatForensicsReport } from './forensics.js';
+import {
+  FIELD532_VERSION, buildPcapFromLogs, buildSealedEvidenceBundle,
+  verifySealedEvidenceBundle, analyzeBadgeFleet, runAirGapAudit,
+} from './forensics_lab.js';
+import { deriveDiversifiedMifareKey } from './crypto_extra.js';
 import {
   sendFileOverDep, receiveFileOverDep,
   sendChatOverDep, receiveChatOverDep,
@@ -52,6 +62,7 @@ const log = new InteractionLog();
 const driver = new PN532Driver(log);
 const tags = new TagManager(driver);
 const emulator = new CardEmulator(driver);
+const honeypot = new ReaderHoneypot(driver);
 
 window.pn532App = function () {
   return {
@@ -192,6 +203,38 @@ window.pn532App = function () {
 
     // Layer 3 Labs
     labsOpen: {},
+    appVersion: FIELD532_VERSION,
+    // Pillar 1: Reader Interrogator & APDU Honeypot
+    honeypotState: { running: false, mode: 'audit_reject', uid: '08 53 20 01', sessions: [], summary: { sessionCount: 0, totalApdus: 0, uidOnlySessions: 0, probedTargets: [], findings: [] } },
+    honeypotMode: 'audit_reject',
+    honeypotUid: '532001',
+    honeypotRulesText: '# Scripted Mock Smartcard Rules (PREFIX_HEX -> REPLY_HEX)\n00A4040007D2760000850101 -> 9000\n9060 -> 04010112001A059100\n* -> 6A82',
+    // Pillar 2: Forensic Case Workspace, Fleet Auditor, Sealed Bundles & Air-Gap Integrity
+    caseMeta: { caseId: '', analyst: '', notes: '' },
+    caseFleet: [],
+    fleetAudit: null,
+    bundleVerifyResult: null,
+    airGapAudit: null,
+    // Pillar 3: Offline Tier 5 KDF Workbench
+    kdfForm: { method: 'an10922', masterKeyHex: '00112233445566778899AABBCCDDEEFF', uidHex: '', aidHex: '3042F5', systemIdHex: '', sector: 1 },
+    kdfResult: null,
+    mifarePublicKeyLists: MIFARE_PUBLIC_KEY_LISTS,
+    otherChipDefaults: OTHER_CHIP_FACTORY_DEFAULTS,
+    tier4KeyCount: MIFARE_TIER4_KEY_COUNT,
+    keyScanPreset: 'all_public',
+    keyScanCustomKeys: [],
+    keyScanCustomName: '',
+    keyScanCustomPaste: '',
+    keyScanScope: 'locked', // 'locked' | 'all' | 'single'
+    keyScanSingleSector: 1,
+    keyScanTryA: true,
+    keyScanTryB: true,
+    keyScanStopFirst: true,
+    keyScanRunning: false,
+    keyScanAbort: false,
+    keyScanProgress: null,
+    keyScanResult: null,
+    keyScanShowOtherRef: false,
     rfSnifferRunning: false,
     rfSnifferAudio: false,
     rfSnifferSamples: [],
@@ -307,6 +350,7 @@ window.pn532App = function () {
       this._initialized = true;
       log.subscribe(() => { this.logs = [...log.entries]; });
       emulator.onUpdate = (st) => { this.emulation = st; };
+      honeypot.onUpdate = (st) => { this.honeypotState = st; };
       this.loadProfiles();
       this.loadCustomKeys();
 
@@ -473,6 +517,44 @@ window.pn532App = function () {
 
     async _stopEmuIfRunning() {
       if (emulator.running) await emulator.stop();
+      if (honeypot.running) await honeypot.stop();
+    },
+
+    _initDefaultInspector(tag) {
+      if (!tag) { this.inspected = null; return; }
+      if (tag.pages && tag.pages.length) {
+        this.inspected = describeType2Byte(tag, 3, 0);
+      } else if (tag.sectors && tag.sectors.length) {
+        const firstAuthed = tag.sectors.find((s) => s.authed && s.blocks && s.blocks.length);
+        if (firstAuthed) {
+          this.inspected = describeMifareClassicByte(tag, firstAuthed.sector, firstAuthed.blocks[0].block, null);
+        } else {
+          this.inspected = null;
+        }
+      } else {
+        this.inspected = null;
+      }
+    },
+
+    clearReadTab() {
+      this.lastTag = null;
+      this.inspected = null;
+      this.inspectPinned = false;
+      this.multiTargets = [];
+      this.tagDiff = null;
+      this.emvPublicResult = null;
+      this.felicaServiceResult = null;
+      this.readStegoDecrypted = '';
+      this.readStegoPass = '';
+      this.expandedRecords = {};
+      this.editPageNum = null;
+      this.editPageHex = '';
+      if (!this.keyScanRunning) {
+        this.keyScanProgress = null;
+        this.keyScanResult = null;
+      }
+      tags.lastReadTag = null;
+      this.notify('Read page cleared - ready to scan a fresh card', 'info');
     },
 
     async readTag(silent = false) {
@@ -484,15 +566,22 @@ window.pn532App = function () {
           passwordHex: this.readPassword,
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
           customKeys: this.customKeys,
+          timeoutMs: silent ? 1500 : 8000,
         });
         this.lastTag = tag;
         this.readStegoDecrypted = '';
+        this.emvPublicResult = null;
+        this.felicaServiceResult = null;
         this.expandedRecords = {};
         this.inspectPinned = false;
-        if (tag.pages && tag.pages.length) this.inspected = describeType2Byte(tag, 3, 0);
-        else if (tag.sectors && tag.sectors.length) this.inspected = describeMifareClassicByte(tag, 0, 0, 0);
+        this._initDefaultInspector(tag);
         if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
-        if (!silent) this.notify(`Read ${tag.chip} (${tag.records.length} record${tag.records.length === 1 ? '' : 's'})`);
+        if (!silent) {
+          const extra = tag.mifare
+            ? `${tag.mifare.unlocked_sectors}/${tag.mifare.total_sectors} sectors unlocked, ${tag.records.length} record${tag.records.length === 1 ? '' : 's'}`
+            : `${tag.records.length} record${tag.records.length === 1 ? '' : 's'}`;
+          this.notify(`Read ${tag.chip} (${extra})`);
+        }
         return tag;
       } catch (e) {
         if (!silent) this.notify(e.message, 'err');
@@ -562,10 +651,17 @@ window.pn532App = function () {
       while (this.autoRead && this.connected) {
         if (!this.busy && !emulator.running) {
           try {
-            const t = await tags.readTag({ passwordHex: this.readPassword, timeoutMs: 400 });
+            const t = await tags.readTag({
+              passwordHex: this.readPassword,
+              ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+              customKeys: this.customKeys,
+              timeoutMs: 400,
+            });
             if (t && (t.uid_compact !== lastUid || !this.lastTag)) {
               lastUid = t.uid_compact;
               this.lastTag = t;
+              this.inspectPinned = false;
+              this._initDefaultInspector(t);
               this.notify(`Auto-read ${t.chip} (${t.uid})`, 'info');
             }
           } catch {
@@ -944,15 +1040,151 @@ window.pn532App = function () {
       const rd = new FileReader();
       rd.onload = () => {
         const parsed = parseKeyDictionary(rd.result);
+        if (!parsed.length) { this.notify(`No valid 12-hex MIFARE keys found in ${f.name}`, 'err'); return; }
+        // Large dictionaries (>32 keys) would slow down everyday Tap & Read Tag; route them to the cancellable Lab #19 Scanner!
+        if (parsed.length > 32) {
+          this.keyScanCustomKeys = parsed;
+          this.keyScanCustomName = f.name;
+          this.keyScanPreset = 'custom';
+          this.notify(`Loaded ${parsed.length} keys from ${f.name} into Lab #19 Key Dictionary Scanner (keeps normal Tap & Read fast)`, 'info');
+          return;
+        }
         let added = 0;
         for (const k of parsed) {
           if (!this.customKeys.includes(k)) { this.customKeys.push(k); added++; }
         }
         localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
-        this.notify(`Imported ${added} new key(s) from ${f.name} (${this.customKeys.length} total)`);
+        this.notify(`Imported ${added} new key(s) from ${f.name} (${this.customKeys.length} pinned for Read)`);
       };
       rd.readAsText(f);
       ev.target.value = '';
+    },
+
+    // --- Offline MIFARE Classic Key Dictionary Scanner (Read quick-scan + Lab #19) ---
+    activeKeyScanList(presetOverride = null) {
+      const p = presetOverride || this.keyScanPreset;
+      if (p === 'custom') return this.keyScanCustomKeys;
+      return getBuiltInMifareKeyList(p);
+    },
+    keyScanEstimateText() {
+      const keys = this.activeKeyScanList();
+      const mult = (this.keyScanTryA ? 1 : 0) + (this.keyScanTryB ? 1 : 0);
+      const secPerLocked = ((keys.length * mult) * 0.055);
+      const secStr = secPerLocked < 60 ? `~${Math.max(1, Math.round(secPerLocked))}s` : `~${(secPerLocked / 60).toFixed(1)} min`;
+      return `${keys.length} key(s) · ${secStr} per locked sector on PN532`;
+    },
+    uploadKeyScanDict(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        const parsed = parseKeyDictionary(rd.result);
+        if (!parsed.length) { this.notify(`No valid 12-hex keys found in ${f.name}`, 'err'); return; }
+        this.keyScanCustomKeys = parsed;
+        this.keyScanCustomName = f.name;
+        this.keyScanPreset = 'custom';
+        this.notify(`Loaded ${parsed.length} offline key(s) from ${f.name}`, 'info');
+      };
+      rd.readAsText(f);
+      ev.target.value = '';
+    },
+    applyPastedKeyScanDict() {
+      const parsed = parseKeyDictionary(this.keyScanCustomPaste);
+      if (!parsed.length) { this.notify('Paste one or more 12-hex-character MIFARE keys (one per line)', 'err'); return; }
+      this.keyScanCustomKeys = parsed;
+      this.keyScanCustomName = 'Pasted list';
+      this.keyScanPreset = 'custom';
+      this.notify(`Loaded ${parsed.length} pasted key(s) into scanner`, 'info');
+    },
+    openKeyDictLab(scope = 'locked') {
+      this.keyScanScope = scope;
+      this.tab = 'labs';
+      this.labsOpen['lab19'] = true;
+    },
+    stopKeyScan() {
+      this.keyScanAbort = true;
+    },
+    async runQuickPublicKeysOnLocked() {
+      return this.runKeyDictScan({ presetOverride: 'all_public', scopeOverride: 'locked' });
+    },
+    async runKeyDictScan({ presetOverride = null, scopeOverride = null } = {}) {
+      if (!this.connected || this.keyScanRunning) return;
+      const keys = this.activeKeyScanList(presetOverride);
+      if (!keys.length) {
+        this.notify('Select a built-in key list or upload a .dic/.keys/.nfc file first', 'err');
+        return;
+      }
+      await this._stopEmuIfRunning();
+      this.autoRead = false;
+      this.keyScanRunning = true;
+      this.keyScanAbort = false;
+      this.keyScanResult = null;
+      this.keyScanProgress = { pct: 0, sector: 0, totalSectors: 0, keyIndex: 0, totalKeys: keys.length, keyHex: '', keyType: 'A', elapsedMs: 0, etaMs: 0, found: [], foundCount: 0 };
+
+      const scope = scopeOverride || this.keyScanScope;
+      let targetSectors = null;
+      if (scope === 'single') {
+        targetSectors = [Math.max(0, Math.min(39, Number(this.keyScanSingleSector) || 0))];
+      } else if (scope === 'locked' && this.lastTag && this.lastTag.sectors && this.lastTag.sectors.length) {
+        const locked = this.lastTag.sectors.filter((s) => !s.authed).map((s) => s.sector);
+        if (locked.length) targetSectors = locked;
+      }
+
+      try {
+        const res = await tags.scanMifareKeys({
+          keys,
+          sectors: targetSectors,
+          tryKeyA: this.keyScanTryA,
+          tryKeyB: this.keyScanTryB,
+          stopAtFirstKeyPerSector: this.keyScanStopFirst,
+          shouldStop: () => this.keyScanAbort,
+          onProgress: (p) => { this.keyScanProgress = p; },
+        });
+        this.keyScanResult = res;
+        if (res.found.length) {
+          this.notify(`Found ${res.uniqueKeys.length} key(s) unlocking ${res.found.length} sector(s) on ${res.chip}!`);
+        } else if (res.aborted) {
+          this.notify('Key scan stopped by user', 'info');
+        } else {
+          this.notify(`No matching keys found across ${res.sectorsScanned.length} sector(s) (${res.keysTested} keys tested)`, 'info');
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.keyScanRunning = false;
+        this.keyScanAbort = false;
+      }
+    },
+    async applyFoundKeysAndRead(keysToUse = null) {
+      const list = Array.isArray(keysToUse)
+        ? keysToUse
+        : (this.keyScanResult ? this.keyScanResult.uniqueKeys : []);
+      let added = 0;
+      for (const raw of list) {
+        const k = String(raw || '').replace(/[^0-9A-F]/gi, '').toUpperCase();
+        if (k.length === 12 && !this.customKeys.includes(k)) {
+          this.customKeys.unshift(k);
+          added++;
+        }
+      }
+      if (added > 0) {
+        localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
+      }
+      this.tab = 'read';
+      this.notify(
+        added > 0
+          ? `Added ${added} discovered key(s) to Read - reading card now…`
+          : 'Reading card with discovered key(s)…',
+        'info',
+      );
+      if (this.connected && !this.busy) {
+        await this.readTag();
+      }
+    },
+    downloadKeyScanDic(keys = null, filename = 'field532-keys.dic', title = 'Field532 Offline Key List') {
+      const list = Array.isArray(keys) ? keys : this.activeKeyScanList();
+      if (!list.length) { this.notify('No keys to export', 'err'); return; }
+      this.downloadBlob(formatKeyListAsDic(list, title), filename, 'text/plain');
     },
     computedTrailerHex() {
       try {
@@ -1295,7 +1527,158 @@ window.pn532App = function () {
     clearLogs() { log.clear(); },
 
     // Import / Export (Universal: Field532 JSON, Flipper .nfc, Raw .bin/.mfd/.ndef)
-    exportLogs() { this.downloadBlob(JSON.stringify(this.logs, null, 2), 'pn532-log.json', 'application/json'); },
+    exportLogs() { this.downloadBlob(JSON.stringify(this.logs, null, 2), 'field532-log.json', 'application/json'); },
+    exportLogsPcap() {
+      if (!this.logs.length) { this.notify('No logged wire frames to export', 'err'); return; }
+      const pcap = buildPcapFromLogs(this.logs);
+      this.downloadBlob(pcap, `field532-capture-${new Date().toISOString().slice(0, 10)}.pcap`, 'application/vnd.tcpdump.pcap');
+      this.notify(`Exported Wireshark .pcap (${pcap.length.toLocaleString()} bytes)`);
+    },
+
+    // --- Pillar 1: Reader Interrogator & APDU Honeypot ---
+    async startReaderHoneypot() {
+      if (!this.connected) return;
+      await this._stopEmuIfRunning();
+      this.autoRead = false;
+      try {
+        await honeypot.start({ mode: this.honeypotMode, uidHex: this.honeypotUid, rulesText: this.honeypotRulesText });
+        this.notify('Reader Interrogator / Honeypot active - present PN532 to a wall reader or phone', 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async stopReaderHoneypot() {
+      await honeypot.stop();
+      this.notify('Reader Interrogator stopped', 'info');
+    },
+    clearReaderHoneypot() {
+      honeypot.clear();
+      this.notify('Cleared captured reader sessions', 'info');
+    },
+    exportHoneypotReport() {
+      this.downloadBlob(formatHoneypotReport(this.honeypotState.sessions), 'field532-reader-interrogation.txt', 'text/plain');
+    },
+    exportHoneypotJson() {
+      this.downloadBlob(JSON.stringify(this.honeypotState, null, 2), 'field532-reader-interrogation.json', 'application/json');
+    },
+
+    // --- Pillar 2: Forensic Case Workspace, Badge Fleet, Sealed Bundles, Air-Gap & Zeroize ---
+    addCurrentTagToFleet() {
+      if (!this.lastTag) { this.notify('Scan a tag first before adding to Case Fleet', 'err'); return; }
+      const label = `Card #${this.caseFleet.length + 1} (${this.lastTag.chip})`;
+      this.caseFleet.push({
+        id: Date.now() + Math.random(),
+        label,
+        addedUtc: new Date().toISOString(),
+        tag: JSON.parse(JSON.stringify(this.lastTag)),
+      });
+      this.fleetAudit = analyzeBadgeFleet(this.caseFleet);
+      this.notify(`Added ${this.lastTag.uid || this.lastTag.chip} to Case Fleet (${this.caseFleet.length} total)`);
+    },
+    removeFleetItem(idx) {
+      this.caseFleet.splice(idx, 1);
+      this.fleetAudit = this.caseFleet.length ? analyzeBadgeFleet(this.caseFleet) : null;
+    },
+    loadFleetItemToRead(idx) {
+      const item = this.caseFleet[idx];
+      if (!item || !item.tag) return;
+      this.lastTag = JSON.parse(JSON.stringify(item.tag));
+      this.inspectPinned = false;
+      this._initDefaultInspector(this.lastTag);
+      this.tab = 'read';
+      this.notify(`Loaded ${item.label} into Read tab`, 'info');
+    },
+    exportSealedCaseBundle() {
+      const bundle = buildSealedEvidenceBundle({
+        caseId: this.caseMeta.caseId,
+        analyst: this.caseMeta.analyst,
+        notes: this.caseMeta.notes,
+        deviceInfo: { firmware: this.firmware, connectionLabel: this.connectionLabel, transportMode: this.transportMode },
+        selfTestReport: this.selfTestReport,
+        fleetTags: this.caseFleet,
+        forensicsReport: this.forensicsReport,
+        honeypotSessions: this.honeypotState.sessions,
+        logs: this.logs,
+      });
+      const slug = (bundle.payload.case_meta.case_id || 'case').replace(/[^a-zA-Z0-9_-]/g, '_');
+      this.downloadBlob(JSON.stringify(bundle, null, 2), `field532-evidence-${slug}.json`, 'application/json');
+      this.notify(`Exported SHA-256 Sealed Bundle (${bundle.integrity.payload_sha256.slice(0, 12)}…)`);
+    },
+    verifySealedBundleFile(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const res = verifySealedEvidenceBundle(rd.result);
+          this.bundleVerifyResult = res;
+          this.notify(res.valid ? `SEAL VALID: SHA-256 verified for ${res.caseId}` : 'TAMPER DETECTED: SHA-256 mismatch!', res.valid ? 'ok' : 'err');
+        } catch (e) { this.notify(e.message, 'err'); }
+      };
+      rd.readAsText(f);
+      ev.target.value = '';
+    },
+    async runAirGapCheck() {
+      this.airGapAudit = await runAirGapAudit();
+      this.notify(this.airGapAudit.verdict, this.airGapAudit.airGapPass ? 'ok' : 'info');
+    },
+    async zeroizeLabSession() {
+      if (!window.confirm('ZEROIZE LAB SESSION?\n\nThis permanently wipes all locally saved custom MIFARE keys, NDEF profiles, Case Fleet dumps, Activity Logs, Forensics reports, Honeypot sessions, and Terminal history from this browser. Continue?')) return;
+      await this._stopEmuIfRunning();
+      this.autoRead = false;
+      this.keyScanAbort = true;
+      for (const k of [PROFILES_KEY, WELCOME_KEY, CUSTOM_KEYS_STORAGE]) {
+        try { localStorage.removeItem(k); } catch {}
+      }
+      this.customKeys = [];
+      this.profiles = [];
+      this.keyScanCustomKeys = [];
+      this.keyScanCustomName = '';
+      this.keyScanCustomPaste = '';
+      this.keyScanResult = null;
+      this.keyScanProgress = null;
+      this.lastTag = null;
+      this.compareTag = null;
+      this.tagDiff = null;
+      this.inspected = null;
+      this.inspectPinned = false;
+      this.multiTargets = [];
+      this.writeRecords = [];
+      this.termHistory = [];
+      this.caseFleet = [];
+      this.fleetAudit = null;
+      this.bundleVerifyResult = null;
+      this.forensicsReport = null;
+      this.selfTestReport = null;
+      this.kdfResult = null;
+      honeypot.clear();
+      log.clear();
+      tags.lastReadTag = null;
+      this.notify('Lab session zeroized - all local keys, dumps, and logs wiped', 'info');
+    },
+
+    // --- Pillar 3: Offline Tier 5 KDF / Key Diversification Workbench ---
+    computeKdfKey() {
+      try {
+        const uidHex = this.kdfForm.uidHex || (this.lastTag ? this.lastTag.uid_compact : '');
+        this.kdfResult = deriveDiversifiedMifareKey({
+          method: this.kdfForm.method,
+          masterKeyHex: this.kdfForm.masterKeyHex,
+          uidHex,
+          aidHex: this.kdfForm.aidHex,
+          systemIdHex: this.kdfForm.systemIdHex,
+          sector: Number(this.kdfForm.sector) || 0,
+        });
+        this.notify(`Derived ${this.kdfResult.method} key (${this.kdfResult.mifare6Hex})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    addKdfKeyToRead() {
+      if (!this.kdfResult || !this.kdfResult.mifare6Hex) return;
+      const k = this.kdfResult.mifare6Hex;
+      if (!this.customKeys.includes(k)) {
+        this.customKeys.unshift(k);
+        localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
+      }
+      this.notify(`Added derived 6B key ${k} to Read custom keys`);
+    },
     exportTagJson() {
       if (this.lastTag) this.downloadBlob(exportTagJson(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.json`, 'application/json');
     },
@@ -1320,10 +1703,12 @@ window.pn532App = function () {
       const rd = new FileReader();
       const finish = (tag) => {
         this.lastTag = tag;
+        this.readStegoDecrypted = '';
+        this.emvPublicResult = null;
+        this.felicaServiceResult = null;
         this.expandedRecords = {};
         this.inspectPinned = false;
-        if (tag.pages && tag.pages.length) this.inspected = describeType2Byte(tag, 3, 0);
-        else if (tag.sectors && tag.sectors.length) this.inspected = describeMifareClassicByte(tag, 0, 0, 0);
+        this._initDefaultInspector(tag);
         if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
         this.notify(`Imported ${f.name} (${tag.chip}, ${tag.records.length} record(s))`);
       };
@@ -1551,7 +1936,7 @@ window.pn532App = function () {
       this.labsOpen[id] = !this.labsOpen[id];
     },
     setAllLabs(open) {
-      const ids = ['p2p', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8', 'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17'];
+      const ids = ['p2p', 'lab1', 'lab2', 'lab3', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8', 'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17', 'lab19', 'lab20'];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);
       this.labsOpen = next;

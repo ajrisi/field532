@@ -13,7 +13,7 @@ import { inspectDesfire, desfireAuthAes, desfireReadData, desfireWriteData } fro
 import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
 import { inspectSecurityCardDeep } from './security_cards.js';
 import { verifyNxpOriginalitySignature } from './crypto_extra.js';
-import { buildMad1NdefLayout } from './mifare_tools.js';
+import { buildMad1NdefLayout, analyzeMifareClassic } from './mifare_tools.js';
 import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault } from './labs_strange.js';
 
@@ -209,16 +209,243 @@ export class TagManager {
     return true;
   }
 
-  async readTag({ passwordHex = '', ulcKeyHex = '', customKeys = [], timeoutMs = 1500 } = {}) {
-    let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
-    if (!targets.length) {
-      for (const brTy of [0x01, 0x02, 0x03, 0x04]) {
-        try {
-          targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 300);
-          if (targets.length) break;
-        } catch {}
+  /**
+   * Poll for a passive NFC target up to timeoutMs.
+   * For short timeouts (<= 800ms, e.g. Auto-Scan) performs a single snappy sweep.
+   * For interactive clicks (e.g. 8000ms) repeatedly polls until a tag is tapped or deadline expires.
+   */
+  async pollForTarget(timeoutMs = 8000, { multiProtocol = true, maxTg = 1 } = {}) {
+    const deadline = Date.now() + Math.max(250, timeoutMs);
+    const singleShot = timeoutMs <= 800;
+    const extraBrTy = multiProtocol ? [0x01, 0x02, 0x03, 0x04] : [];
+
+    while (true) {
+      const rem = deadline - Date.now();
+      const stepTimeout = Math.min(Math.max(rem, 300), 1200);
+      let targets = [];
+      try {
+        targets = await this.drv.inListPassiveTarget(maxTg, 0x00, new Uint8Array(0), stepTimeout);
+      } catch {}
+      if (targets.length) return targets;
+
+      if (extraBrTy.length) {
+        for (const brTy of extraBrTy) {
+          if (!singleShot && Date.now() >= deadline) break;
+          try {
+            targets = await this.drv.inListPassiveTarget(maxTg, brTy, new Uint8Array(0), 300);
+            if (targets.length) return targets;
+          } catch {}
+        }
+      }
+
+      if (singleShot || Date.now() >= deadline) return [];
+      await new Promise((r) => setTimeout(r, Math.min(80, Math.max(10, deadline - Date.now()))));
+    }
+  }
+
+  /**
+   * Re-select an ISO 14443-A card (required on real MIFARE Classic silicon after any failed Auth,
+   * because failed authentication immediately transitions the card into HALT state).
+   */
+  async _reselectIso14443A(timeoutMs = 450) {
+    try {
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
+      if (targets.length) return targets[0];
+    } catch {}
+    // Fallback: brief RF field cycle wakes cards that ignore REQA in HALT state
+    try {
+      await this.drv.setRfField(false);
+      await new Promise((r) => setTimeout(r, 15));
+      await this.drv.setRfField(true);
+      await new Promise((r) => setTimeout(r, 10));
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
+      if (targets.length) return targets[0];
+    } catch {}
+    return null;
+  }
+
+  /**
+   * Authenticate a MIFARE Classic sector trying candidate keys (Key A then Key B),
+   * properly re-selecting the card after every failed attempt so the card never stays stuck in HALT.
+   */
+  async _authMifareSector(tgRef, firstBlk, uid4, keyHexList) {
+    for (const kHex of keyHexList) {
+      const key = parseHex(kHex);
+      if (key.length !== 6) continue;
+      for (const [kType, kCmd] of [['A', MIFARE_CMD_AUTH_A], ['B', MIFARE_CMD_AUTH_B]]) {
+        const res = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([kCmd, firstBlk]), key, uid4));
+        if (res.status === 0) {
+          return { authed: true, keyHex: kHex, keyType: kType };
+        }
+        const re = await this._reselectIso14443A(450);
+        if (re) tgRef.tg = re.tg;
       }
     }
+    return { authed: false, keyHex: '', keyType: 'A' };
+  }
+
+  /**
+   * Cancellable, progress-reporting MIFARE Classic sector key scanner (100% local / air-gapped).
+   * Properly re-selects the card after every failed auth (HALT recovery) and dynamically prioritizes matched keys.
+   */
+  async scanMifareKeys({
+    keys = [],
+    sectors = null,
+    tryKeyA = true,
+    tryKeyB = true,
+    stopAtFirstKeyPerSector = true,
+    onProgress = null,
+    shouldStop = null,
+    timeoutMs = 6000,
+  } = {}) {
+    const cleanKeys = [];
+    const seen = new Set();
+    for (const raw of keys) {
+      const k = String(raw || '').replace(/\s+/g, '').toUpperCase();
+      if (/^[0-9A-F]{12}$/.test(k) && !seen.has(k)) {
+        seen.add(k);
+        cleanKeys.push(k);
+      }
+    }
+    if (!cleanKeys.length) throw new Error('Key list is empty - select a built-in list or load a .dic/.keys/.nfc file');
+    if (!tryKeyA && !tryKeyB) throw new Error('Enable at least one of Key A or Key B');
+
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false, maxTg: 1 });
+    if (!targets.length) throw new PN532Error('No MIFARE Classic card detected - place card on reader and retry');
+    const t = targets[0];
+    const sak = t.sak ?? 0;
+    if (![0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
+      throw new PN532Error(`Detected card (SAK 0x${sak.toString(16).toUpperCase().padStart(2, '0')}) is not a MIFARE Classic 1K/4K`);
+    }
+
+    const is4k = sak === 0x18;
+    const totalCardSectors = is4k ? 40 : 16;
+    const chip = is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K';
+    const uid = t.uid || new Uint8Array(0);
+    const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
+    const targetSectors = Array.isArray(sectors) && sectors.length
+      ? sectors.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n < totalCardSectors)
+      : Array.from({ length: totalCardSectors }, (_, i) => i);
+    if (!targetSectors.length) throw new Error('No valid target sectors selected');
+
+    const keyTypes = [];
+    if (tryKeyA) keyTypes.push(['A', MIFARE_CMD_AUTH_A]);
+    if (tryKeyB) keyTypes.push(['B', MIFARE_CMD_AUTH_B]);
+
+    const totalSteps = targetSectors.length * cleanKeys.length * keyTypes.length;
+    let completedSteps = 0;
+    let attemptsRun = 0;
+    let aborted = false;
+    const found = [];
+    const matchedKeys = [];
+    const tgRef = { tg: t.tg };
+    const t0 = Date.now();
+
+    let loweredRetries = false;
+    try {
+      await this.drv.setMaxRetries(0xFF, 0x01, 0x04);
+      loweredRetries = true;
+    } catch {}
+
+    const emit = (extra = {}) => {
+      if (typeof onProgress !== 'function') return;
+      const elapsedMs = Date.now() - t0;
+      const rate = attemptsRun > 0 ? elapsedMs / attemptsRun : 45;
+      const remainingSteps = Math.max(0, totalSteps - completedSteps);
+      onProgress({
+        uid: fmtHex(uid),
+        chip,
+        totalSectors: targetSectors.length,
+        totalKeys: cleanKeys.length,
+        completedSteps,
+        totalSteps,
+        pct: totalSteps > 0 ? Math.min(100, Math.round((completedSteps / totalSteps) * 100)) : 100,
+        elapsedMs,
+        etaMs: Math.round(remainingSteps * rate),
+        found: [...found],
+        foundCount: found.length,
+        aborted,
+        ...extra,
+      });
+    };
+
+    try {
+      for (let si = 0; si < targetSectors.length; si++) {
+        if (shouldStop && shouldStop()) { aborted = true; break; }
+        const sec = targetSectors[si];
+        const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+        const orderedKeys = [...matchedKeys, ...cleanKeys.filter((k) => !matchedKeys.includes(k))];
+        let foundA = false;
+        let foundB = false;
+        let stepsUsedInSec = 0;
+        const maxStepsInSec = orderedKeys.length * keyTypes.length;
+
+        for (let ki = 0; ki < orderedKeys.length; ki++) {
+          if (shouldStop && shouldStop()) { aborted = true; break; }
+          const kHex = orderedKeys[ki];
+          const kBytes = parseHex(kHex);
+
+          for (const [kType, kCmd] of keyTypes) {
+            if (shouldStop && shouldStop()) { aborted = true; break; }
+            if ((kType === 'A' && foundA) || (kType === 'B' && foundB)) {
+              completedSteps++;
+              stepsUsedInSec++;
+              continue;
+            }
+            emit({ sector: sec, sectorIndex: si + 1, keyHex: kHex, keyType: kType, keyIndex: ki + 1 });
+            attemptsRun++;
+            const res = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([kCmd, firstBlk]), kBytes, uid4));
+            completedSteps++;
+            stepsUsedInSec++;
+            if (res.status === 0) {
+              if (kType === 'A') foundA = true;
+              else foundB = true;
+              found.push({ sector: sec, keyType: kType, keyHex: kHex, firstBlock: firstBlk });
+              if (!matchedKeys.includes(kHex)) matchedKeys.unshift(kHex);
+              emit({ sector: sec, sectorIndex: si + 1, keyHex: kHex, keyType: kType, keyIndex: ki + 1, justFound: true });
+              if (stopAtFirstKeyPerSector) break;
+            } else {
+              const re = await this._reselectIso14443A(450);
+              if (re) tgRef.tg = re.tg;
+            }
+          }
+          if (aborted) break;
+          if ((stopAtFirstKeyPerSector && (foundA || foundB)) || (foundA && foundB)) {
+            // Fast-forward remaining steps for this sector so progress bar reaches 100% accurately
+            completedSteps += Math.max(0, maxStepsInSec - stepsUsedInSec);
+            break;
+          }
+        }
+      }
+    } finally {
+      if (loweredRetries) {
+        await this.drv.setMaxRetries(0xFF, 0x01, 0x20).catch(() => {});
+      }
+    }
+
+    const uniqueKeys = Array.from(new Set(found.map((f) => f.keyHex)));
+    const elapsedMs = Date.now() - t0;
+    emit({ done: true, sector: targetSectors[targetSectors.length - 1], sectorIndex: targetSectors.length, keyHex: '', keyType: '' });
+    this.drv.log.add(
+      `MIFARE Key Scanner ${aborted ? 'stopped' : 'finished'} on ${chip} (${fmtHex(uid)}): ${found.length} match(es) across ${targetSectors.length} sector(s) in ${(elapsedMs / 1000).toFixed(1)}s`,
+      { level: found.length ? 'tag' : 'info', category: 'tag' },
+    );
+    return {
+      uid: fmtHex(uid),
+      chip,
+      is4k,
+      totalSectors: totalCardSectors,
+      sectorsScanned: targetSectors,
+      keysTested: cleanKeys.length,
+      found,
+      uniqueKeys,
+      elapsedMs,
+      aborted,
+    };
+  }
+
+  async readTag({ passwordHex = '', ulcKeyHex = '', customKeys = [], timeoutMs = 8000 } = {}) {
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected - place a tag on the reader and try again');
 
     const t = targets[0];
@@ -247,6 +474,7 @@ export class TagManager {
       records: [],
       pages: [],
       sectors: [],
+      mifare: null,
       desfire: null,
       emv: null,
       security_card: null,
@@ -422,9 +650,11 @@ export class TagManager {
         result.security_card = sec;
         if (!result.desfire && !result.emv) {
           if (sec.epassport) result.chip = 'ICAO 9303 ePassport / eMRTD';
-          else if (sec.fido2) result.chip = 'FIDO2 / YubiKey Security Key';
+          else if (sec.fido2) result.chip = sec.fido2.hardwareModel || 'FIDO2 / YubiKey Security Key';
           else if (sec.openpgp) result.chip = 'OpenPGP Smartcard';
           else if (sec.piv) result.chip = 'NIST PIV Smartcard';
+          else if (sec.seos) result.chip = 'HID iCLASS SEOS Access Card';
+          else if (sec.calypso) result.chip = 'Calypso Transit Smartcard';
         }
       }
     } catch {}
@@ -435,48 +665,97 @@ export class TagManager {
     const is4k = sak === 0x18;
     result.chip = is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K';
     result.user_bytes = is4k ? 3440 : 752;
-    result.writable = true;
 
-    const keys = [...customKeys, ...DEFAULT_MIFARE_KEYS].map((k) => parseHex(k));
-    const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
-    const ndefChunks = [];
-    const totalSectors = is4k ? 40 : 16;
-
-    for (let sec = 0; sec < totalSectors; sec++) {
-      const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
-      const blkCount = sec < 32 ? 4 : 16;
-      let authed = false;
-      let usedKey = '';
-      let usedKeyType = 'A';
-      for (const key of keys) {
-        const { status } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
-        if (status === 0) { authed = true; usedKey = fmtHexCompact(key); usedKeyType = 'A'; break; }
-        const rB = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_B, firstBlk]), key, uid4));
-        if (rB.status === 0) { authed = true; usedKey = fmtHexCompact(key); usedKeyType = 'B'; break; }
+    // Deduplicate candidate keys (custom keys first, then well-known defaults)
+    const baseKeys = [];
+    const seen = new Set();
+    for (const raw of [...customKeys, ...DEFAULT_MIFARE_KEYS]) {
+      const clean = String(raw || '').replace(/\s+/g, '').toUpperCase();
+      if (/^[0-9A-F]{12}$/.test(clean) && !seen.has(clean)) {
+        seen.add(clean);
+        baseKeys.push(clean);
       }
-      const blocks = [];
-      if (authed) {
-        for (let b = 0; b < blkCount; b++) {
-          const blk = firstBlk + b;
-          const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, blk]));
-          if (status === 0 && data.length >= 16) {
-            const b16 = data.slice(0, 16);
-            const isTrailer = b === blkCount - 1;
-            const vb = !isTrailer && blk > 0 ? decodeValueBlock(b16) : null;
-            blocks.push({
-              block: blk,
-              hex: fmtHex(b16),
-              ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
-              is_trailer: isTrailer,
-              value_block: vb,
-            });
-            if (sec >= 1 && !isTrailer) ndefChunks.push(b16);
+    }
+    const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
+    const totalSectors = is4k ? 40 : 16;
+    const tgRef = { tg };
+    const matchedKeys = []; // Keys already verified on this card are tried first on subsequent sectors
+
+    // Lower passive retry count briefly so re-selects after failed auth are fast
+    let loweredRetries = false;
+    try {
+      await this.drv.setMaxRetries(0xFF, 0x01, 0x04);
+      loweredRetries = true;
+    } catch {}
+
+    try {
+      for (let sec = 0; sec < totalSectors; sec++) {
+        const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+        const blkCount = sec < 32 ? 4 : 16;
+
+        // Try previously-matched keys on this card first (greatly accelerates cards with MAD/custom keys)
+        const orderedKeys = [...matchedKeys, ...baseKeys.filter((k) => !matchedKeys.includes(k))];
+        const auth = await this._authMifareSector(tgRef, firstBlk, uid4, orderedKeys);
+        if (auth.authed && auth.keyHex && !matchedKeys.includes(auth.keyHex)) {
+          matchedKeys.unshift(auth.keyHex);
+        }
+
+        const blocks = [];
+        if (auth.authed) {
+          for (let b = 0; b < blkCount; b++) {
+            const blk = firstBlk + b;
+            const { status, data } = await this.drv.inDataExchange(tgRef.tg, new Uint8Array([MIFARE_CMD_READ, blk]));
+            if (status === 0 && data.length >= 16) {
+              const b16 = data.slice(0, 16);
+              const isTrailer = b === blkCount - 1;
+              const vb = !isTrailer && blk > 0 ? decodeValueBlock(b16) : null;
+              blocks.push({
+                block: blk,
+                hex: fmtHex(b16),
+                ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+                is_trailer: isTrailer,
+                value_block: vb,
+              });
+            } else {
+              // Recover if a single block read fails (e.g. read-protected block)
+              const re = await this._reselectIso14443A(400);
+              if (re) tgRef.tg = re.tg;
+            }
           }
         }
+        result.sectors.push({
+          sector: sec,
+          authed: auth.authed,
+          key_a: auth.keyHex,
+          key_type: auth.keyType,
+          blocks,
+        });
       }
-      result.sectors.push({ sector: sec, authed, key_a: usedKey, key_type: usedKeyType, blocks });
+    } finally {
+      if (loweredRetries) {
+        await this.drv.setMaxRetries(0xFF, 0x01, 0x20).catch(() => {});
+      }
     }
-    const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
+
+    // Run full non-invasive MIFARE Classic analysis (Block 0 silicon/BCC, MAD1/MAD2 CRC-8, C1/C2/C3 access bits, Key B)
+    const analysis = analyzeMifareClassic(result);
+    result.mifare = analysis;
+    result.writable = analysis ? analysis.writable_sectors > 0 : false;
+    result.locked = analysis ? (analysis.unlocked_sectors === 0 || analysis.writable_sectors === 0) : true;
+
+    // Extract NDEF: prefer MAD-declared NDEF sectors (03 E1) when present, otherwise scan unlocked sectors 1+
+    const ndefTargetSectors = (analysis && analysis.mad && analysis.mad.ndefSectors.length)
+      ? new Set(analysis.mad.ndefSectors)
+      : null;
+    const ndefChunks = [];
+    for (const s of result.sectors) {
+      if (!s.authed || s.sector === 0) continue;
+      if (ndefTargetSectors && !ndefTargetSectors.has(s.sector)) continue;
+      for (const b of s.blocks) {
+        if (!b.is_trailer && b.hex) ndefChunks.push(parseHex(b.hex));
+      }
+    }
+    const ndef = ndefChunks.length ? unwrapNdefTlv(concatBytes(...ndefChunks)) : new Uint8Array(0);
     if (ndef.length) {
       result.ndef_hex = fmtHex(ndef);
       result.used_bytes = ndef.length;
@@ -544,19 +823,11 @@ export class TagManager {
   }
 
   async writeNdef(records, {
-    passwordHex = '', ulcKeyHex = '', customKeys = [], verify = true, timeoutMs = 1500,
+    passwordHex = '', ulcKeyHex = '', customKeys = [], verify = true, timeoutMs = 8000,
     hiddenMode = 'none', hiddenText = '', hiddenPassphrase = '', hiddenAsHex = false,
   } = {}) {
     const ndefBytes = encodeRecords(records);
-    let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
-    if (!targets.length) {
-      for (const brTy of [0x01, 0x02, 0x03, 0x04]) {
-        try {
-          targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 300);
-          if (targets.length) break;
-        } catch {}
-      }
-    }
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected - tap a tag to write');
     const t = targets[0];
 
@@ -658,26 +929,23 @@ export class TagManager {
       const is4k = sak === 0x18;
       let tlv = wrapNdefTlv(ndefBytes);
       if (tlv.length % 16 !== 0) tlv = concatBytes(tlv, new Uint8Array(16 - (tlv.length % 16)));
-      const keys = [...customKeys, ...DEFAULT_MIFARE_KEYS].map((k) => parseHex(k));
+      const keyHexList = [...customKeys, ...DEFAULT_MIFARE_KEYS]
+        .map((k) => String(k || '').replace(/\s+/g, '').toUpperCase())
+        .filter((k, idx, arr) => /^[0-9A-F]{12}$/.test(k) && arr.indexOf(k) === idx);
       const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
       const totalSectors = is4k ? 40 : 16;
+      const tgRef = { tg: t.tg };
       let offset = 0;
       let blocksWritten = 0;
       for (let sec = 1; sec < totalSectors && offset < tlv.length; sec++) {
         const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
         const dataBlks = sec < 32 ? 3 : 15;
-        let authed = false;
-        for (const key of keys) {
-          const rA = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
-          if (rA.status === 0) { authed = true; break; }
-          const rB = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_B, firstBlk]), key, uid4));
-          if (rB.status === 0) { authed = true; break; }
-        }
-        if (!authed) throw new PN532Error(`MIFARE Classic authentication failed on sector ${sec}`);
+        const auth = await this._authMifareSector(tgRef, firstBlk, uid4, keyHexList);
+        if (!auth.authed) throw new PN532Error(`MIFARE Classic authentication failed on sector ${sec}`);
         for (let b = 0; b < dataBlks && offset < tlv.length; b++) {
           const blk = firstBlk + b;
           const chunk16 = tlv.slice(offset, offset + 16);
-          const { status } = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), chunk16));
+          const { status } = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), chunk16));
           if (status !== 0) throw new PN532Error(`MIFARE Classic block ${blk} write failed: ${errorName(status)}`, status);
           offset += 16;
           blocksWritten++;
@@ -766,7 +1034,7 @@ export class TagManager {
   }
 
   async eraseTag({ passwordHex = '', ulcKeyHex = '', formatNdef = true } = {}) {
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
     if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
@@ -792,7 +1060,7 @@ export class TagManager {
     const srcPages = (sourceTag.pages || []).filter((p) => p.region === 'user');
     if (!srcPages.length) throw new PN532Error('Source tag has no Type 2 user memory pages to clone');
 
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No target NFC tag detected');
     const t = targets[0];
     if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
@@ -827,7 +1095,7 @@ export class TagManager {
     if (pwd.length !== 4) throw new Error('Password (PWD) must be 4 bytes (8 hex chars)');
     if (pack.length !== 2) throw new Error('PACK must be 2 bytes (4 hex chars)');
 
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
     if (currentPwdHex) await this._type2PwdAuth(t.tg, parseHex(currentPwdHex));
@@ -852,7 +1120,7 @@ export class TagManager {
   }
 
   async removePassword(currentPwdHex) {
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
     if (currentPwdHex) await this._type2PwdAuth(t.tg, parseHex(currentPwdHex));
@@ -936,7 +1204,7 @@ export class TagManager {
     if (isTrailer && !allowTrailer) {
       throw new PN532Error(`Refusing to overwrite sector trailer (block ${blockNum}) without explicit confirmation (corrupt access bits permanently lock the sector)`);
     }
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No MIFARE Classic tag detected');
     const t = targets[0];
     const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
@@ -1020,8 +1288,8 @@ export class TagManager {
 
   // --- Layer 1 & Layer 2 Complete Spec Extensions ---
 
-  async scanMultiTargets(timeoutMs = 1500) {
-    const targets = await this.drv.inListPassiveTarget(2, 0x00, new Uint8Array(0), timeoutMs);
+  async scanMultiTargets(timeoutMs = 5000) {
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false, maxTg: 2 });
     return targets.map((t) => ({
       tg: t.tg,
       protocol: t.protocol || 'ISO14443-A',
@@ -1033,18 +1301,19 @@ export class TagManager {
   }
 
   async formatMifareClassicNdef({ currentKeyHex = 'FFFFFFFFFFFF', keyBHex = 'FFFFFFFFFFFF' } = {}) {
-    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    const targets = await this.pollForTarget(6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No MIFARE Classic tag detected');
     const t = targets[0];
+    const tgRef = { tg: t.tg };
     const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
     const curKey = parseHex(currentKeyHex);
     const mad = buildMad1NdefLayout({ keyBHex, ndefSectors: 15 });
 
     // 1. Format Sector 0 (Blocks 1, 2, Trailer 3)
-    const a0 = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 1]), curKey, uid4));
+    const a0 = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 1]), curKey, uid4));
     if (a0.status !== 0) throw new PN532Error('Sector 0 Auth A failed with current key');
     for (const [blk, bytes] of [[1, mad.block1], [2, mad.block2], [3, mad.sec0Trailer]]) {
-      const w = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), bytes));
+      const w = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), bytes));
       if (w.status !== 0) throw new PN532Error(`MAD Sector 0 write failed at block ${blk}`);
     }
 
@@ -1053,14 +1322,18 @@ export class TagManager {
     for (let sec = 1; sec < 16; sec++) {
       const firstBlk = sec * 4;
       const trailerBlk = firstBlk + 3;
-      const a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), curKey, uid4));
-      if (a.status !== 0) continue;
+      const a = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), curKey, uid4));
+      if (a.status !== 0) {
+        const re = await this._reselectIso14443A(450);
+        if (re) tgRef.tg = re.tg;
+        continue;
+      }
       if (sec === 1) {
         const emptyNdef = new Uint8Array(16);
         emptyNdef[0] = 0x03; emptyNdef[1] = 0x00; emptyNdef[2] = 0xFE;
-        await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, firstBlk]), emptyNdef));
+        await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, firstBlk]), emptyNdef));
       }
-      const w = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, trailerBlk]), mad.ndefTrailer));
+      const w = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, trailerBlk]), mad.ndefTrailer));
       if (w.status === 0) sectorsFormatted++;
     }
     this.drv.log.add(`Formatted MIFARE Classic MAD1 NDEF (CRC=0x${mad.crc.toString(16).toUpperCase()}, ${sectorsFormatted} sectors)`, { level: 'warn', category: 'tag' });
@@ -1296,7 +1569,7 @@ export function importTagJson(text) {
   const records = Array.isArray(obj.records)
     ? obj.records
     : (obj.ndef_hex ? decodeRecords(parseHex(obj.ndef_hex)) : []);
-  return {
+  const tagOut = {
     protocol: obj.protocol || 'ISO14443-A',
     chip: obj.chip || 'Unknown Tag',
     family: obj.family || 'unknown',
@@ -1319,6 +1592,7 @@ export function importTagJson(text) {
     records,
     pages: obj.pages || [],
     sectors: obj.sectors || [],
+    mifare: obj.mifare || null,
     desfire: obj.desfire || null,
     emv: obj.emv || null,
     security_card: obj.security_card || null,
@@ -1328,6 +1602,10 @@ export function importTagJson(text) {
     tamper_status: obj.tamper_status || null,
     timestamp: obj.timestamp || new Date().toISOString(),
   };
+  if (!tagOut.mifare && tagOut.sectors.length) {
+    tagOut.mifare = analyzeMifareClassic(tagOut);
+  }
+  return tagOut;
 }
 
 export function exportRawBinary(tag) {
@@ -1342,7 +1620,17 @@ export function exportRawBinary(tag) {
     for (const s of tag.sectors) {
       for (const b of (s.blocks || [])) {
         if (b.block < totalBlocks && b.hex) {
-          out.set(parseHex(b.hex).slice(0, 16), b.block * 16);
+          const b16 = new Uint8Array(parseHex(b.hex).slice(0, 16));
+          // Preserve discovered Key A / Key B inside exported trailer bytes (hardware masks Key A as 00..00 on read)
+          if (b.is_trailer) {
+            if (s.key_a && (s.key_type || 'A') === 'A' && /^[0-9A-F]{12}$/i.test(s.key_a)) {
+              b16.set(parseHex(s.key_a), 0);
+            }
+            if (s.key_b && /^[0-9A-F]{12}$/i.test(s.key_b)) {
+              b16.set(parseHex(s.key_b), 10);
+            }
+          }
+          out.set(b16, b.block * 16);
         }
       }
     }
@@ -1391,13 +1679,15 @@ export function importRawBinary(bytes, filename = '') {
     }
     const uid = bytes.slice(0, 4);
     const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
-    return {
+    const mfcTag = {
       protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K', family: 'mifare_classic',
-      uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: fmtHex(bytes.slice(6, 8)), sak: `0x${bytes[5].toString(16).toUpperCase().padStart(2, '0')}`,
+      uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: fmtHex(new Uint8Array([bytes[7], bytes[6]])), sak: `0x${bytes[5].toString(16).toUpperCase().padStart(2, '0')}`,
       user_bytes: is4k ? 3440 : 752, used_bytes: ndef.length, writable: true, locked: false,
       password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
-      pages: [], sectors, desfire: null, emv: null, timestamp: new Date().toISOString(),
+      pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
+    mfcTag.mifare = analyzeMifareClassic(mfcTag);
+    return mfcTag;
   }
   // Type 2 (NTAG / Ultralight) binary dump (multiple of 4 bytes)
   const totalPages = Math.floor(len / 4);
@@ -1448,8 +1738,28 @@ export function exportFlipperNfc(tag) {
     const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
     lines.push(`Mifare Classic type: ${is4k ? '4K' : '1K'}`);
     lines.push('Data format version: 2');
+    const unknownBlk = '?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??';
     for (const s of tag.sectors) {
-      for (const b of (s.blocks || [])) lines.push(`Block ${b.block}: ${b.hex}`);
+      const firstBlk = s.sector < 32 ? s.sector * 4 : 128 + (s.sector - 32) * 16;
+      const blkCount = s.sector < 32 ? 4 : 16;
+      if (s.blocks && s.blocks.length) {
+        for (const b of s.blocks) {
+          let hexOut = b.hex;
+          if (b.is_trailer && b.hex) {
+            const b16 = new Uint8Array(parseHex(b.hex).slice(0, 16));
+            if (s.key_a && (s.key_type || 'A') === 'A' && /^[0-9A-F]{12}$/i.test(s.key_a)) {
+              b16.set(parseHex(s.key_a), 0);
+            }
+            if (s.key_b && /^[0-9A-F]{12}$/i.test(s.key_b)) {
+              b16.set(parseHex(s.key_b), 10);
+            }
+            hexOut = fmtHex(b16);
+          }
+          lines.push(`Block ${b.block}: ${hexOut}`);
+        }
+      } else {
+        for (let i = 0; i < blkCount; i++) lines.push(`Block ${firstBlk + i}: ${unknownBlk}`);
+      }
     }
   } else if (tag.ndef_hex) {
     lines.push(`# NDEF: ${tag.ndef_hex}`);
@@ -1481,7 +1791,10 @@ export function importFlipperNfc(text) {
       }
     } else if (line.startsWith('Block ')) {
       const m = line.match(/^Block\s+(\d+):\s*(.+)$/);
-      if (m) blockMap.set(Number(m[1]), parseHex(m[2].trim()));
+      if (m && !m[2].includes('?')) {
+        const parsed = parseHex(m[2].trim());
+        if (parsed.length >= 16) blockMap.set(Number(m[1]), parsed.slice(0, 16));
+      }
     }
   }
   if (blockMap.size > 0) {
@@ -1493,11 +1806,16 @@ export function importFlipperNfc(text) {
       const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
       const blkCount = sec < 32 ? 4 : 16;
       const blocks = [];
+      let inferredKeyA = '';
       for (let b = 0; b < blkCount; b++) {
         const blk = firstBlk + b;
         if (!blockMap.has(blk)) continue;
         const b16 = blockMap.get(blk);
         const isTrailer = b === blkCount - 1;
+        if (isTrailer) {
+          const ka = fmtHexCompact(b16.slice(0, 6));
+          if (ka !== '000000000000') inferredKeyA = ka;
+        }
         blocks.push({
           block: blk, hex: fmtHex(b16),
           ascii: Array.from(b16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
@@ -1506,16 +1824,18 @@ export function importFlipperNfc(text) {
         });
         if (sec >= 1 && !isTrailer) ndefChunks.push(b16);
       }
-      sectors.push({ sector: sec, authed: blocks.length > 0, key_a: '', key_type: 'A', blocks });
+      sectors.push({ sector: sec, authed: blocks.length > 0, key_a: inferredKeyA, key_type: 'A', blocks });
     }
     const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
-    return {
+    const mfcTag = {
       protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K', family: 'mifare_classic',
       uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
       user_bytes: is4k ? 3440 : 752, used_bytes: ndef.length, writable: true, locked: false,
       password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
-      pages: [], sectors, desfire: null, emv: null, timestamp: new Date().toISOString(),
+      pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
+    mfcTag.mifare = analyzeMifareClassic(mfcTag);
+    return mfcTag;
   }
   const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
   const userChunks = pages
@@ -1537,13 +1857,30 @@ export function importFlipperNfc(text) {
 
 export function diffTags(tagA, tagB) {
   const diffs = [];
-  const mapA = new Map((tagA.pages || []).map((p) => [p.page, p.hex]));
-  const mapB = new Map((tagB.pages || []).map((p) => [p.page, p.hex]));
-  const allPages = new Set([...mapA.keys(), ...mapB.keys()]);
-  for (const p of Array.from(allPages).sort((a, b) => a - b)) {
-    const a = mapA.get(p) || '-';
-    const b = mapB.get(p) || '-';
-    if (a !== b) diffs.push({ page: p, a, b });
+  if ((tagA.pages && tagA.pages.length) || (tagB.pages && tagB.pages.length)) {
+    const mapA = new Map((tagA.pages || []).map((p) => [p.page, p.hex]));
+    const mapB = new Map((tagB.pages || []).map((p) => [p.page, p.hex]));
+    const allPages = new Set([...mapA.keys(), ...mapB.keys()]);
+    for (const p of Array.from(allPages).sort((a, b) => a - b)) {
+      const a = mapA.get(p) || '-';
+      const b = mapB.get(p) || '-';
+      if (a !== b) diffs.push({ page: p, label: `Page ${p}`, a, b });
+    }
+  } else if ((tagA.sectors && tagA.sectors.length) || (tagB.sectors && tagB.sectors.length)) {
+    const mapA = new Map();
+    const mapB = new Map();
+    for (const s of (tagA.sectors || [])) {
+      for (const b of (s.blocks || [])) mapA.set(b.block, b.hex);
+    }
+    for (const s of (tagB.sectors || [])) {
+      for (const b of (s.blocks || [])) mapB.set(b.block, b.hex);
+    }
+    const allBlks = new Set([...mapA.keys(), ...mapB.keys()]);
+    for (const blk of Array.from(allBlks).sort((a, b) => a - b)) {
+      const a = mapA.get(blk) || '(locked)';
+      const b = mapB.get(blk) || '(locked)';
+      if (a !== b) diffs.push({ page: blk, label: `Blk ${blk}`, a, b });
+    }
   }
   return {
     sameNdef: (tagA.ndef_hex || '') === (tagB.ndef_hex || ''),

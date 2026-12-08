@@ -1,7 +1,7 @@
 {
   "name": "Field532",
   "short_name": "Field532",
-  "description": "Field-ready browser & desktop NFC workbench for NXP PN532 USB readers - Read, Write, Clone, Emulate, Self-Documenting Memory Explorer & Terminal. Created by Adam Risi (ajrisi@gmail.com).",
+  "description": "Field-ready 100% offline browser & desktop NFC workbench for NXP PN532 USB readers - Read, Write, Clone, Emulate, Memory Explorer, Labs & Terminal. Created by Adam Risi (ajrisi@gmail.com).",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

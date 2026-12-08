@@ -288,4 +288,153 @@ export function verifyNxpOriginalitySignature(uidBytes, sigBytes) {
   return { verified: false, keyName: null };
 }
 
+// ============================================================================
+// Pure-JS FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256 (Synchronous, 100% Offline)
+// ============================================================================
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+export function sha256Bytes(input) {
+  const msg = typeof input === 'string' ? new TextEncoder().encode(input) : new Uint8Array(input || 0);
+  const bitLen = msg.length * 8;
+  const paddedLen = Math.ceil((msg.length + 9) / 64) * 64;
+  const padded = new Uint8Array(paddedLen);
+  padded.set(msg);
+  padded[msg.length] = 0x80;
+  const dv = new DataView(padded.buffer);
+  dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667, h1 = 0xbb67ae85, h2 = 0x3c6ef372, h3 = 0xa54ff53a;
+  let h4 = 0x510e527f, h5 = 0x9b05688c, h6 = 0x1f83d9ab, h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0, b = h1, c = h2, d = h3, e = h4, f = h5, g = h6, h = h7;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+
+  const out = new Uint8Array(32);
+  const odv = new DataView(out.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((v, i) => odv.setUint32(i * 4, v, false));
+  return out;
+}
+
+export function sha256Hex(input) {
+  return Array.from(sha256Bytes(input), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function hmacSha256(keyInput, msgInput) {
+  let k = typeof keyInput === 'string' ? new TextEncoder().encode(keyInput) : new Uint8Array(keyInput || 0);
+  const m = typeof msgInput === 'string' ? new TextEncoder().encode(msgInput) : new Uint8Array(msgInput || 0);
+  if (k.length > 64) k = sha256Bytes(k);
+  const oPad = new Uint8Array(64).fill(0x5c);
+  const iPad = new Uint8Array(64).fill(0x36);
+  for (let i = 0; i < k.length; i++) { oPad[i] ^= k[i]; iPad[i] ^= k[i]; }
+  return sha256Bytes(concatBytes(oPad, sha256Bytes(concatBytes(iPad, m))));
+}
+
+// ============================================================================
+// NXP AN10922 Section 2.2.1: AES-128 CMAC Key Diversification (32-Byte Padded)
+// ============================================================================
+
+export function deriveAn10922Aes128Key(masterKeyBytes, divInputBytes) {
+  const mk = new Uint8Array(masterKeyBytes);
+  if (mk.length !== 16) throw new Error('AN10922 AES-128 master key must be 16 bytes (32 hex chars)');
+  const div = new Uint8Array(divInputBytes || 0);
+  if (div.length < 1 || div.length > 31) throw new Error('AN10922 diversification input must be 1-31 bytes');
+
+  // M = 0x01 || divInput (2-32 bytes); always padded to 32 bytes per AN10922 Table 3
+  const m = new Uint8Array(32);
+  m[0] = 0x01;
+  m.set(div, 1);
+  const complete = (1 + div.length) === 32;
+  if (!complete) m[1 + div.length] = 0x80;
+
+  // Derive CMAC subkeys K1, K2 from L = AES(mk, 0^16)
+  const shift1 = (blk) => {
+    const out = new Uint8Array(16);
+    let carry = 0;
+    for (let i = 15; i >= 0; i--) {
+      out[i] = ((blk[i] << 1) | carry) & 0xFF;
+      carry = (blk[i] & 0x80) ? 1 : 0;
+    }
+    if (blk[0] & 0x80) out[15] ^= 0x87;
+    return out;
+  };
+  const L = aes128EncryptBlock(new Uint8Array(16), mk);
+  const k1 = shift1(L);
+  const k2 = shift1(k1);
+  const sub = complete ? k1 : k2;
+
+  const b1 = m.slice(0, 16);
+  const b2 = m.slice(16, 32);
+  for (let i = 0; i < 16; i++) b2[i] ^= sub[i];
+
+  const c1 = aes128EncryptBlock(b1, mk);
+  for (let i = 0; i < 16; i++) b2[i] ^= c1[i];
+  return aes128EncryptBlock(b2, mk);
+}
+
+/**
+ * Derive a 6-byte MIFARE Classic key offline using AN10922 AES-128 CMAC or HMAC-SHA256.
+ */
+export function deriveDiversifiedMifareKey({ method = 'an10922', masterKeyHex, uidHex, aidHex = '', systemIdHex = '', sector = 0 } = {}) {
+  const uid = parseHex(uidHex);
+  if (!uid.length) throw new Error('UID hex is required for key diversification');
+  const aid = parseHex(aidHex);
+  const sysId = parseHex(systemIdHex);
+
+  if (method === 'an10922') {
+    const mk = parseHex(masterKeyHex);
+    const divInput = concatBytes(uid, aid, sysId);
+    const key16 = deriveAn10922Aes128Key(mk, divInput);
+    return {
+      method: 'AN10922 AES-128 CMAC',
+      divInputHex: fmtHex(divInput),
+      key16Hex: fmtHex(key16).replace(/\s+/g, ''),
+      mifare6Hex: fmtHex(key16.slice(0, 6)).replace(/\s+/g, ''),
+    };
+  }
+
+  // HMAC-SHA256(masterKey, UID || SectorByte || AID || SystemID)
+  const mk = parseHex(masterKeyHex);
+  if (!mk.length) throw new Error('Master key hex is required');
+  const divInput = concatBytes(uid, new Uint8Array([sector & 0xFF]), aid, sysId);
+  const digest = hmacSha256(mk, divInput);
+  return {
+    method: 'HMAC-SHA256 (UID || Sector)',
+    divInputHex: fmtHex(divInput),
+    key16Hex: fmtHex(digest.slice(0, 16)).replace(/\s+/g, ''),
+    mifare6Hex: fmtHex(digest.slice(0, 6)).replace(/\s+/g, ''),
+  };
+}
+
 export { fmtHex, concatBytes, equalBytes };

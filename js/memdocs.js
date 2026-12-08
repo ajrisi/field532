@@ -1,7 +1,8 @@
-// Self-Documenting Byte & Bit-Level Memory Inspector for PN532-Supported NFC Tags
+// Memory Explorer: Byte & Bit-Level Inspector for PN532-Supported NFC Tags
 // Covers: NTAG213/215/216, MIFARE Ultralight / EV1 / C, MIFARE Classic 1K/4K, ISO 14443-4 Type 4
 
 import { NTAG_PROFILES, parseHex, fmtHex } from './constants.js';
+import { decodeMifareAccessBits, parseMifareBlock0, decodeMadFunctionCluster } from './mifare_tools.js';
 
 function toBin8(b) {
   const s = (b & 0xFF).toString(2).padStart(8, '0');
@@ -37,50 +38,7 @@ function makeBitRows(b, defs) {
   });
 }
 
-// Decode MIFARE Classic Sector Trailer Access Bits (bytes 6, 7, 8)
-function decodeMifareAccessBits(b6, b7, b8) {
-  const c1 = (b7 >> 4) & 0x0F;
-  const c2 = b8 & 0x0F;
-  const c3 = (b8 >> 4) & 0x0F;
-  const c1n = b6 & 0x0F;
-  const c2n = (b6 >> 4) & 0x0F;
-  const c3n = b7 & 0x0F;
-  const valid = ((c1 ^ c1n) === 0x0F) && ((c2 ^ c2n) === 0x0F) && ((c3 ^ c3n) === 0x0F);
-
-  const dataPerm = {
-    '000': 'Transport: Read/Write/Inc/Dec with Key A or B',
-    '010': 'Read-only with Key A or B',
-    '100': 'Read with Key A or B; Write with Key B only',
-    '110': 'Value block: Read/Dec A|B; Write/Inc Key B only',
-    '001': 'Value block: Read/Dec A|B; No Write/Inc',
-    '011': 'Read/Write with Key B only',
-    '101': 'Read with Key B only; No Write',
-    '111': 'Locked: No Read/Write access',
-  };
-  const trailerPerm = {
-    '000': 'Key A write: A | Access write: never | Key B read/write: A',
-    '010': 'Key A write: never | Access write: never | Key B read: A',
-    '100': 'Key A write: B | Access write: never | Key B write: B',
-    '110': 'Key A/Access/Key B write: never (Locked)',
-    '001': 'Transport default: Key A/Access/Key B write with Key A',
-    '011': 'Key A/Access/Key B write with Key B; Access read A|B',
-    '101': 'Access write: B; Key A/B never writable',
-    '111': 'Access read A|B; All writes locked',
-  };
-
-  const rows = [];
-  for (let blk = 0; blk < 4; blk++) {
-    const code = `${(c1 >> blk) & 1}${(c2 >> blk) & 1}${(c3 >> blk) & 1}`;
-    rows.push({
-      bits: `C1..C3[${blk}]`,
-      name: blk < 3 ? `Data Block ${blk}` : 'Sector Trailer',
-      val: code,
-      active: code !== '000' && code !== '001',
-      meaning: blk < 3 ? (dataPerm[code] || code) : (trailerPerm[code] || code),
-    });
-  }
-  return { valid, rows };
-}
+// decodeMifareAccessBits is imported from ./mifare_tools.js (single source of truth)
 
 /**
  * Return rich documentation for a Type 2 (NTAG21x / Ultralight) page and optional byte index (0..3).
@@ -354,8 +312,11 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
   let bits = [];
 
   if (blockNum === 0) {
+    const parsed0 = bytes && bytes.length === 16 ? parseMifareBlock0(bytes, { uidHex: tag?.uid }) : null;
     title += ' - Manufacturer Block (Read-Only)';
-    pageDesc = 'Factory-programmed UID, BCC checksum, SAK, ATQA, and manufacturer production data.';
+    pageDesc = parsed0
+      ? `Factory-programmed UID, BCC (${parsed0.bccValid ? 'VALID' : 'MISMATCH'}), SAK, ATQA, and manufacturer data. Silicon: ${parsed0.siliconHint}.`
+      : 'Factory-programmed UID, BCC checksum, SAK, ATQA, and manufacturer production data.';
     if (byteIdx !== null && byteIdx <= 3) {
       byteName = `UID${byteIdx}`;
       byteDesc = `4-byte NUID byte ${byteIdx}.`;
@@ -371,7 +332,12 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
       byteDesc = 'Answer To Request Type A (04 00 = 1K, 02 00 = 4K).';
     } else if (byteIdx !== null) {
       byteName = `Manufacturer Data[${byteIdx - 8}]`;
-      byteDesc = 'Factory batch/wafer/production metadata.';
+      byteDesc = parsed0
+        ? `ASCII '${b >= 32 && b < 127 ? String.fromCharCode(b) : '.'}' · ${parsed0.siliconHint} (Manuf ASCII: "${parsed0.manufAscii}").`
+        : 'Factory batch/wafer/production metadata.';
+    } else if (parsed0) {
+      byteName = 'Manufacturer & Silicon Summary';
+      byteDesc = `UID ${parsed0.uidHex} · BCC ${parsed0.bccHex} (${parsed0.bccValid ? 'VALID' : 'INVALID'}) · ${parsed0.siliconHint}`;
     }
   } else if (isTrailer) {
     title += ' - Sector Trailer (Keys & Access Bits)';
@@ -380,18 +346,68 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
       const decoded = decodeMifareAccessBits(bytes[6], bytes[7], bytes[8]);
       if (byteIdx === null || (byteIdx >= 6 && byteIdx <= 8)) {
         byteName = byteIdx === null ? 'Sector Trailer Access Conditions' : `Access Bits Byte ${byteIdx - 6}`;
-        byteDesc = `Inverted-complement check: ${decoded.valid ? 'VALID OK' : 'CORRUPT FAIL (writing invalid access bits permanently bricks the sector!)'}`;
+        byteDesc = `${decoded.summary} · Inverted-complement check: ${decoded.valid ? 'VALID OK' : 'CORRUPT FAIL (writing invalid access bits permanently bricks the sector!)'}`;
         bits = decoded.rows;
       } else if (byteIdx <= 5) {
         byteName = `Key A[${byteIdx}]`;
-        byteDesc = '6-byte secret Key A (hardware always masks reads as 0x00).';
+        const knownA = sec?.key_a && (sec.key_type || 'A') === 'A' ? ` Unlocked using Key A: ${sec.key_a}.` : '';
+        byteDesc = `6-byte secret Key A (hardware always masks reads as 0x00).${knownA}`;
       } else if (byteIdx === 9) {
         byteName = 'GPB (General Purpose Byte)';
-        byteDesc = 'User/MAD general purpose byte (often 0x69 on NXP factory cards or NDEF version byte).';
+        if (sectorNum === 0 || sectorNum === 16) {
+          byteDesc = 'MAD General Purpose Byte (Sector 0/16): declares whether a MIFARE Application Directory is active.';
+          bits = makeBitRows(b, [
+            { bit: 7, name: 'DA', zero: 'No MAD present', one: 'MAD is available on this card' },
+            { bit: 6, name: 'MA', zero: 'Mono-application card', one: 'Multi-application card' },
+            { hi: 1, lo: 0, name: 'ADV', explain: (v) => v === 1 ? 'MAD Version 1 (1K / 16 sectors)' : v === 2 ? 'MAD Version 2 (4K / 40 sectors)' : `Reserved (${v})` },
+          ]);
+        } else if (b === 0x69) {
+          byteDesc = '0x69 = Standard NXP factory transport GPB.';
+        } else if (b === 0x40) {
+          byteDesc = '0x40 = NFC Forum NDEF sector GPB (Mapping v1.0, R/W).';
+        } else {
+          byteDesc = `User / application general purpose byte (0x${b.toString(16).toUpperCase().padStart(2, '0')}).`;
+        }
       } else {
         byteName = `Key B[${byteIdx - 10}]`;
-        byteDesc = '6-byte Key B (readable only if Access Bits allow Key B read).';
+        byteDesc = decoded.keyBReadable
+          ? `6-byte Key B (readable under current Access Bits${sec?.key_b ? `: ${sec.key_b}` : ''}).`
+          : '6-byte Key B (hidden by current Access Bits; hardware masks reads as 0x00).';
       }
+    }
+  } else if (sectorNum === 0 && (blockNum === 1 || blockNum === 2) && tag?.mifare?.mad) {
+    const mad = tag.mifare.mad;
+    title += ` - MAD v${mad.version} Directory Block`;
+    pageDesc = `MIFARE Application Directory (Sector 0): maps each sector (1..15) to a 2-byte Application Identifier (AID). CRC-8: ${mad.storedCrcHex} (${mad.crcValid ? 'VALID' : 'MISMATCH'}).`;
+    if (blockNum === 1 && byteIdx === 0) {
+      byteName = 'MAD1 CRC-8';
+      byteDesc = `CRC-8 (poly 0x1D, preset 0xC7) over bytes 1..31 of MAD1. Stored=${mad.storedCrcHex}, Computed=${mad.calcCrcHex} (${mad.crcValid ? 'VALID OK' : 'MISMATCH'}).`;
+    } else if (blockNum === 1 && byteIdx === 1) {
+      byteName = 'MAD1 Info Byte';
+      byteDesc = `Card Publisher Sector = Sector ${mad.publisherSector}${mad.publisherSector === 0 ? ' (none)' : ''}.`;
+      bits = makeBitRows(b, [
+        { hi: 5, lo: 0, name: 'Publisher', explain: (v) => v === 0 ? 'No card publisher sector' : `Card Publisher Sector = Sector ${v}` },
+      ]);
+    } else if (byteIdx !== null && bytes) {
+      const absOff = (blockNum === 1 ? 0 : 16) + byteIdx;
+      const targetSec = Math.floor((absOff - 2) / 2) + 1;
+      const pairBase = byteIdx - (byteIdx % 2);
+      const lo = bytes[pairBase];
+      const hi = bytes[pairBase + 1];
+      const aidHex = `${lo.toString(16).toUpperCase().padStart(2, '0')} ${hi.toString(16).toUpperCase().padStart(2, '0')}`;
+      byteName = `Sector ${targetSec} AID (${byteIdx % 2 === 0 ? 'Byte 0 / App' : 'Byte 1 / Cluster'})`;
+      if (lo === 0x00 && hi === 0x00) {
+        byteDesc = `Sector ${targetSec} is unallocated / free (00 00) in MAD1.`;
+      } else if (lo === 0x03 && hi === 0xE1) {
+        byteDesc = `Sector ${targetSec} AID = 03 E1 (NFC Forum NDEF application).`;
+      } else {
+        byteDesc = `Sector ${targetSec} AID = ${aidHex} (Cluster 0x${hi.toString(16).toUpperCase().padStart(2, '0')}: ${decodeMadFunctionCluster(hi)}; Byte0 0x${lo.toString(16).toUpperCase().padStart(2, '0')}: ${decodeMadFunctionCluster(lo)}).`;
+      }
+    } else {
+      byteName = `MAD1 Directory (${mad.entries.length} allocated sector${mad.entries.length === 1 ? '' : 's'})`;
+      byteDesc = mad.entries.length
+        ? mad.entries.map((e) => `S${String(e.sector).padStart(2, '0')}: ${e.aidHex} (${e.label})`).join(' · ')
+        : 'All sectors marked free (00 00) in MAD1.';
     }
   } else {
     const vb = blk && blk.value_block;

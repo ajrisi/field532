@@ -13,10 +13,13 @@ Produces:
 
 from __future__ import annotations
 
+import argparse
 import os
 import platform
 import subprocess
 import sys
+
+from build_singlefile import generate_tier4_js
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,6 +44,13 @@ def target_name() -> str:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Build standalone Field532 desktop executable.")
+    parser.add_argument("--dict", dest="dict_path", default=None, help="Optional .dic/.keys/.nfc path to bake into js/mifare_tier4.js (defaults to key_dicts/merged_all.dic if present).")
+    parser.add_argument("--no-tier4", action="store_true", help="Build with an empty 0-key js/mifare_tier4.js stub.")
+    args = parser.parse_args()
+
+    generate_tier4_js(dict_path=args.dict_path, no_tier4=args.no_tier4)
+
     sep = ";" if os.name == "nt" else ":"
     name = target_name()
 

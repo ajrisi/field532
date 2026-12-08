@@ -95,8 +95,9 @@
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono">
           <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
-          <button class="btn-primary" @click="readTag()" :disabled="!connected || busy">
-            <span x-text="busy ? 'Scanning…' : 'Tap &amp; Read Tag'"></span>
+          <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || tagDiff" :disabled="busy" title="Clear the current tag scan and reset the Read page back to empty for a fresh card.">Clear</button>
+          <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
+            <span x-text="busy ? 'Waiting / Scanning…' : 'Tap &amp; Read Tag'"></span>
           </button>
         </div>
       </h3>
@@ -111,7 +112,8 @@
         <div>
           <div class="row" style="margin-bottom:12px">
             <span class="pill pill-blue" x-text="lastTag.chip" :title="chipDoc(lastTag)" style="cursor:help"></span>
-            <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? 'Read-Only (Locked)' : 'Writable'"></span>
+            <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
+            <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
             <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
             <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
@@ -119,6 +121,7 @@
             <span style="flex:1"></span>
             <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
             <button class="btn-sm btn-green" @click="emulateLastTag()">Emulate</button>
+            <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #20) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
             <button class="btn-sm" @click="tab='clone'">Clone</button>
             <button class="btn-sm" @click="pinForCompare()">Pin for Diff</button>
             <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
@@ -149,7 +152,148 @@
             <div class="kv-label">Tag Diff (<span x-text="compareTag ? compareTag.uid : ''"></span> vs <span x-text="lastTag.uid"></span>)</div>
             <div style="font-size:12px;margin-bottom:6px" x-text="tagDiff ? (tagDiff.sameNdef ? 'NDEF payloads are identical.' : 'NDEF payloads differ.') + ' (' + tagDiff.pageDiffs.length + ' differing page(s))' : ''"></div>
             <template x-for="d in (tagDiff ? tagDiff.pageDiffs.slice(0, 20) : [])" :key="d.page">
-              <div class="mono" style="font-size:11.5px" x-text="'Page ' + d.page + ':  ' + d.a + '  →  ' + d.b"></div>
+              <div class="mono" style="font-size:11.5px" x-text="(d.label || ('Page ' + d.page)) + ':  ' + d.a + '  →  ' + d.b"></div>
+            </template>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- MIFARE Classic 1K / 4K Sector & Directory Inspector Card -->
+    <div class="card" x-show="lastTag && lastTag.mifare">
+      <h3>
+        <span>MIFARE Classic Sector &amp; Directory Inspector</span>
+        <span class="pill pill-blue" x-text="lastTag && lastTag.mifare ? lastTag.mifare.summary_text : ''"></span>
+      </h3>
+      <template x-if="lastTag && lastTag.mifare">
+        <div>
+          <!-- Block 0 Manufacturer & Silicon Details -->
+          <div class="grid-kv" style="margin-bottom:12px" x-show="lastTag.mifare.block0">
+            <div class="kv">
+              <div class="kv-label">Silicon / Manufacturer Fingerprint</div>
+              <div class="kv-val" style="font-size:12.5px" x-text="lastTag.mifare.block0 ? lastTag.mifare.block0.siliconHint : '-'"></div>
+            </div>
+            <div class="kv">
+              <div class="kv-label">Block 0 BCC Checksum</div>
+              <div class="kv-val" x-text="lastTag.mifare.block0 ? (lastTag.mifare.block0.bccHex + ' · ' + (lastTag.mifare.block0.bccValid ? 'VALID' : 'MISMATCH (exp ' + lastTag.mifare.block0.expectedBccHex + ')')) : '-'"></div>
+            </div>
+            <div class="kv">
+              <div class="kv-label">Manufacturer Bytes (8..15)</div>
+              <div class="kv-val mono" style="font-size:12px" x-text="lastTag.mifare.block0 ? (lastTag.mifare.block0.manufHex + '  |  ' + lastTag.mifare.block0.manufAscii) : '-'"></div>
+            </div>
+            <div class="kv">
+              <div class="kv-label">Unlocked Data Activity</div>
+              <div class="kv-val" style="font-size:12.5px" x-text="lastTag.mifare.non_empty_data_blocks + ' non-zero data block(s) · ' + lastTag.mifare.writable_sectors + ' writable sector(s)'"></div>
+            </div>
+          </div>
+
+          <!-- Discovered Keys Summary -->
+          <div class="kv" style="margin-bottom:10px" x-show="lastTag.mifare.keys_found && lastTag.mifare.keys_found.length">
+            <div class="kv-label">Keys Discovered on This Card</div>
+            <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:4px">
+              <template x-for="kf in lastTag.mifare.keys_found" :key="kf.type + ':' + kf.key">
+                <span class="pill pill-green mono" style="font-size:11.5px" x-text="'Key ' + kf.type + ' ' + kf.key + ' → S' + kf.sectors.map((n) => String(n).padStart(2, '0')).join(', S')"></span>
+              </template>
+            </div>
+          </div>
+
+          <!-- Locked Sectors: Offline Public Default Key Audit & Lab Link -->
+          <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber)" x-show="lastTag.mifare.locked_sectors > 0">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center">
+              <div>
+                <div class="kv-label" x-text="lastTag.mifare.locked_sectors + ' Sector(s) Locked (Not Unlocked by Core Fast Keys)'"></div>
+                <div class="muted" style="font-size:11.5px">Test the 33 bundled offline public/factory/legacy default keys (Tiers 1-3) on locked sectors only, or open the Key Dictionary Lab to upload a custom <code>.dic</code> / <code>.keys</code> / <code>.nfc</code> list.</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn-sm btn-primary" x-show="!keyScanRunning" @click="runQuickPublicKeysOnLocked()" :disabled="!connected || busy" title="Test all 33 built-in offline public default keys (NXP/NFC Forum, Factory/SDK, and classic mfoc/std.keys defaults) against only the currently locked sectors.">Try Public Default Keys (33)</button>
+                <button class="btn-sm btn-danger" x-show="keyScanRunning" @click="stopKeyScan()" title="Stop the running key scan immediately and restore PN532 retry settings.">Stop Scan</button>
+                <button class="btn-sm btn-blue" @click="openKeyDictLab('locked')" title="Open Lab #19 (MIFARE Classic Key Dictionary Scanner) to choose specific key tiers, target a single sector, or upload a local .dic/.keys/.nfc file.">Key Dictionary Lab →</button>
+              </div>
+            </div>
+
+            <!-- Inline Live Scan Progress -->
+            <div x-show="keyScanRunning && keyScanProgress" style="margin-top:8px">
+              <div style="height:8px;background:var(--border);border-radius:4px;overflow:hidden">
+                <div style="height:100%;background:var(--blue);transition:width .15s" :style="'width:' + (keyScanProgress ? keyScanProgress.pct : 0) + '%'"></div>
+              </div>
+              <div class="mono muted" style="font-size:11px;margin-top:4px" x-text="keyScanProgress ? (keyScanProgress.pct + '% · Sector S' + String(keyScanProgress.sector || 0).padStart(2, '0') + ' (' + (keyScanProgress.sectorIndex || 0) + '/' + (keyScanProgress.totalSectors || 0) + ') · Key ' + (keyScanProgress.keyIndex || 0) + '/' + (keyScanProgress.totalKeys || 0) + ' ' + (keyScanProgress.keyHex || '') + ' (' + (keyScanProgress.keyType || 'A') + ') · Found: ' + (keyScanProgress.foundCount || 0) + ' · ETA ~' + Math.max(1, Math.round((keyScanProgress.etaMs || 0) / 1000)) + 's') : ''"></div>
+            </div>
+
+            <!-- Inline Found Keys Banner -->
+            <div x-show="!keyScanRunning && keyScanResult" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+              <template x-if="keyScanResult && keyScanResult.found.length">
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center">
+                  <div class="row" style="flex-wrap:wrap;gap:5px">
+                    <span class="pill pill-green" x-text="'Found ' + keyScanResult.uniqueKeys.length + ' Key(s) Across ' + keyScanResult.found.length + ' Sector(s)'"></span>
+                    <template x-for="f in keyScanResult.found" :key="'r:' + f.sector + ':' + f.keyType + ':' + f.keyHex">
+                      <span class="pill pill-blue mono" style="font-size:11px" x-text="'S' + String(f.sector).padStart(2, '0') + ' ' + f.keyType + ':' + f.keyHex"></span>
+                    </template>
+                  </div>
+                  <button class="btn-sm btn-green" @click="applyFoundKeysAndRead()" :disabled="!connected || busy" title="Add the newly discovered key(s) to Read custom keys and immediately re-read this card to inspect newly unlocked data.">Read Card with Found Key(s) →</button>
+                </div>
+              </template>
+              <template x-if="keyScanResult && !keyScanResult.found.length">
+                <div class="muted" style="font-size:11.5px" x-text="(keyScanResult.aborted ? 'Scan stopped.' : 'No built-in public default keys matched the locked sectors.') + ' Tested ' + keyScanResult.keysTested + ' key(s) across ' + keyScanResult.sectorsScanned.length + ' sector(s) in ' + (keyScanResult.elapsedMs / 1000).toFixed(1) + 's. Custom/UID-diversified keys require a custom list in Lab #19.'"></div>
+              </template>
+            </div>
+          </div>
+
+          <!-- Corrupt Access Bits Alert -->
+          <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red)" x-show="lastTag.mifare.corrupt_trailers && lastTag.mifare.corrupt_trailers.length">
+            <div class="kv-label" style="color:var(--red)">Corrupt Sector Trailer Access Bits Detected</div>
+            <div class="mono" style="font-size:12px" x-text="'Sectors: ' + lastTag.mifare.corrupt_trailers.join(', ')"></div>
+          </div>
+
+          <!-- MAD1 / MAD2 Application Directory -->
+          <template x-if="lastTag.mifare.mad">
+            <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--blue)">
+              <div class="kv-label">
+                <span x-text="'MIFARE Application Directory (MAD v' + lastTag.mifare.mad.version + ')'"></span>
+                <span> · </span>
+                <span x-text="'GPB ' + lastTag.mifare.mad.gpbHex + (lastTag.mifare.mad.ma ? ' (Multi-App)' : ' (Mono-App)')"></span>
+                <span> · </span>
+                <span x-text="'CRC-8 ' + lastTag.mifare.mad.storedCrcHex + ' (' + (lastTag.mifare.mad.crcValid ? 'VALID' : 'MISMATCH') + ')'"></span>
+                <span x-show="lastTag.mifare.mad.publisherSector > 0" x-text="' · Publisher Sector: S' + String(lastTag.mifare.mad.publisherSector).padStart(2, '0')"></span>
+              </div>
+              <template x-if="!lastTag.mifare.mad.entries.length">
+                <div class="muted" style="font-size:12px;margin-top:4px">All sectors are marked unallocated (00 00) in MAD.</div>
+              </template>
+              <template x-if="lastTag.mifare.mad.entries.length">
+                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+                  <template x-for="ent in lastTag.mifare.mad.entries" :key="ent.sector">
+                    <span class="pill" :class="ent.isNdef ? 'pill-green' : 'pill-blue'" style="font-size:11.5px" x-text="'S' + String(ent.sector).padStart(2, '0') + ': AID ' + ent.aidHex + ' (' + ent.label + ')'"></span>
+                  </template>
+                </div>
+              </template>
+            </div>
+          </template>
+
+          <!-- Value Blocks Summary -->
+          <template x-if="lastTag.mifare.value_blocks && lastTag.mifare.value_blocks.length">
+            <div class="kv" style="margin-bottom:12px;border-left:3px solid var(--purple)">
+              <div class="kv-label">MIFARE Value Blocks Detected (<span x-text="lastTag.mifare.value_blocks.length"></span>)</div>
+              <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:4px">
+                <template x-for="vb in lastTag.mifare.value_blocks" :key="vb.block">
+                  <span class="pill pill-purple mono" x-text="'S' + String(vb.sector).padStart(2, '0') + ' Blk ' + vb.block + ': Value = ' + vb.value + ' (Addr 0x' + vb.addr.toString(16).toUpperCase().padStart(2, '0') + ')'"></span>
+                </template>
+              </div>
+            </div>
+          </template>
+
+          <!-- Visual Sector Map (click any unlocked sector to inspect its trailer in Memory Explorer) -->
+          <div style="font-weight:700;font-size:12px;margin-bottom:6px;color:var(--muted)">Sector Access Map <span style="font-weight:400">(click any unlocked sector to inspect its trailer in Memory Explorer)</span></div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:6px">
+            <template x-for="s in lastTag.sectors" :key="s.sector">
+              <div @click="s.authed && s.blocks.length && inspectMifare(s.sector, s.blocks[s.blocks.length - 1].block, null, true)"
+                   :style="s.authed ? (s.is_factory_default ? 'border:1px solid var(--green);background:color-mix(in srgb,var(--green) 8%,var(--surface2));cursor:pointer' : 'border:1px solid var(--blue);background:color-mix(in srgb,var(--blue) 8%,var(--surface2));cursor:pointer') : 'border:1px solid var(--border);background:var(--surface2);opacity:0.72'"
+                   style="border-radius:7px;padding:6px 8px;font-size:11px;line-height:1.35">
+                <div class="row" style="justify-content:space-between;gap:4px">
+                  <b class="mono" x-text="'S' + String(s.sector).padStart(2, '0')"></b>
+                  <span class="mono" style="font-size:10px" :style="s.authed ? 'color:var(--green)' : 'color:var(--muted)'" x-text="s.authed ? (s.is_factory_default ? 'DEFAULT' : 'OPEN') : 'LOCKED'"></span>
+                </div>
+                <div class="mono muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" x-text="s.authed ? ((s.key_type || 'A') + ':' + (s.key_a || '-')) : 'Unknown key'"></div>
+                <div class="muted" style="font-size:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" x-text="s.mad_aid ? ('MAD ' + s.mad_aid) : (s.authed ? ((s.access_hex || '') + (s.gpb_hex ? (' · ' + s.gpb_hex) : '')) : 'Custom key')"></div>
+              </div>
             </template>
           </div>
         </div>
@@ -188,7 +332,8 @@
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.fido2">
           <div class="kv">
             <div class="kv-label">FIDO2 / CTAP2 / U2F Security Key</div>
-            <div class="kv-val" x-text="(lastTag.security_card.fido2.versions.join(', ') || lastTag.security_card.fido2.protocol) + (lastTag.security_card.fido2.aaguid ? (' · AAGUID ' + lastTag.security_card.fido2.aaguid) : '')"></div>
+            <div class="kv-val" x-text="(lastTag.security_card.fido2.hardwareModel ? (lastTag.security_card.fido2.hardwareModel + ' · ') : '') + (lastTag.security_card.fido2.versions.join(', ') || lastTag.security_card.fido2.protocol) + (lastTag.security_card.fido2.aaguid ? (' · AAGUID ' + lastTag.security_card.fido2.aaguid) : '')"></div>
+            <div class="muted mono" style="font-size:11px;margin-top:3px" x-show="lastTag.security_card.fido2.options || lastTag.security_card.fido2.firmwareVersion" x-text="(lastTag.security_card.fido2.firmwareVersion ? ('FW ' + lastTag.security_card.fido2.firmwareVersion + ' · ') : '') + (lastTag.security_card.fido2.options ? ('Options: ' + Object.entries(lastTag.security_card.fido2.options).map(([k,v]) => k + '=' + v).join(', ')) : '')"></div>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.openpgp">
@@ -200,13 +345,28 @@
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.piv">
           <div class="kv">
             <div class="kv-label">NIST PIV Smartcard</div>
-            <div class="kv-val" x-text="(lastTag.security_card.piv.label || 'Present') + (lastTag.security_card.piv.guid ? (' · GUID: ' + lastTag.security_card.piv.guid) : '')"></div>
+            <div class="kv-val" x-text="(lastTag.security_card.piv.label || 'Present') + (lastTag.security_card.piv.guid ? (' · GUID: ' + lastTag.security_card.piv.guid) : '') + (lastTag.security_card.piv.expiry ? (' · Exp: ' + lastTag.security_card.piv.expiry) : '')"></div>
+            <template x-if="lastTag.security_card.piv.cert">
+              <div class="muted mono" style="font-size:11px;margin-top:4px" x-text="lastTag.security_card.piv.cert.compressed ? ('Public Auth Cert (GZIP, ' + lastTag.security_card.piv.cert.derBytesLen + 'B · SHA-256 ' + lastTag.security_card.piv.cert.sha256Thumbprint.slice(0,16) + '…)') : ('X.509 Auth Cert: ' + (lastTag.security_card.piv.cert.subject || '-') + ' · Issuer: ' + (lastTag.security_card.piv.cert.issuer || '-') + ' · ' + (lastTag.security_card.piv.cert.notBefore || '?') + ' to ' + (lastTag.security_card.piv.cert.notAfter || '?') + ' · ' + lastTag.security_card.piv.cert.keyAlgo + ' · SHA-256 ' + lastTag.security_card.piv.cert.sha256Thumbprint.slice(0,16) + '…')"></div>
+            </template>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.epassport">
           <div class="kv">
             <div class="kv-label">ICAO 9303 ePassport / eMRTD</div>
-            <div class="kv-val" x-text="lastTag.security_card.epassport.paceSupported ? 'Active · PACE (EF.CardAccess) Supported' : 'Active · BAC / Standard MRTD'"></div>
+            <div class="kv-val" x-text="lastTag.security_card.epassport.paceSupported ? ('Active · PACE Supported' + (lastTag.security_card.epassport.paceProtocols && lastTag.security_card.epassport.paceProtocols.length ? (' (' + lastTag.security_card.epassport.paceProtocols.map((p) => p.name).join(', ') + ')') : '')) : 'Active · BAC / Standard MRTD'"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.seos">
+          <div class="kv">
+            <div class="kv-label">HID iCLASS SEOS Access Control</div>
+            <div class="kv-val mono" style="font-size:12px" x-text="'AID ' + lastTag.security_card.seos.aid + (lastTag.security_card.seos.fciHex ? (' · FCI: ' + lastTag.security_card.seos.fciHex.slice(0, 48)) : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.calypso">
+          <div class="kv">
+            <div class="kv-label">Calypso Transit Smartcard</div>
+            <div class="kv-val mono" style="font-size:12px" x-text="lastTag.security_card.calypso.label + (lastTag.security_card.calypso.environmentHex ? (' · Env: ' + lastTag.security_card.calypso.environmentHex.slice(0, 32) + '…') : '')"></div>
           </div>
         </template>
       </div>
@@ -227,7 +387,17 @@
             <div class="kv" x-show="lastTag.desfire.freeMemory !== null"><div class="kv-label">Free Memory</div><div class="kv-val" x-text="lastTag.desfire.freeMemory + ' bytes'"></div></div>
             <div class="kv"><div class="kv-label">Batch</div><div class="kv-val" x-text="lastTag.desfire.batch"></div></div>
             <div class="kv"><div class="kv-label">Production</div><div class="kv-val" x-text="lastTag.desfire.production"></div></div>
+            <div class="kv" x-show="lastTag.desfire.piccKeySettings"><div class="kv-label">PICC Key Posture</div><div class="kv-val" style="font-size:12px" x-text="lastTag.desfire.piccKeySettings ? (lastTag.desfire.piccKeySettings.keyType + ' · ' + (lastTag.desfire.piccKeySettings.allowChangeMasterKey ? 'Master Changeable' : 'Master Frozen') + (lastTag.desfire.piccKey0Version ? (' · v' + lastTag.desfire.piccKey0Version) : '')) : ''"></div></div>
           </div>
+
+          <template x-if="lastTag.desfire.postureFindings && lastTag.desfire.postureFindings.length">
+            <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber)">
+              <div class="kv-label">DESFire Security Posture Audit</div>
+              <template x-for="(pf, pfi) in lastTag.desfire.postureFindings" :key="pfi">
+                <div style="font-size:12px" x-text="'• ' + pf"></div>
+              </template>
+            </div>
+          </template>
 
           <template x-if="lastTag.desfire.sun && lastTag.desfire.sun.length">
             <div class="kv" style="margin-bottom:10px">
@@ -241,7 +411,7 @@
           <div style="font-weight:700;font-size:12.5px;margin-bottom:6px">Applications (<span x-text="lastTag.desfire.applications.length"></span>)</div>
           <template x-for="app in lastTag.desfire.applications" :key="app.aid">
             <div class="kv" style="margin-bottom:8px">
-              <div class="kv-label" x-text="'AID: 0x' + app.aid + ' (' + app.files.length + ' file(s))'"></div>
+              <div class="kv-label" x-text="'AID: 0x' + app.aid + ' (' + app.files.length + ' file(s))' + (app.keySettings ? (' · ' + app.keySettings.keyType + ' · ' + app.keySettings.maxKeys + ' key(s)' + (app.key0Version ? ' · v' + app.key0Version : '')) : '')"></div>
               <template x-for="f in app.files" :key="f.id">
                 <div class="mono" style="font-size:12px" x-text="'File ' + f.id + ': ' + f.type + ' · ' + f.comm + (f.size !== null ? (' · ' + f.size + 'B') : '') + ' · Access ' + f.access"></div>
               </template>
@@ -367,16 +537,16 @@
       </template>
     </div>
 
-    <!-- Self-Documenting Memory Explorer -->
+    <!-- Memory Explorer -->
     <div class="card" x-show="lastTag && (lastTag.pages.length || lastTag.sectors.length)">
       <h3>
-        <span>Self-Documenting Memory Explorer <span class="muted" style="font-size:11.5px;font-weight:500">- hover over any page or hex byte to inspect bit-by-bit (click to pin)</span></span>
+        <span>Memory Explorer <span class="muted" style="font-size:11.5px;font-weight:500">- hover over any page, block, or hex byte to inspect bit-by-bit (click to pin)</span></span>
         <div class="row" style="font-size:11.5px">
-          <span class="reg-uid">■ UID</span>
+          <span class="reg-uid">■ UID / Blk 0</span>
           <span class="reg-lock">■ Lock</span>
-          <span class="reg-cc">■ CC</span>
+          <span class="reg-cc">■ CC / MAD</span>
           <span>■ User</span>
-          <span class="reg-config">■ Config/PWD</span>
+          <span class="reg-config">■ Config / Trailer</span>
         </div>
       </h3>
 
@@ -428,12 +598,18 @@
           <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.sectors.length">
             <template x-for="s in (lastTag ? lastTag.sectors : [])" :key="s.sector">
               <div style="margin-bottom:10px">
-                <div style="font-weight:700;font-size:12px;margin-bottom:4px" x-text="'Sector ' + s.sector + (s.authed ? ' (Key A: ' + s.key_a + ')' : ' (Locked / Unknown Key)')"></div>
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;font-weight:700;font-size:12px;margin-bottom:4px">
+                  <span x-text="'Sector ' + String(s.sector).padStart(2, '0') + (s.authed ? (' · Key ' + (s.key_type || 'A') + ': ' + (s.key_a || '-') + (s.key_b && s.key_type !== 'B' ? (' · Key B: ' + s.key_b) : (s.key_b_hidden ? ' · Key B: hidden' : ''))) : ' · Locked (Unknown Key)')"></span>
+                  <span class="row" style="gap:4px;font-weight:500;font-size:11px">
+                    <span class="pill pill-blue" style="font-size:10px;padding:1px 6px" x-show="s.mad_aid" x-text="'MAD ' + s.mad_aid"></span>
+                    <span class="pill" :class="s.authed ? (s.access_valid === false ? 'pill-red' : (s.is_factory_default ? 'pill-green' : 'pill-blue')) : 'pill-amber'" style="font-size:10px;padding:1px 6px" x-text="s.trailer_summary || (s.authed ? 'Unlocked' : 'Locked')"></span>
+                  </span>
+                </div>
                 <table class="mem-table" x-show="s.blocks.length">
                   <template x-for="b in s.blocks" :key="b.block">
-                    <tr :class="b.is_trailer ? 'reg-config' : ''" @mouseenter="inspectMifare(s.sector, b.block, null)">
-                      <td style="width:72px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)">
-                        <span x-text="'Blk ' + b.block"></span>
+                    <tr :class="b.block === 0 ? 'reg-uid' : (b.is_trailer ? 'reg-config' : (s.sector === 0 && lastTag && lastTag.mifare && lastTag.mifare.mad && (b.block === 1 || b.block === 2) ? 'reg-cc' : ''))" @mouseenter="inspectMifare(s.sector, b.block, null)">
+                      <td style="width:76px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)">
+                        <span x-text="'Blk ' + String(b.block).padStart(2, '0')"></span>
                         <span class="pill pill-purple" style="font-size:10px;padding:1px 5px" x-show="b.value_block" x-text="b.value_block ? ('=' + b.value_block.value) : ''"></span>
                       </td>
                       <td>
@@ -453,7 +629,7 @@
           </div>
         </div>
 
-        <!-- Right: Live Self-Documenting Byte & Bit Inspector Box -->
+        <!-- Right: Live Byte & Bit Inspector Box -->
         <div class="inspector-box">
           <template x-if="!inspected">
             <div class="muted" style="padding:18px 0;text-align:center">Hover over any page or hex byte to see its exact specification meaning and live bit breakdown.</div>
@@ -968,6 +1144,81 @@
         </div>
       </div>
     </div>
+
+    <!-- Pillar 1: Reader Interrogator & Programmable APDU Honeypot (Card -> Reader Auditing) -->
+    <div class="card">
+      <h3>
+        <span>Reader Interrogator &amp; Programmable APDU Honeypot (Card -&gt; Reader Audit)</span>
+        <span class="pill" :class="honeypotState.running ? 'pill-green' : 'pill-amber'" x-text="honeypotState.running ? '◉ LISTENING - Present PN532 to Wall Reader / Phone' : '○ Idle'"></span>
+      </h3>
+      <p class="muted" style="margin-top:0;font-size:12.5px"><b>How &amp; Why:</b> Audits the <b>reader</b> rather than the card. Presents the PN532 as an ISO 14443-4 smartcard (`TgInitAsTarget`) and captures every `SELECT AID`, DESFire command, or APDU an external door reader, kiosk, POS terminal, or smartphone sends. Detects UID-only access control downgrade behavior and reveals every protocol a reader probes.</p>
+      <div class="grid2" style="gap:12px">
+        <div>
+          <div class="row" style="gap:8px;margin-bottom:8px">
+            <div class="field" style="flex:1;margin:0">
+              <label class="tip-label" title="Fallback Walk replies 6A 82 to force the reader through its full fallback priority list; Permissive Probe replies 90 00 to elicit the reader's next command; Scripted matches custom PREFIX -> REPLY rules.">Interrogation Mode</label>
+              <select x-model="honeypotMode" :disabled="honeypotState.running">
+                <option value="audit_reject">Fallback Walk (Reject 6A 82 - reveals full priority list)</option>
+                <option value="audit_permissive">Permissive Probe (Accept 90 00 - elicits follow-up APDU)</option>
+                <option value="scripted">Scripted Mock Smartcard Rules (PREFIX -&gt; REPLY)</option>
+              </select>
+            </div>
+            <div class="field" style="width:145px;margin:0">
+              <label class="tip-label" title="3-byte UID suffix (PN532 prepends 0x08).">UID Suffix (6 hex)</label>
+              <input type="text" x-model="honeypotUid" class="mono" :disabled="honeypotState.running" placeholder="532001">
+            </div>
+          </div>
+          <div class="field" x-show="honeypotMode === 'scripted'" style="margin-bottom:8px">
+            <label class="tip-label" title="One rule per line: PREFIX_HEX -> REPLY_HEX (* matches any APDU). Comments start with #.">Scripted APDU Responder Rules</label>
+            <textarea rows="4" x-model="honeypotRulesText" class="mono" style="font-size:11.5px" :disabled="honeypotState.running"></textarea>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button class="btn-green" @click="startReaderHoneypot()" :disabled="!connected || honeypotState.running" title="Start listening as an ISO 14443-4 target to interrogate external readers and capture every APDU they transmit.">▶ Start Reader Interrogator</button>
+            <button class="btn-danger" @click="stopReaderHoneypot()" :disabled="!honeypotState.running" title="Stop the Reader Interrogator and return PN532 to initiator mode.">■ Stop</button>
+            <button class="btn-sm" @click="clearReaderHoneypot()" :disabled="!honeypotState.sessions.length" title="Clear all captured reader interrogation sessions.">Clear</button>
+            <button class="btn-sm" @click="exportHoneypotReport()" :disabled="!honeypotState.sessions.length" title="Download a plain-text Reader Interrogation & Security Posture Report.">Export .txt</button>
+            <button class="btn-sm" @click="exportHoneypotJson()" :disabled="!honeypotState.sessions.length" title="Download full captured sessions and APDUs as JSON.">Export .json</button>
+          </div>
+        </div>
+        <div>
+          <div class="grid-kv" style="margin-bottom:8px">
+            <div class="kv"><div class="kv-label">Sessions</div><div class="kv-val" x-text="honeypotState.summary.sessionCount"></div></div>
+            <div class="kv"><div class="kv-label">APDUs Captured</div><div class="kv-val" x-text="honeypotState.summary.totalApdus"></div></div>
+            <div class="kv"><div class="kv-label">UID-Only Sessions</div><div class="kv-val" x-text="honeypotState.summary.uidOnlySessions"></div></div>
+          </div>
+          <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--blue)" x-show="honeypotState.summary.findings.length">
+            <div class="kv-label">Reader Security Posture Findings</div>
+            <template x-for="(f, fi) in honeypotState.summary.findings" :key="fi">
+              <div style="font-size:11.5px" x-text="'• ' + f"></div>
+            </template>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:5px;margin-bottom:8px" x-show="honeypotState.summary.probedTargets.length">
+            <template x-for="pt in honeypotState.summary.probedTargets" :key="pt.label">
+              <span class="pill pill-purple" style="font-size:11px" x-text="'[' + pt.category + '] ' + pt.label + ' (x' + pt.count + ')'"></span>
+            </template>
+          </div>
+        </div>
+      </div>
+      <div style="max-height:260px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--card2);margin-top:10px" x-show="honeypotState.sessions.length">
+        <template x-for="s in honeypotState.sessions" :key="s.id">
+          <div style="padding:8px 10px;border-bottom:1px solid var(--border);font-size:11.5px">
+            <div class="row" style="justify-content:space-between;margin-bottom:4px">
+              <b class="mono" x-text="'Session #' + s.id + ' (' + s.mode + ')'"></b>
+              <span class="muted mono" x-text="s.startedAt + (s.apdus.length ? (' · ' + s.apdus.length + ' APDU(s)') : ' · 0 APDUs (UID-only / RF drop)')"></span>
+            </div>
+            <template x-for="(a, ai) in s.apdus" :key="ai">
+              <div class="mono" style="padding:2px 0;font-size:11px">
+                <span class="muted" x-text="'+' + a.deltaMs + 'ms '"></span>
+                <span class="pill pill-blue" style="font-size:10px;padding:0 5px" x-text="a.category"></span>
+                <b x-text="' ' + a.targetLabel"></b>
+                <div class="log-rx" x-text="'  Reader -> ' + a.rxHex"></div>
+                <div class="log-tx" x-text="'  Reply  <- ' + a.txHex + ' (' + a.ruleNote + ')'"></div>
+              </div>
+            </template>
+          </div>
+        </template>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== TERMINAL TAB ==================== -->
@@ -1045,8 +1296,9 @@
             <option value="system">System</option>
           </select>
           <label class="row" style="font-size:12px"><input type="checkbox" x-model="logShowBytes"> Show raw bytes</label>
-          <button class="btn-sm" @click="exportLogs()">Export</button>
-          <button class="btn-sm" @click="clearLogs()">Clear</button>
+          <button class="btn-sm btn-blue" @click="exportLogsPcap()" :disabled="!logs.length" title="Export all logged TX/RX PN532 & APDU frames as a binary Wireshark .pcap file (DLT_USER0=147, libpcap v2.4).">Export Wireshark .pcap</button>
+          <button class="btn-sm" @click="exportLogs()" title="Export all logged events and raw wire bytes as JSON.">Export JSON</button>
+          <button class="btn-sm" @click="clearLogs()" title="Clear the in-memory interaction log.">Clear</button>
         </div>
       </h3>
       <div style="max-height:560px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;background:var(--card2)">
@@ -1100,6 +1352,25 @@
           </template>
         </div>
       </template>
+    </div>
+
+    <!-- Air-Gap Readiness, Runtime Integrity & Session Zeroize Card -->
+    <div class="card">
+      <h3>
+        <span>Air-Gap Readiness, Runtime Integrity &amp; Session Zeroize</span>
+        <div class="row">
+          <span class="pill" x-show="airGapAudit" :class="airGapAudit && airGapAudit.airGapPass ? 'pill-green' : 'pill-amber'" x-text="airGapAudit ? airGapAudit.verdict : ''"></span>
+          <button class="btn-sm btn-blue" @click="runAirGapCheck()" title="Verify zero third-party network requests, Service Worker offline cache coverage, offline status, and live SHA-256 fingerprint of this SPA.">Verify Air-Gap Integrity</button>
+          <button class="btn-sm btn-danger" @click="zeroizeLabSession()" title="Permanently wipe all localStorage custom keys, NDEF profiles, Case Fleet dumps, Activity Logs, Forensics reports, and Honeypot sessions from this browser.">Zeroize Lab Session</button>
+        </div>
+      </h3>
+      <p class="muted" style="margin-top:0;font-size:12px">Confirms that this Field532 <code>v<span x-text="appVersion"></span></code> instance made zero external third-party network requests and computes a live SHA-256 integrity hash of the running SPA. Use <b>Zeroize Lab Session</b> to sanitize all locally stored keys, dumps, and logs when closing an air-gapped assessment.</p>
+      <div class="grid-kv" x-show="airGapAudit">
+        <div class="kv"><div class="kv-label">Network Status</div><div class="kv-val" x-text="airGapAudit ? (airGapAudit.online ? 'Online (Browser reports connectivity)' : 'Offline (Air-Gapped)') : '-'"></div></div>
+        <div class="kv"><div class="kv-label">External Third-Party Requests</div><div class="kv-val" x-text="airGapAudit ? (airGapAudit.externalResources.length + (airGapAudit.zeroExternal ? ' (PASS)' : ' (DETECTED)')) : '-'"></div></div>
+        <div class="kv"><div class="kv-label">Offline PWA Cache</div><div class="kv-val" x-text="airGapAudit ? (airGapAudit.isStandaloneFile ? 'Standalone file:// SPA' : (airGapAudit.swActive ? ('Active · ' + airGapAudit.cachedAssetCount + ' cached assets') : 'Not installed / HTTP dev')) : '-'"></div></div>
+        <div class="kv"><div class="kv-label">Live SPA SHA-256 Fingerprint</div><div class="kv-val mono" style="font-size:11.5px" x-text="airGapAudit ? (airGapAudit.runtimeSha256.slice(0, 24) + '…') : '-'"></div></div>
+      </div>
     </div>
 
     <div class="grid2">
@@ -1220,8 +1491,8 @@
     <div class="kv row" style="margin-bottom:12px;border-left:3px solid var(--accent);font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, steganographic storage, and 2-unit air-gapped file transfer. Click any tool below to expand.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 18 Lab tools.">Expand All</button>
-        <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 18 Lab tools.">Collapse All</button>
+        <button class="btn-sm" @click="setAllLabs(true)" title="Expand all 20 Lab tools.">Expand All</button>
+        <button class="btn-sm" @click="setAllLabs(false)" title="Collapse all 20 Lab tools.">Collapse All</button>
       </div>
     </div>
 
@@ -1784,6 +2055,236 @@
           </div>
         </div>
       </div>
+      </div>
+    </div>
+
+      <!-- 19. MIFARE Classic Key Dictionary Scanner (100% Offline / Air-Gapped) -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab19')" :aria-expanded="Boolean(labsOpen['lab19'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">19. MIFARE Classic Key Dictionary Scanner (Offline / Air-Gapped)</span>
+          <span class="lab-head-sub">Audit locked sectors with bundled Tier 1-3 public default lists or local .dic/.keys/.nfc uploads, with live progress and one-click Read handoff</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab19'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab19']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Runs 100% offline with zero network calls for air-gapped security research labs. Real MIFARE Classic cards enter ISO 14443-A <code>HALT</code> after every failed auth (~40-60 ms per attempt on PN532 UART), so keeping everyday <b>Tap &amp; Read Tag</b> fast while running larger dictionaries in this cancellable scanner prevents UI stalls. Built-in presets cover NXP/NFC Forum standards, Factory/SDK defaults, and classic public <code>mfoc</code>/<code>std.keys</code> defaults; upload any local <code>.dic</code>, <code>.keys</code>, or Flipper <code>.nfc</code> key list for custom lab audits. Note: UID-diversified keys are not in static lists and require a KDF or low-level Crypto1 hardware.</p>
+
+        <div class="grid2" style="gap:10px;margin-bottom:10px">
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Choose a bundled offline key list (shipped inside the SPA/PWA, including Tier 4 merged_all.dic) or your own local uploaded/pasted dictionary file.">Key Dictionary Source (100% Offline)</label>
+            <select x-model="keyScanPreset" :disabled="keyScanRunning">
+              <option value="all_public">All Fast Public Defaults: Tiers 1-3 (33 keys)</option>
+              <option value="tier1_official">Tier 1: Official NXP &amp; NFC Forum Standards (3 keys)</option>
+              <option value="tier2_factory">Tier 2: Factory, SDK &amp; Pattern Defaults (18 keys)</option>
+              <option value="tier3_legacy">Tier 3: Classic Legacy Public Defaults (12 keys)</option>
+              <option value="tier4_merged" x-text="tier4KeyCount > 0 ? ('Tier 4: Full Offline Merged Dictionary (' + tier4KeyCount.toLocaleString() + ' keys · merged_all.dic)') : 'Tier 4: Not Baked in This Build (use --dict or Upload)'"></option>
+              <option value="custom" x-text="'Custom Local Dictionary (' + keyScanCustomKeys.length + ' keys' + (keyScanCustomName ? ' · ' + keyScanCustomName : '') + ')'"></option>
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Target only sectors that remained locked on your last Read, scan every sector on the card, or focus on one specific sector for faster dictionary testing.">Target Sector Scope</label>
+            <div class="row" style="gap:6px">
+              <select x-model="keyScanScope" style="flex:1" :disabled="keyScanRunning">
+                <option value="locked">Locked Sectors Only (from last Read)</option>
+                <option value="all">All Sectors (0-15 on 1K, 0-39 on 4K)</option>
+                <option value="single">Single Sector</option>
+              </select>
+              <input type="number" x-show="keyScanScope === 'single'" x-model.number="keyScanSingleSector" min="0" max="39" style="width:76px" class="mono" :disabled="keyScanRunning" title="Sector number (0-15 for MIFARE Classic 1K, 0-39 for 4K).">
+            </div>
+          </div>
+        </div>
+
+        <!-- Local File Upload & Paste Area (Air-Gapped) -->
+        <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;align-items:center">
+          <label class="btn btn-sm" style="margin:0" title="Load a local .dic, .keys, Flipper mf_classic_dict.nfc, or .txt key list completely offline (comments starting with # are stripped automatically).">Upload Key List (.dic/.keys/.nfc)<input type="file" accept=".dic,.keys,.nfc,.txt" @change="uploadKeyScanDict($event)" style="display:none" :disabled="keyScanRunning"></label>
+          <button class="btn-sm" @click="downloadKeyScanDic(activeKeyScanList(), 'field532-' + keyScanPreset + '.dic', 'Field532 Key Preset: ' + keyScanPreset)" :disabled="!activeKeyScanList().length" title="Export the currently selected key list as a local plain-text .dic file.">Export Active List (.dic)</button>
+          <label class="row" style="font-size:12px"><input type="checkbox" x-model="keyScanTryA" :disabled="keyScanRunning"> Key A (0x60)</label>
+          <label class="row" style="font-size:12px"><input type="checkbox" x-model="keyScanTryB" :disabled="keyScanRunning"> Key B (0x61)</label>
+          <label class="row" style="font-size:12px" title="Move to the next sector as soon as either Key A or Key B unlocks it (faster). Uncheck to discover both Key A and Key B per sector."><input type="checkbox" x-model="keyScanStopFirst" :disabled="keyScanRunning"> Fast (1st key/sector)</label>
+          <span class="muted mono" style="font-size:11.5px;margin-left:auto" x-text="keyScanEstimateText()"></span>
+        </div>
+
+        <div x-show="keyScanPreset === 'custom'" style="margin-bottom:10px">
+          <div class="row" style="gap:8px;align-items:flex-start">
+            <textarea rows="2" x-model="keyScanCustomPaste" class="mono" style="flex:1;font-size:11.5px" placeholder="Or paste 12-hex MIFARE keys here (one per line, # comments allowed)..." :disabled="keyScanRunning"></textarea>
+            <button class="btn-sm btn-blue" @click="applyPastedKeyScanDict()" :disabled="keyScanRunning" title="Parse and load the pasted keys into the custom offline dictionary.">Load Pasted Keys</button>
+          </div>
+        </div>
+
+        <!-- Tier 4 PN532 Duration Tip -->
+        <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px" x-show="keyScanPreset === 'tier4_merged'">
+          <b>Tier 4 Offline Dictionary (2,511+ keys):</b> Fully embedded offline from <code>key_dicts/merged_all.dic</code> (zero network required). Because PN532 UART takes ~40-60 ms per failed auth, testing all keys takes ~2.5-4.5 min per locked sector. Tip: select <b>Single Sector</b> (or uncheck Key B first) to check a target sector faster, or let it run and click <b>Stop Scan</b> anytime.
+        </div>
+
+        <!-- Run / Stop Controls -->
+        <div class="row" style="gap:8px;margin-bottom:10px">
+          <button class="btn-primary" x-show="!keyScanRunning" @click="runKeyDictScan()" :disabled="!connected || busy || !activeKeyScanList().length" title="Start scanning the selected MIFARE Classic sectors against the active offline key list with live progress and HALT recovery.">▶ Start Offline Key Scan</button>
+          <button class="btn-danger" x-show="keyScanRunning" @click="stopKeyScan()" title="Abort the key scan cleanly and restore PN532 retry configuration.">■ Stop Scan</button>
+          <button class="btn-sm btn-green" x-show="!keyScanRunning && keyScanResult && keyScanResult.found.length" @click="applyFoundKeysAndRead()" :disabled="!connected || busy" title="Add all discovered keys to Read custom keys, switch to the Read tab, and immediately read the card's unlocked data.">Switch to Read &amp; Read Card with Found Key(s) →</button>
+          <button class="btn-sm" x-show="!keyScanRunning && keyScanResult && keyScanResult.uniqueKeys.length" @click="downloadKeyScanDic(keyScanResult.uniqueKeys, 'found-keys-' + (keyScanResult.uid || 'card').replace(/\s+/g, '') + '.dic', 'Found keys for ' + (keyScanResult.uid || 'card'))" title="Download the discovered keys as an offline .dic file.">Download Found (.dic)</button>
+        </div>
+
+        <!-- Live Progress Bar -->
+        <div class="kv" style="margin-bottom:10px" x-show="keyScanRunning && keyScanProgress">
+          <div class="row" style="justify-content:space-between;margin-bottom:5px;font-size:12px">
+            <b x-text="keyScanProgress ? ('Scanning ' + (keyScanProgress.chip || 'MIFARE Classic') + (keyScanProgress.uid ? ' (' + keyScanProgress.uid + ')' : '')) : 'Polling for card…'"></b>
+            <span class="mono" x-text="keyScanProgress ? (keyScanProgress.pct + '% · Found ' + (keyScanProgress.foundCount || 0)) : '0%'"></span>
+          </div>
+          <div style="height:10px;background:var(--border);border-radius:5px;overflow:hidden;margin-bottom:6px">
+            <div style="height:100%;background:var(--green);transition:width .15s" :style="'width:' + (keyScanProgress ? keyScanProgress.pct : 0) + '%'"></div>
+          </div>
+          <div class="mono muted" style="font-size:11.5px" x-text="keyScanProgress ? ('Sector S' + String(keyScanProgress.sector || 0).padStart(2, '0') + ' (' + (keyScanProgress.sectorIndex || 0) + '/' + (keyScanProgress.totalSectors || 0) + ') · Trying Key ' + (keyScanProgress.keyIndex || 0) + '/' + (keyScanProgress.totalKeys || 0) + ': ' + (keyScanProgress.keyHex || '-') + ' (Key ' + (keyScanProgress.keyType || 'A') + ') · Elapsed ' + ((keyScanProgress.elapsedMs || 0) / 1000).toFixed(1) + 's · ETA ~' + Math.max(1, Math.round((keyScanProgress.etaMs || 0) / 1000)) + 's') : ''"></div>
+        </div>
+
+        <!-- Results Panel -->
+        <div class="kv" style="margin-bottom:10px" x-show="keyScanResult">
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+            <div class="kv-label" x-text="keyScanResult ? ((keyScanResult.aborted ? 'Partial Results (Stopped) · ' : 'Scan Complete · ') + keyScanResult.chip + ' (' + keyScanResult.uid + ') · ' + keyScanResult.found.length + ' match(es) across ' + keyScanResult.sectorsScanned.length + ' sector(s) in ' + (keyScanResult.elapsedMs / 1000).toFixed(1) + 's') : ''"></div>
+          </div>
+          <template x-if="keyScanResult && keyScanResult.found.length">
+            <div>
+              <div style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px">
+                <template x-for="f in keyScanResult.found" :key="'lab:' + f.sector + ':' + f.keyType + ':' + f.keyHex">
+                  <div class="row" style="justify-content:space-between;gap:8px;padding:5px 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface)">
+                    <span class="mono" style="font-size:12px" x-text="'Sector ' + String(f.sector).padStart(2, '0') + ' (Blk ' + String(f.firstBlock).padStart(2, '0') + ')  ·  Key ' + f.keyType + ': ' + f.keyHex"></span>
+                    <div class="row" style="gap:5px">
+                      <button class="btn-sm" @click="copyText(f.keyHex)" title="Copy this 12-hex key to clipboard.">Copy</button>
+                      <button class="btn-sm btn-green" @click="applyFoundKeysAndRead([f.keyHex])" :disabled="!connected || busy" title="Add this discovered key to Read custom keys, switch to Read, and immediately read the card.">Use in Read →</button>
+                    </div>
+                  </div>
+                </template>
+              </div>
+              <button class="btn-green" @click="applyFoundKeysAndRead()" :disabled="!connected || busy" title="Pin all discovered key(s) into Read custom keys, switch to the Read tab, and immediately read the card.">Switch to Read &amp; Read Data Using All Found Key(s) →</button>
+            </div>
+          </template>
+          <template x-if="keyScanResult && !keyScanResult.found.length">
+            <div class="muted" style="font-size:12px">No keys from the selected list unlocked the targeted sectors. Try another preset or upload a custom key list.</div>
+          </template>
+        </div>
+
+        <!-- Tier 5: Offline Key Diversification (AN10922 AES-128 CMAC & HMAC-SHA256) -->
+        <div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:10px">
+          <div style="font-weight:700;font-size:12px;margin-bottom:6px">Tier 5: Offline KDF / Key Diversification Workbench (AN10922 AES-128 CMAC &amp; HMAC-SHA256)</div>
+          <div class="grid2" style="gap:8px;margin-bottom:8px">
+            <div class="field" style="margin:0">
+              <label class="tip-label" title="NXP AN10922 AES-128 CMAC (32-byte padded 0x01 || UID || AID || SystemID) or HMAC-SHA256(MasterKey, UID || Sector).">KDF Algorithm</label>
+              <select x-model="kdfForm.method">
+                <option value="an10922">NXP AN10922 AES-128 CMAC</option>
+                <option value="hmac_sha256">HMAC-SHA256 (UID || Sector)</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" title="Lab master key in hex (32 hex chars / 16 bytes for AN10922 AES-128).">Master Key (Hex)</label>
+              <input type="text" x-model="kdfForm.masterKeyHex" class="mono" placeholder="00112233445566778899AABBCCDDEEFF">
+            </div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" title="Card UID in hex (leave blank to auto-use the last scanned tag's UID).">Card UID Hex (blank = last Read)</label>
+              <input type="text" x-model="kdfForm.uidHex" class="mono" :placeholder="lastTag && lastTag.uid_compact ? lastTag.uid_compact : '04782E21801D80'">
+            </div>
+            <div class="row" style="gap:6px">
+              <div class="field" style="flex:1;margin:0"><label class="tip-label" title="Optional 3-byte DESFire AID or app identifier (hex).">AID (opt. hex)</label><input type="text" x-model="kdfForm.aidHex" class="mono" placeholder="3042F5"></div>
+              <div class="field" style="flex:1;margin:0"><label class="tip-label" title="Optional System Identifier bytes (hex).">System ID (opt.)</label><input type="text" x-model="kdfForm.systemIdHex" class="mono" placeholder="4E585020416275"></div>
+              <div class="field" style="width:68px;margin:0" x-show="kdfForm.method === 'hmac_sha256'"><label class="tip-label" title="Sector index (0-39) appended for HMAC-SHA256 KDF.">Sec</label><input type="number" x-model.number="kdfForm.sector" min="0" max="39" class="mono"></div>
+            </div>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px">
+            <button class="btn-sm btn-blue" @click="computeKdfKey()" title="Compute the UID-diversified 16-byte AES key and 6-byte MIFARE Classic key completely offline.">Derive Diversified Key</button>
+            <button class="btn-sm btn-green" x-show="kdfResult" @click="addKdfKeyToRead()" title="Add the derived 6-byte MIFARE Classic key to Read custom keys for immediate authentication testing.">Add 6B Key to Read Keys</button>
+            <button class="btn-sm" x-show="kdfResult" @click="copyText(kdfResult.key16Hex)" title="Copy the full 16-byte AES diversified key to clipboard.">Copy 16B AES Key</button>
+          </div>
+          <div class="kv mono" style="font-size:11.5px" x-show="kdfResult">
+            <div x-text="kdfResult ? (kdfResult.method + ' · DivInput: ' + kdfResult.divInputHex) : ''"></div>
+            <div x-text="kdfResult ? ('16B AES Key: ' + kdfResult.key16Hex + '  |  6B MIFARE Key: ' + kdfResult.mifare6Hex) : ''"></div>
+          </div>
+        </div>
+
+        <!-- Collapsible Offline Reference: Other NFC Chip Family Factory Defaults -->
+        <div style="border-top:1px solid var(--border);padding-top:8px">
+          <button class="btn-sm" @click="keyScanShowOtherRef = !keyScanShowOtherRef" x-text="keyScanShowOtherRef ? '▾ Hide Other NFC Chip Factory Defaults Reference' : '▸ Show Other NFC Chip Factory Defaults Reference (Ultralight C, DESFire, NTAG, Plus, PIV)'" title="Toggle an offline reference table of factory default keys for Ultralight C, DESFire/NTAG 424 DNA, NTAG21x, MIFARE Plus, and NIST PIV."></button>
+          <div x-show="keyScanShowOtherRef" style="margin-top:8px;overflow-x:auto">
+            <table class="mem-table" style="font-size:11.5px">
+              <thead><tr><th>Chip Family</th><th>Key Type</th><th>Standard / Common Default(s)</th><th>Notes</th></tr></thead>
+              <tbody>
+                <template x-for="row in otherChipDefaults" :key="row.family">
+                  <tr>
+                    <td style="font-weight:700" x-text="row.family"></td>
+                    <td class="mono" x-text="row.keyType"></td>
+                    <td class="mono" style="word-break:break-all" x-text="row.defaults"></td>
+                    <td class="muted" x-text="row.notes"></td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+      <!-- 20. Forensic Case Workspace, Badge Fleet Auditor & SHA-256 Sealed Evidence Bundles -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab20')" :aria-expanded="Boolean(labsOpen['lab20'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">20. Forensic Case Workspace, Badge Fleet Auditor &amp; SHA-256 Sealed Evidence Bundles</span>
+          <span class="lab-head-sub">Multi-card fleet comparison, tamper-evident SHA-256 evidence bundles, offline verifier, Wireshark .pcap &amp; session zeroize</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab20'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab20']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Collect multiple scanned badges into a local Case Fleet to detect duplicate/cloned UIDs, mixed silicon supply chains, shared static MIFARE keys vs UID-diversified keys, and factory-default exposure. Seal the entire investigation (case notes, hardware self-test, fleet dumps, forensics reports, reader honeypot sessions, and wire logs) into a single tamper-evident <b>SHA-256 Sealed Evidence Bundle</b> verified 100% offline.</p>
+
+        <div class="grid2" style="gap:8px;margin-bottom:10px">
+          <div class="field" style="margin:0"><label class="tip-label" title="Unique case or engagement identifier embedded in the SHA-256 sealed manifest.">Case ID</label><input type="text" x-model="caseMeta.caseId" class="mono" placeholder="CASE-2026-LAB01"></div>
+          <div class="field" style="margin:0"><label class="tip-label" title="Analyst name or handle recorded in chain-of-custody metadata.">Analyst</label><input type="text" x-model="caseMeta.analyst" placeholder="Lab Analyst"></div>
+        </div>
+        <div class="field" style="margin-bottom:10px">
+          <label class="tip-label" title="Engagement scope, physical location, or lab observation notes sealed inside the evidence bundle.">Case / Chain-of-Custody Notes</label>
+          <textarea rows="2" x-model="caseMeta.notes" placeholder="Building A badge audit - test sample set..."></textarea>
+        </div>
+
+        <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:10px">
+          <button class="btn-sm btn-blue" @click="addCurrentTagToFleet()" :disabled="!lastTag" title="Add the currently loaded tag from the Read tab into this Case Fleet.">+ Add Current Read Tag to Fleet</button>
+          <button class="btn-sm btn-primary" @click="exportSealedCaseBundle()" title="Export Case metadata, PN532 health check, Fleet tags, Forensics report, Honeypot sessions, and Activity Logs as a SHA-256 Sealed Evidence Bundle (.json).">Export SHA-256 Sealed Bundle (.json)</button>
+          <label class="btn btn-sm" style="margin:0" title="Verify any Field532 SHA-256 Sealed Evidence Bundle (.json) completely offline to confirm zero tampering.">Verify Sealed Bundle<input type="file" accept=".json" @change="verifySealedBundleFile($event)" style="display:none"></label>
+          <button class="btn-sm" @click="exportLogsPcap()" :disabled="!logs.length" title="Export the Activity Log's raw TX/RX frames as a Wireshark .pcap file.">Export Wireshark .pcap</button>
+          <button class="btn-sm btn-danger" @click="zeroizeLabSession()" title="Wipe all local keys, profiles, fleet tags, logs, and reports from this browser session.">Zeroize Session</button>
+        </div>
+
+        <!-- Sealed Bundle Verification Result -->
+        <div class="kv" style="margin-bottom:10px" :style="bundleVerifyResult && bundleVerifyResult.valid ? 'border-left:3px solid var(--green)' : 'border-left:3px solid var(--red)'" x-show="bundleVerifyResult">
+          <div class="kv-label" x-text="bundleVerifyResult ? ((bundleVerifyResult.valid ? 'SHA-256 SEAL VERIFIED (INTACT)' : 'TAMPER DETECTED (SHA-256 MISMATCH)') + ' · Case: ' + bundleVerifyResult.caseId + ' · Analyst: ' + bundleVerifyResult.analyst) : ''"></div>
+          <div class="mono" style="font-size:11px;word-break:break-all" x-text="bundleVerifyResult ? ('Payload SHA-256: ' + bundleVerifyResult.computedSha256 + ' · ' + bundleVerifyResult.tagCount + ' tag(s) · ' + bundleVerifyResult.honeypotCount + ' honeypot session(s) · ' + bundleVerifyResult.logCount + ' log(s)') : ''"></div>
+        </div>
+
+        <!-- Badge Fleet Comparative Audit -->
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--purple)" x-show="fleetAudit">
+          <div class="kv-label" x-text="fleetAudit ? ('Badge Fleet Comparative Audit (' + fleetAudit.totalCards + ' card(s) · ' + fleetAudit.uniqueUids + ' unique UIDs)') : ''"></div>
+          <template x-for="(f, fi) in (fleetAudit ? fleetAudit.findings : [])" :key="fi">
+            <div style="font-size:12px" x-text="'• ' + f"></div>
+          </template>
+          <div class="row" style="flex-wrap:wrap;gap:5px;margin-top:6px" x-show="fleetAudit && fleetAudit.silicon.length">
+            <template x-for="sil in (fleetAudit ? fleetAudit.silicon : [])" :key="sil.name">
+              <span class="pill pill-blue" style="font-size:11px" x-text="sil.name + ' (x' + sil.count + ')'"></span>
+            </template>
+          </div>
+        </div>
+
+        <!-- Fleet Cards List -->
+        <div x-show="caseFleet.length" style="border:1px solid var(--border);border-radius:8px;overflow:hidden">
+          <template x-for="(item, idx) in caseFleet" :key="item.id">
+            <div class="row" style="justify-content:space-between;gap:8px;padding:7px 10px;border-bottom:1px solid var(--border);font-size:12px">
+              <div>
+                <b x-text="item.label"></b>
+                <span class="mono muted" style="margin-left:8px" x-text="'UID: ' + (item.tag.uid || '-') + (item.tag.mifare ? (' · ' + item.tag.mifare.unlocked_sectors + '/' + item.tag.mifare.total_sectors + ' sec') : '')"></span>
+              </div>
+              <div class="row" style="gap:5px">
+                <button class="btn-sm btn-blue" @click="loadFleetItemToRead(idx)" title="Inspect this fleet card in the Read tab and Memory Explorer.">Inspect</button>
+                <button class="btn-sm" @click="removeFleetItem(idx)" title="Remove this card from the Case Fleet.">Remove</button>
+              </div>
+            </div>
+          </template>
+        </div>
+        <div class="muted" style="font-size:12px" x-show="!caseFleet.length">No cards in the Case Fleet yet. Scan any card on the Read tab and click <b>+ Case Fleet</b> (or click <b>+ Add Current Read Tag to Fleet</b> above).</div>
       </div>
     </div>
 

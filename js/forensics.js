@@ -12,6 +12,7 @@ import { inspectDesfire } from './desfire.js';
 import { inspectEmvPpse } from './iso7816.js';
 import { inspectSecurityCardDeep } from './security_cards.js';
 import { detectHiddenTrailingData } from './tags.js';
+import { parseMifareBlock0, computeMadCrc8 } from './mifare_tools.js';
 
 export const ISO7816_6_MANUFACTURERS = {
   0x01: 'Motorola',
@@ -213,24 +214,46 @@ export async function runDeepTagForensics(drv) {
 
   // 3. MIFARE Classic Forensics (SAK 0x08, 0x18, 0x09, 0x28, 0x88)
   if (primary.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
-    // Check Block 0 via factory key A (read-only) to verify BCC & MAD1
+    // Check Block 0 via well-known Sector 0 keys (read-only), re-selecting card on failed auth (HALT recovery)
     const uid4 = uidBytes.length >= 4 ? uidBytes.slice(-4) : concatBytes(uidBytes, new Uint8Array(4 - uidBytes.length));
-    for (const keyHex of ['FFFFFFFFFFFF', 'A0A1A2A3A4A5']) {
+    let curTg = primary.tg;
+    for (const keyHex of ['FFFFFFFFFFFF', 'A0A1A2A3A4A5', 'D3F7D3F7D3F7', '000000000000']) {
       try {
-        const a = await drv.inDataExchange(primary.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 0]), parseHex(keyHex), uid4), 500);
+        const a = await drv.inDataExchange(curTg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 0]), parseHex(keyHex), uid4), 500);
         if (a.status === 0) {
-          evidence.push(`Sector 0 Key A unlocked with well-known key ${keyHex}${keyHex === 'A0A1A2A3A4A5' ? ' (MAD1 Formatted)' : ' (Factory Default)'}`);
-          const b0 = await drv.inDataExchange(primary.tg, new Uint8Array([MIFARE_CMD_READ, 0]), 500);
+          evidence.push(`Sector 0 Key A unlocked with well-known key ${keyHex}${keyHex === 'A0A1A2A3A4A5' ? ' (MAD1 Formatted)' : keyHex === 'FFFFFFFFFFFF' ? ' (Factory Default)' : ''}`);
+          const b0 = await drv.inDataExchange(curTg, new Uint8Array([MIFARE_CMD_READ, 0]), 500);
           if (b0.status === 0 && b0.data.length >= 16) {
-            const expBcc = b0.data[0] ^ b0.data[1] ^ b0.data[2] ^ b0.data[3];
-            if (expBcc !== b0.data[4]) {
-              anomalies.push(`Block 0 BCC mismatch! Byte 4 is 0x${b0.data[4].toString(16)} (expected 0x${expBcc.toString(16)})`);
-            } else {
-              evidence.push(`Block 0 BCC Checksum: VALID (0x${expBcc.toString(16).toUpperCase().padStart(2, '0')})`);
+            const parsed0 = parseMifareBlock0(b0.data.slice(0, 16), { uidHex: fmtHex(uidBytes) });
+            if (parsed0) {
+              if (!parsed0.bccValid) {
+                anomalies.push(`Block 0 BCC mismatch! Byte 4 is ${parsed0.bccHex} (expected ${parsed0.expectedBccHex})`);
+              } else {
+                evidence.push(`Block 0 BCC Checksum: VALID (${parsed0.bccHex}) · Silicon: ${parsed0.siliconHint}`);
+              }
+              if (!parsed0.anticolMatch) {
+                anomalies.push(`Block 0 UID (${parsed0.uidHex}) differs from anti-collision UID (${fmtHex(uidBytes)})`);
+              }
+            }
+          }
+          // Check MAD1 CRC-8 on Blocks 1 & 2
+          const b1 = await drv.inDataExchange(curTg, new Uint8Array([MIFARE_CMD_READ, 1]), 500);
+          const b2 = await drv.inDataExchange(curTg, new Uint8Array([MIFARE_CMD_READ, 2]), 500);
+          const b3 = await drv.inDataExchange(curTg, new Uint8Array([MIFARE_CMD_READ, 3]), 500);
+          if (b1.status === 0 && b2.status === 0 && b3.status === 0 && b1.data.length >= 16 && b2.data.length >= 16 && b3.data.length >= 16) {
+            const gpb = b3.data[9];
+            if (gpb & 0x80) {
+              const madBody = concatBytes(b1.data.slice(1, 16), b2.data.slice(0, 16));
+              const calcCrc = computeMadCrc8(madBody);
+              const crcOk = calcCrc === b1.data[0];
+              evidence.push(`MAD v${(gpb & 0x03) === 2 ? '2' : '1'} Directory: GPB=0x${gpb.toString(16).toUpperCase().padStart(2, '0')}, CRC-8=0x${b1.data[0].toString(16).toUpperCase().padStart(2, '0')} (${crcOk ? 'VALID' : `MISMATCH expected 0x${calcCrc.toString(16).toUpperCase()}`}), Publisher Sector=${b1.data[1] & 0x3F}`);
             }
           }
           break;
         }
+        // Real MIFARE Classic enters HALT state on failed auth -> re-select before next key
+        const re = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400).catch(() => []);
+        if (re.length) curTg = re[0].tg;
       } catch {}
     }
 

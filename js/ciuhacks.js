@@ -103,6 +103,14 @@ export async function unlockGen1aMagic(drv) {
   const origRx = saved[CIU_RX_MODE] ?? 0x80;
   const origBf = saved[CIU_BIT_FRAMING] ?? 0x00;
 
+  const restoreAndWake = async () => {
+    await drv.writeRegister([[CIU_TX_MODE, origTx], [CIU_RX_MODE, origRx], [CIU_BIT_FRAMING, origBf]]).catch(() => {});
+    // HLTA (0x50 0x00) leaves non-Gen1a cards in ISO 14443-A HALT state; cycle RF briefly to wake back to IDLE
+    await drv.setRfField(false).catch(() => {});
+    await new Promise((r) => setTimeout(r, 15));
+    await drv.setRfField(true).catch(() => {});
+  };
+
   try {
     // 1. Send HLTA (0x50 0x00) with TxCRC enabled, RxCRC disabled
     await drv.writeRegister([[CIU_TX_MODE, origTx | 0x80], [CIU_RX_MODE, origRx & 0x7F], [CIU_BIT_FRAMING, 0x00]]);
@@ -112,6 +120,7 @@ export async function unlockGen1aMagic(drv) {
     await drv.writeRegister([[CIU_TX_MODE, origTx & 0x7F], [CIU_RX_MODE, origRx & 0x7F], [CIU_BIT_FRAMING, 0x07]]);
     const r1 = await drv.inCommunicateThru(new Uint8Array([0x40]), 500);
     if (!r1.data.length || (r1.data[0] & 0x0F) !== 0x0A) {
+      await restoreAndWake();
       return { unlocked: false, reason: `Card did not ACK 0x40 (status=0x${r1.status.toString(16)}, rx=${fmtHex(r1.data)})` };
     }
 
@@ -119,6 +128,7 @@ export async function unlockGen1aMagic(drv) {
     await drv.writeRegister([[CIU_BIT_FRAMING, 0x00]]);
     const r2 = await drv.inCommunicateThru(new Uint8Array([0x43]), 500);
     if (!r2.data.length || (r2.data[0] & 0x0F) !== 0x0A) {
+      await restoreAndWake();
       return { unlocked: false, reason: `Card did not ACK 0x43 (rx=${fmtHex(r2.data)})` };
     }
 
@@ -127,7 +137,7 @@ export async function unlockGen1aMagic(drv) {
     drv.log.add('Gen1a Magic Card backdoor unlocked (0x40 + 0x43 ACK 0x0A)', { level: 'tag', category: 'tag' });
     return { unlocked: true, reason: 'Gen1a backdoor ACKed (0x0A)' };
   } catch (e) {
-    await drv.writeRegister([[CIU_TX_MODE, origTx], [CIU_RX_MODE, origRx], [CIU_BIT_FRAMING, origBf]]).catch(() => {});
+    await restoreAndWake();
     throw e;
   }
 }

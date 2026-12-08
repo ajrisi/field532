@@ -1,7 +1,8 @@
-// MIFARE Classic Power Tools: Sector Trailer C1/C2/C3 Calculator, MAD1 NDEF Formatter, Key Dictionary Parser
+// MIFARE Classic Power Tools: Sector Trailer C1/C2/C3 Calculator & Decoder, MAD1/MAD2 Parser, Block 0 Fingerprint, Key Dictionary Parser
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
-import { parseHex, fmtHex, concatBytes } from './constants.js';
+import { parseHex, fmtHex, fmtHexCompact, concatBytes } from './constants.js';
+import { getMifareTier4Keys, MIFARE_TIER4_KEY_COUNT } from './mifare_tier4.js';
 
 // Human-readable access bit presets for data blocks (c1, c2, c3) per NXP MF1S50/MF1S70 Table 8
 export const DATA_BLOCK_ACCESS_PRESETS = [
@@ -148,4 +149,485 @@ export function parseKeyDictionary(text) {
     }
   }
   return keys;
+}
+
+// Curated, MIT-clean, 100% offline MIFARE Classic public/default key presets (Tiers 1-3)
+export const MIFARE_PUBLIC_KEY_LISTS = {
+  tier1_official: {
+    id: 'tier1_official',
+    name: 'Tier 1: Official NXP & NFC Forum Standards (3 keys)',
+    desc: 'Factory transport default (FFFFFFFFFFFF), MAD1/MAD2 public read key (A0A1A2A3A4A5), and NFC Forum NDEF key (D3F7D3F7D3F7).',
+    keys: [
+      { hex: 'FFFFFFFFFFFF', note: 'NXP factory transport default (Key A & B)' },
+      { hex: 'A0A1A2A3A4A5', note: 'NXP MAD1 / MAD2 Sector 0 & 16 public Key A (AN10787)' },
+      { hex: 'D3F7D3F7D3F7', note: 'NFC Forum public NDEF data sector Key A (AN1304)' },
+    ],
+  },
+  tier2_factory: {
+    id: 'tier2_factory',
+    name: 'Tier 2: Factory, SDK & Pattern Defaults (18 keys)',
+    desc: 'All-zeros, companion Key B, sequential bytes, repeated nibbles, and common microcontroller/SDK demo defaults.',
+    keys: [
+      { hex: '000000000000', note: 'All-zeros fallback / cleared default' },
+      { hex: 'B0B1B2B3B4B5', note: 'NXP app-note companion default Key B' },
+      { hex: 'A1A2A3A4A5A6', note: 'Sequential MAD-style alternate default' },
+      { hex: 'B1B2B3B4B5B6', note: 'Sequential Key B alternate' },
+      { hex: 'AABBCCDDEEFF', note: 'Common SDK / Arduino / libnfc demo key' },
+      { hex: '010203040506', note: 'Sequential 01..06 demo/test key' },
+      { hex: '123456789ABC', note: 'Sequential hex demo/test key' },
+      { hex: '112233445566', note: 'Repeated-byte test/vendor default' },
+      { hex: '001122334455', note: 'Sequential nibble test default' },
+      { hex: 'F0E1D2C3B4A5', note: 'Reversed-nibble pattern default' },
+      { hex: '48494A4B4C4D', note: 'ASCII HIJKLM test/vendor default' },
+      { hex: '313233343536', note: 'ASCII 123456 pattern default' },
+      { hex: '010101010101', note: 'Repeated 01 pattern' },
+      { hex: 'AAAAAAAAAAAA', note: 'Repeated AA pattern' },
+      { hex: 'BBBBBBBBBBBB', note: 'Repeated BB pattern' },
+      { hex: 'CCCCCCCCCCCC', note: 'Repeated CC pattern' },
+      { hex: 'DDDDDDDDDDDD', note: 'Repeated DD pattern' },
+      { hex: 'EEEEEEEEEEEE', note: 'Repeated EE pattern' },
+    ],
+  },
+  tier3_legacy: {
+    id: 'tier3_legacy',
+    name: 'Tier 3: Classic Legacy Public Defaults (12 keys)',
+    desc: 'Long-standing public research defaults published in mfoc and standard key audit lists.',
+    keys: [
+      { hex: '4D3A99C351DD', note: 'Classic mfoc / std.keys public default' },
+      { hex: '1A982C7E459A', note: 'Classic mfoc / std.keys public default' },
+      { hex: '714C5C886E97', note: 'Classic mfoc / std.keys public default' },
+      { hex: '587EE5F9350F', note: 'Classic mfoc / std.keys public default' },
+      { hex: 'A0478CC39091', note: 'Classic mfoc / std.keys public default' },
+      { hex: '533CB6C723F6', note: 'Classic mfoc / std.keys public default' },
+      { hex: '8FD0A4F256E9', note: 'Classic mfoc / std.keys public default' },
+      { hex: 'B5FF67CBA951', note: 'Common public dictionary legacy default' },
+      { hex: '0000014B5C31', note: 'Common public legacy default' },
+      { hex: 'B578F38A5C61', note: 'Common public legacy default' },
+      { hex: '96A301BCE267', note: 'Common public legacy default' },
+      { hex: 'FC00018778F7', note: 'Common public legacy default' },
+    ],
+  },
+};
+
+export function getBuiltInMifareKeyList(presetId = 'all_public') {
+  const seen = new Set();
+  const out = [];
+  const addHex = (hex) => {
+    if (hex && !seen.has(hex)) {
+      seen.add(hex);
+      out.push(hex);
+    }
+  };
+  const addList = (list) => {
+    for (const item of (list?.keys || [])) addHex(item.hex);
+  };
+  if (presetId === 'tier4_merged') {
+    addList(MIFARE_PUBLIC_KEY_LISTS.tier1_official);
+    addList(MIFARE_PUBLIC_KEY_LISTS.tier2_factory);
+    addList(MIFARE_PUBLIC_KEY_LISTS.tier3_legacy);
+    for (const k of getMifareTier4Keys()) addHex(k);
+  } else if (presetId === 'all_public') {
+    addList(MIFARE_PUBLIC_KEY_LISTS.tier1_official);
+    addList(MIFARE_PUBLIC_KEY_LISTS.tier2_factory);
+    addList(MIFARE_PUBLIC_KEY_LISTS.tier3_legacy);
+  } else if (MIFARE_PUBLIC_KEY_LISTS[presetId]) {
+    addList(MIFARE_PUBLIC_KEY_LISTS[presetId]);
+  }
+  return out;
+}
+
+export { MIFARE_TIER4_KEY_COUNT };
+
+export const OTHER_CHIP_FACTORY_DEFAULTS = [
+  { family: 'MIFARE Ultralight C', keyType: '16B 2-key 3DES', defaults: '49454D4B41455242214E4143554F5946', notes: 'ASCII BREAKMEIFYOUCAN! (NXP AN1303 byte order)' },
+  { family: 'DESFire EV1/2/3 & NTAG 424 DNA', keyType: '16B AES / 8B DES', defaults: '00000000000000000000000000000000, 0000000000000000, FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', notes: 'Factory PICC Master Key 0x00 is all zeros' },
+  { family: 'NTAG 213 / 215 / 216', keyType: '4B PWD + 2B PACK', defaults: 'FFFFFFFF (factory), 00000000, 12345678, AABBCCDD, 50415353 (PASS)', notes: 'Common PACK: 0000 or 8080' },
+  { family: 'MIFARE Plus (SL0/SL1/SL3)', keyType: '16B AES', defaults: 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF, 00000000000000000000000000000000', notes: 'Factory transport keys prior to personalization' },
+  { family: 'NIST PIV Smartcard', keyType: '24B 3DES Mgmt Key', defaults: '010203040506070801020304050607080102030405060708', notes: 'Factory default PIV Management Key (public CHUID needs no PIN)' },
+];
+
+export function formatKeyListAsDic(keys, title = 'Field532 MIFARE Classic Keys') {
+  const lines = [
+    `# ${title}`,
+    `# Exported offline by Field532 (${keys.length} key(s))`,
+    ...keys.map((k) => String(k).trim().toUpperCase()),
+  ];
+  return lines.join('\n') + '\n';
+}
+
+/**
+ * Decode MIFARE Classic Sector Trailer Access Bits (bytes 6, 7, 8) per NXP MF1S50/MF1S70 Tables 7 & 8.
+ */
+export function decodeMifareAccessBits(b6, b7, b8) {
+  const c1 = (b7 >> 4) & 0x0F;
+  const c2 = b8 & 0x0F;
+  const c3 = (b8 >> 4) & 0x0F;
+  const c1n = b6 & 0x0F;
+  const c2n = (b6 >> 4) & 0x0F;
+  const c3n = b7 & 0x0F;
+  const valid = ((c1 ^ c1n) === 0x0F) && ((c2 ^ c2n) === 0x0F) && ((c3 ^ c3n) === 0x0F);
+
+  const dataPerm = {
+    '000': 'Transport: Read/Write/Inc/Dec with Key A or B',
+    '010': 'Read-only with Key A or B',
+    '100': 'Read with Key A or B; Write with Key B only',
+    '110': 'Value block: Read/Dec A|B; Write/Inc Key B only',
+    '001': 'Value block: Read/Dec A|B; No Write/Inc',
+    '011': 'Read/Write with Key B only',
+    '101': 'Read with Key B only; No Write',
+    '111': 'Locked: No Read/Write access',
+  };
+  const trailerPerm = {
+    '000': 'Key A write: A | Access write: never | Key B read/write: A',
+    '010': 'Key A write: never | Access write: never | Key B read: A',
+    '100': 'Key A write: B | Access write: never | Key B write: B',
+    '110': 'Key A/Access/Key B write: never (Locked)',
+    '001': 'Transport default: Key A/Access/Key B write with Key A (Key B readable)',
+    '011': 'Key A/Access/Key B write with Key B; Access read A|B (Key B hidden)',
+    '101': 'Access write: B; Key A/B never writable (Key B hidden)',
+    '111': 'Access read A|B; All writes locked (Key B hidden)',
+  };
+
+  const codes = [];
+  const rows = [];
+  for (let blk = 0; blk < 4; blk++) {
+    const code = `${(c1 >> blk) & 1}${(c2 >> blk) & 1}${(c3 >> blk) & 1}`;
+    codes.push(code);
+    rows.push({
+      bits: `C1..C3[${blk}]`,
+      name: blk < 3 ? `Data Block ${blk}` : 'Sector Trailer',
+      val: code,
+      active: code !== '000' && code !== '001',
+      meaning: blk < 3 ? (dataPerm[code] || code) : (trailerPerm[code] || code),
+    });
+  }
+
+  const trailerCode = codes[3];
+  const dataCodes = codes.slice(0, 3);
+  const keyBReadable = valid && ['000', '010', '001'].includes(trailerCode);
+  const isFactoryTransport = valid && b6 === 0xFF && b7 === 0x07 && b8 === 0x80;
+  const canWriteDataWithA = valid && dataCodes.some((c) => c === '000');
+  const canWriteDataWithB = valid && dataCodes.some((c) => ['000', '100', '110', '011'].includes(c));
+
+  let summary = 'Custom Access Bits';
+  if (!valid) summary = 'CORRUPT Access Bits (Sector Bricked)';
+  else if (isFactoryTransport) summary = 'Factory Transport (Key A|B R/W)';
+  else if (b6 === 0x78 && b7 === 0x77 && b8 === 0x88) summary = 'Key A Read / Key B Write (MAD Style)';
+  else if (b6 === 0x7F && b7 === 0x07 && b8 === 0x88) summary = 'NFC Forum NDEF (Key A|B R/W, Key B Admin)';
+  else if (dataCodes.every((c) => c === '010')) summary = 'Read-Only (Key A|B)';
+  else if (dataCodes.every((c) => c === '100')) summary = 'Key A Read / Key B Write';
+  else if (dataCodes.every((c) => c === '011')) summary = 'Key B Only (R/W)';
+  else if (dataCodes.every((c) => c === '101')) summary = 'Key B Read-Only';
+  else if (dataCodes.every((c) => c === '111')) summary = 'All Data Blocks Locked';
+  else if (dataCodes.some((c) => c === '110' || c === '001')) summary = 'Value Purse Permissions';
+
+  return {
+    valid,
+    codes,
+    rows,
+    keyBReadable,
+    isFactoryTransport,
+    canWriteDataWithA,
+    canWriteDataWithB,
+    summary,
+  };
+}
+
+/**
+ * NXP AN10787 MAD Function Cluster Code description.
+ */
+export function decodeMadFunctionCluster(code) {
+  const c = code & 0xFF;
+  if (c === 0x00) return 'Card Administration';
+  if (c >= 0x01 && c <= 0x07) return 'Miscellaneous Applications';
+  if (c >= 0x08 && c <= 0x0F) return 'Airlines / Transport';
+  if (c >= 0x10 && c <= 0x1F) return 'Public Transport / Mobility';
+  if (c >= 0x20 && c <= 0x27) return 'Financial / Payment';
+  if (c >= 0x28 && c <= 0x2F) return 'Retail / Loyalty';
+  if (c >= 0x30 && c <= 0x37) return 'Services';
+  if (c >= 0x38 && c <= 0x3F) return 'Tourism / Hospitality';
+  if (c >= 0x40 && c <= 0x47) return 'Parking / Toll / Road';
+  if (c >= 0x48 && c <= 0x4F) return 'Public Administration';
+  if (c >= 0x50 && c <= 0x57) return 'Access Control & Security';
+  if (c >= 0x58 && c <= 0x5F) return 'Information Services';
+  if (c >= 0x60 && c <= 0x67) return 'Health / Medical';
+  if (c >= 0x70 && c <= 0x77) return 'Banking / Finance';
+  if (c >= 0x80 && c <= 0x87) return 'Communications';
+  if (c >= 0x90 && c <= 0x97) return 'Entertainment / TV / Media';
+  if (c === 0xE1) return 'NFC Forum (NDEF)';
+  if (c >= 0xF0) return 'Reserved / Proprietary';
+  return 'Vendor / Proprietary Cluster';
+}
+
+/**
+ * Parse MIFARE Classic Block 0 (Manufacturer Block) including UID, BCC check, SAK, ATQA, and silicon fingerprint.
+ */
+export function parseMifareBlock0(b16, anticol = {}) {
+  if (!b16 || b16.length < 16) return null;
+  const uidBytes = b16.slice(0, 4);
+  const bcc = b16[4];
+  const expectedBcc = (uidBytes[0] ^ uidBytes[1] ^ uidBytes[2] ^ uidBytes[3]) & 0xFF;
+  const bccValid = bcc === expectedBcc;
+  const sak = b16[5];
+  const atqaLe = b16.slice(6, 8);
+  const atqaBe = new Uint8Array([b16[7], b16[6]]);
+  const manuf = b16.slice(8, 16);
+  const manufHex = fmtHex(manuf);
+  const manufAscii = Array.from(manuf, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join('');
+
+  let siliconHint = 'Standard MIFARE Classic Silicon';
+  if (manufAscii === 'bcdefghi') {
+    siliconHint = 'Fudan Microelectronics FM11RF08 / Compatible ("bcdefghi")';
+  } else if (manuf[0] === 0x01 && manuf[1] === 0x20) {
+    siliconHint = 'NXP MIFARE Classic EV1 (Factory Wafer Metadata)';
+  } else if (manuf.every((x) => x === 0x00)) {
+    siliconHint = 'Zeroed Manufacturer Block (Possible Magic / Cloned Card)';
+  } else if (manuf.every((x) => x === 0xFF)) {
+    siliconHint = 'Blank 0xFF Manufacturer Block (Possible Magic / Compatible Card)';
+  } else if (uidBytes[0] === 0x04 || (manuf[0] === 0x00 && manuf[1] === 0x00 && manuf[6] === 0x00)) {
+    siliconHint = 'NXP / Compatible MIFARE Classic';
+  }
+
+  let anticolMatch = true;
+  if (anticol.uidHex) {
+    const cleanAnticol = String(anticol.uidHex).replace(/\s+/g, '').toUpperCase();
+    const b0Uid = fmtHexCompact(uidBytes);
+    if (cleanAnticol.length === 8 && cleanAnticol !== b0Uid) anticolMatch = false;
+  }
+
+  return {
+    hex: fmtHex(b16),
+    uidHex: fmtHex(uidBytes),
+    bccHex: `0x${bcc.toString(16).toUpperCase().padStart(2, '0')}`,
+    expectedBccHex: `0x${expectedBcc.toString(16).toUpperCase().padStart(2, '0')}`,
+    bccValid,
+    sakHex: `0x${sak.toString(16).toUpperCase().padStart(2, '0')}`,
+    atqaHex: fmtHex(atqaBe),
+    atqaRawHex: fmtHex(atqaLe),
+    manufHex,
+    manufAscii,
+    siliconHint,
+    anticolMatch,
+  };
+}
+
+/**
+ * Parse MAD1 (Sector 0) and optionally MAD2 (Sector 16 on 4K) from read MIFARE Classic sectors.
+ */
+export function parseMadDirectory(sectors, is4k = false) {
+  const secMap = new Map((sectors || []).map((s) => [s.sector, s]));
+  const getBlkBytes = (secNum, blkNum) => {
+    const s = secMap.get(secNum);
+    if (!s || !s.authed) return null;
+    const b = (s.blocks || []).find((x) => x.block === blkNum);
+    if (!b || !b.hex) return null;
+    const bytes = parseHex(b.hex);
+    return bytes.length >= 16 ? bytes.slice(0, 16) : null;
+  };
+
+  const b1 = getBlkBytes(0, 1);
+  const b2 = getBlkBytes(0, 2);
+  const tr0 = getBlkBytes(0, 3);
+  if (!b1 || !b2 || !tr0) return null;
+
+  const gpb = tr0[9];
+  const da = Boolean(gpb & 0x80);
+  const ma = Boolean(gpb & 0x40);
+  const adv = gpb & 0x03;
+
+  const mad1Body = concatBytes(b1.slice(1, 16), b2.slice(0, 16)); // 31 bytes
+  const storedCrc1 = b1[0];
+  const calcCrc1 = computeMadCrc8(mad1Body);
+  const crc1Valid = storedCrc1 === calcCrc1;
+
+  // Only treat as MAD if DA bit is set OR CRC-8 matches with non-zero directory entries
+  const hasNonZeroAid = mad1Body.slice(1).some((x) => x !== 0x00);
+  if (!da && !(crc1Valid && hasNonZeroAid)) return null;
+
+  const infoByte = b1[1];
+  const publisherSector = infoByte & 0x3F;
+  const entries = [];
+  const ndefSectors = [];
+
+  const pushAid = (sector, lo, hi) => {
+    if (lo === 0x00 && hi === 0x00) return;
+    const aidHex = `${lo.toString(16).toUpperCase().padStart(2, '0')} ${hi.toString(16).toUpperCase().padStart(2, '0')}`;
+    const isNdef = (lo === 0x03 && hi === 0xE1);
+    const isAdmin = (hi === 0x00 && lo <= 0x05);
+    let label = '';
+    if (isNdef) {
+      label = 'NFC Forum NDEF';
+      ndefSectors.push(sector);
+    } else if (isAdmin) {
+      const adminNames = { 1: 'Defect Sector', 2: 'Reserved', 3: 'Additional Directory Info', 4: 'Card Holder Info', 5: 'Not Applicable' };
+      label = adminNames[lo] || 'Card Administration';
+    } else {
+      // Standard NXP AN10787 stores [AppCode, ClusterCode], though many systems write [ClusterCode, AppCode].
+      // Prefer explicit NXP cluster on high byte, and note low-byte cluster if it falls in Access Control / standard range.
+      const hiName = decodeMadFunctionCluster(hi);
+      const loName = decodeMadFunctionCluster(lo);
+      label = hiName !== 'Vendor / Proprietary Cluster' && hiName !== 'Reserved / Proprietary'
+        ? `${hiName} (Cluster 0x${hi.toString(16).toUpperCase().padStart(2, '0')})`
+        : `${loName} (0x${lo.toString(16).toUpperCase().padStart(2, '0')})`;
+    }
+    entries.push({ sector, aidHex, lo, hi, isNdef, label });
+  };
+
+  for (let s = 1; s <= 15; s++) {
+    const off = 1 + (s - 1) * 2;
+    pushAid(s, mad1Body[off], mad1Body[off + 1]);
+  }
+
+  let mad2 = null;
+  if (is4k && adv === 2) {
+    const m2b0 = getBlkBytes(16, 64);
+    const m2b1 = getBlkBytes(16, 65);
+    const m2b2 = getBlkBytes(16, 66);
+    if (m2b0 && m2b1 && m2b2) {
+      const mad2Body = concatBytes(m2b0.slice(1, 16), m2b1, m2b2); // 47 bytes
+      const storedCrc2 = m2b0[0];
+      const calcCrc2 = computeMadCrc8(mad2Body);
+      mad2 = {
+        storedCrcHex: `0x${storedCrc2.toString(16).toUpperCase().padStart(2, '0')}`,
+        calcCrcHex: `0x${calcCrc2.toString(16).toUpperCase().padStart(2, '0')}`,
+        crcValid: storedCrc2 === calcCrc2,
+        infoByte: m2b0[1],
+      };
+      for (let s = 17; s <= 39; s++) {
+        const off = 1 + (s - 17) * 2;
+        if (off + 1 < mad2Body.length) pushAid(s, mad2Body[off], mad2Body[off + 1]);
+      }
+    }
+  }
+
+  return {
+    version: adv === 2 ? 2 : 1,
+    gpbHex: `0x${gpb.toString(16).toUpperCase().padStart(2, '0')}`,
+    da,
+    ma,
+    adv,
+    infoByteHex: `0x${infoByte.toString(16).toUpperCase().padStart(2, '0')}`,
+    publisherSector,
+    storedCrcHex: `0x${storedCrc1.toString(16).toUpperCase().padStart(2, '0')}`,
+    calcCrcHex: `0x${calcCrc1.toString(16).toUpperCase().padStart(2, '0')}`,
+    crcValid: crc1Valid,
+    entries,
+    ndefSectors,
+    mad2,
+  };
+}
+
+/**
+ * Perform full non-invasive MIFARE Classic 1K/4K structural analysis on a tag object.
+ * Enriches each sector with trailer/access/Key B metadata and returns a summary object for tag.mifare.
+ */
+export function analyzeMifareClassic(tag) {
+  if (!tag || !Array.isArray(tag.sectors) || !tag.sectors.length) return null;
+  const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
+  const mad = parseMadDirectory(tag.sectors, is4k);
+  const madBySector = new Map((mad?.entries || []).map((e) => [e.sector, e]));
+
+  let block0 = null;
+  let unlockedCount = 0;
+  let factoryDefaultCount = 0;
+  let writableSectors = 0;
+  let nonEmptyDataBlocks = 0;
+  let totalDataBlocks = 0;
+  const valueBlocks = [];
+  const corruptTrailers = [];
+  const keyStats = new Map(); // "A:FFFFFFFFFFFF" -> { key, type, sectors: [] }
+
+  for (const s of tag.sectors) {
+    const madEntry = madBySector.get(s.sector) || null;
+    s.mad_aid = madEntry ? madEntry.aidHex : '';
+    s.mad_label = madEntry ? madEntry.label : '';
+    const dataBlkCount = s.sector < 32 ? 3 : 15;
+    totalDataBlocks += dataBlkCount;
+
+    if (!s.authed || !s.blocks || !s.blocks.length) {
+      s.trailer_summary = 'Locked (unknown key)';
+      s.access_valid = null;
+      s.access_hex = '';
+      s.gpb_hex = '';
+      s.key_b = s.key_b || '';
+      s.key_b_hidden = null;
+      s.is_factory_default = false;
+      s.writable_with_found_key = false;
+      s.non_zero_blocks = 0;
+      continue;
+    }
+
+    unlockedCount++;
+    const keyType = s.key_type || 'A';
+    if (s.key_a) {
+      const kId = `${keyType}:${s.key_a}`;
+      if (!keyStats.has(kId)) keyStats.set(kId, { key: s.key_a, type: keyType, sectors: [] });
+      keyStats.get(kId).sectors.push(s.sector);
+    }
+
+    let secNonZero = 0;
+    for (const b of s.blocks) {
+      const bytes = b.hex ? parseHex(b.hex) : null;
+      if (!bytes || bytes.length < 16) continue;
+      if (b.block === 0) {
+        block0 = parseMifareBlock0(bytes, { uidHex: tag.uid, sak: tag.sak, atqa: tag.atqa });
+      }
+      if (b.is_trailer) {
+        const dec = decodeMifareAccessBits(bytes[6], bytes[7], bytes[8]);
+        s.access_valid = dec.valid;
+        s.access_hex = fmtHex(bytes.slice(6, 9));
+        s.gpb = bytes[9];
+        s.gpb_hex = `0x${bytes[9].toString(16).toUpperCase().padStart(2, '0')}`;
+        s.trailer_summary = dec.summary;
+        s.key_b_hidden = !dec.keyBReadable;
+        if (dec.keyBReadable) {
+          s.key_b = fmtHexCompact(bytes.slice(10, 16));
+        } else if (keyType === 'B' && s.key_a) {
+          s.key_b = s.key_a;
+        } else {
+          s.key_b = s.key_b || '';
+        }
+        const isFactory = dec.isFactoryTransport && s.key_a === 'FFFFFFFFFFFF';
+        s.is_factory_default = isFactory;
+        if (isFactory) factoryDefaultCount++;
+        if (!dec.valid) corruptTrailers.push(s.sector);
+        const canWrite = keyType === 'B' ? dec.canWriteDataWithB : dec.canWriteDataWithA;
+        s.writable_with_found_key = canWrite;
+        if (canWrite && s.sector > 0) writableSectors++;
+      } else {
+        if (b.block > 0 && bytes.some((x) => x !== 0x00)) {
+          secNonZero++;
+          nonEmptyDataBlocks++;
+        }
+        if (b.value_block) {
+          valueBlocks.push({ sector: s.sector, block: b.block, value: b.value_block.value, addr: b.value_block.addr });
+        }
+      }
+    }
+    s.non_zero_blocks = secNonZero;
+  }
+
+  const totalSectors = tag.sectors.length;
+  const lockedCount = totalSectors - unlockedCount;
+  const parts = [`${unlockedCount}/${totalSectors} sectors unlocked`];
+  if (factoryDefaultCount > 0) parts.push(`${factoryDefaultCount} factory default`);
+  if (mad) parts.push(`MAD v${mad.version} (${mad.crcValid ? 'CRC OK' : 'CRC mismatch'})`);
+  if (lockedCount > 0) parts.push(`${lockedCount} locked`);
+
+  return {
+    is4k,
+    total_sectors: totalSectors,
+    unlocked_sectors: unlockedCount,
+    locked_sectors: lockedCount,
+    factory_default_sectors: factoryDefaultCount,
+    writable_sectors: writableSectors,
+    non_empty_data_blocks: nonEmptyDataBlocks,
+    total_data_blocks: totalDataBlocks,
+    keys_found: Array.from(keyStats.values()),
+    block0,
+    mad,
+    value_blocks: valueBlocks,
+    corrupt_trailers: corruptTrailers,
+    summary_text: parts.join(' · '),
+  };
 }

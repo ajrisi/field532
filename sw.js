@@ -1,6 +1,6 @@
 // Field532 Service Worker - enables offline-capable installable PWA
 
-const CACHE_NAME = 'field532-v1.1.0';
+const CACHE_NAME = 'field532-v1.3.0';
 const APP_SHELL = [
   './',
   './index.html',
@@ -15,6 +15,7 @@ const APP_SHELL = [
   './js/ndef.js',
   './js/des3.js',
   './js/crypto_extra.js',
+  './js/mifare_tier4.js',
   './js/mifare_tools.js',
   './js/desfire.js',
   './js/iso7816.js',
@@ -26,8 +27,10 @@ const APP_SHELL = [
   './js/labs_radio.js',
   './js/tags.js',
   './js/forensics.js',
+  './js/forensics_lab.js',
   './js/p2p_link.js',
   './js/emulator.js',
+  './js/reader_honeypot.js',
   './js/memdocs.js',
   './js/markdown.js',
   './js/ndefdocs.js',
@@ -63,7 +66,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
         .then((resp) => {
-          if (resp && resp.ok && (url.origin === self.location.origin || url.hostname.includes('jsdelivr'))) {
+          if (resp && resp.ok && url.origin === self.location.origin) {
             const copy = resp.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
           }

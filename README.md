@@ -132,7 +132,11 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **Auto-Scan & Multi-Tag Poll (`MaxTg=2`):** Tap any tag to read it automatically, click **Tap & Read Tag** manually, or click **Multi-Tag (2)** to inspect two simultaneous ISO 14443-A targets.
 * **NXP Originality & Security Card Inspectors:** Verifies NTAG21x `READ_SIG (0x3C)` via ECDSA (`secp128r1`) live, inspects DESFire/NTAG 424 DNA & EMV PPSE/public records, and performs read-only inspection of **FIDO2/CTAP2 (AAGUID)**, **OpenPGP (cardholder & fingerprints)**, **NIST PIV (CHUID)**, and **ICAO 9303 ePassports (PACE)**.
 * **Expandable NDEF Record Cards:** Click any decoded record card to expand its full structured fields, clickable un-truncated URLs, raw vCard/Calendar text, TNF/Type metadata, and raw payload hex - all with one-click **Copy** buttons.
-* **Self-Documenting Memory Explorer:** Hover over any page/block or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it).
+* **Memory Explorer:** Hover over any page, MIFARE Classic block, or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it).
+* **Reader Interrogator & Programmable APDU Honeypot (Emulate Tab):** Present the PN532 to wall readers, door locks, kiosks, or smartphones to capture and classify every `SELECT AID`, DESFire command, or APDU they send, detect UID-only fallback downgrades, or reply with scripted `PREFIX -> REPLY` mock smartcard rules.
+* **Deep Smartcard & DESFire Posture Auditing:** Read-only DESFire `GetKeySettings`/`GetKeyVersion` security audit, NIST PIV public X.509 certificate parser (`5FC105`), FIDO2/CTAP2 pure-JS CBOR decoder + offline AAGUID database, ePassport PACE OID decoder, HID iCLASS SEOS & Calypso public record peek, and offline NXP **AN10922 AES-128 CMAC** / HMAC-SHA256 key diversification.
+* **Forensic Chain-of-Custody & Air-Gap Assurance:** Wireshark `.pcap` wire-frame export, SHA-256 Sealed Evidence Bundles with offline tamper verification, multi-card Badge Fleet comparative auditing, Air-Gap runtime integrity verification, and one-click Session Zeroize.
+* **MIFARE Classic 1K / 4K Deep Inspector:** Automatic HALT-safe sector key scanning across all 16/40 sectors, Block 0 BCC and silicon/manufacturer fingerprinting, MAD1/MAD2 directory and CRC-8 verification, full C1/C2/C3 sector trailer access-bit decoding, Value Block detection, visual sector access map, and partial-dump `.mfd` / Flipper `.nfc` import/export.
   * Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0` (`MIRROR_CONF`, `AUTH0`), `CFG1` (`PROT`, `CFGLCK`, `NFC_CNT_EN`, `AUTHLIM`), and MIFARE Classic `C1/C2/C3` sector trailer access bits.
 * **Safe Single-Page Edit:** Edit user-memory pages directly; UID, lock, CC, and config pages are protected from accidental overwrites.
 * **Universal Save & Load (v2):** Export and import **lossless Field532 v2 `.json`** (preserving ALL tag families, pages, sectors, DESFire, NTAG 424 DNA, EMV, FIDO2/OpenPGP/PIV/ePassport metadata, **hidden post-`0xFE` trailing data & stego vaults**, FeliCa, EV1 counters, and tamper status), **Flipper Zero `.nfc`**, and **raw binary `.bin` / `.mfd` / `.ndef`** dumps.
@@ -176,7 +180,7 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 * **PN532 CIU Power Tricks:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ### Labs Tab (RF, Forensics & 2-Unit Experiments)
-All 18 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
+All 20 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
 
 | # | Tool | How It Works | Why / Use Case |
 |---|---|---|---|
@@ -198,6 +202,8 @@ All 18 Lab tools are full-width collapsible cards (collapsed by default with `+`
 | **16** | **Harmonic FM/AM Transmitter** | Keys the 13.56 MHz carrier ON/OFF to radiate harmonics (e.g., `94.92 MHz` FM band) as ITU Morse or CRC-8 framed packets (`0xAA 0x53`). | Short-range radio/SDR demonstrations and audible Morse reception on an ordinary FM/AM radio. |
 | **17** | **Harmonic Radio RX Decoder** | Listens passively with TX OFF to lock onto `0xAA 0x53` CRC-8 packets or classify Morse ON/OFF pulse timings back into text. | Receive and verify framed packets or Morse sent by a second PN532 over 13.56 MHz. |
 | **18** | **2-Unit NFC AirDrop, Chat & Docking** | Uses ISO 18092 NFC-DEP (`InJumpForDEP` <-> `TgInitAsTarget`) at 106/212/424 kbps with 196B chunks, CRC-32, optional AES-128, chat, ping benchmark, and continuous docking alignment meter. | Transfer files or encrypted chat between two air-gapped computers (or two tabs) and measure live coil alignment. |
+| **19** | **MIFARE Classic Key Dictionary Scanner & Tier 5 KDF (Offline)** | Cancellable, HALT-safe sector key scanner with bundled Tier 1-3 public defaults (33 keys), Tier 4 merged offline dictionary (`key_dicts/merged_all.dic`), local `.dic`/`.keys`/`.nfc` upload/paste, Tier 5 AN10922 AES-CMAC & HMAC-SHA256 key diversification, live progress/ETA, and one-click handoff to Read. | Audit locked MIFARE Classic sectors and UID-diversified lab keys in air-gapped security research facilities without slowing down normal Tap & Read Tag. |
+| **20** | **Forensic Case Workspace, Badge Fleet & Sealed Bundles** | Collects scanned cards into a Case Fleet for comparative auditing (duplicate UIDs, shared static keys, mixed silicon, factory-default exposure), seals case metadata + dumps + logs + honeypot captures with SHA-256 digests, verifies bundles offline, exports Wireshark `.pcap`, and zeroizes sessions. | Produce tamper-evident, reproducible forensic evidence packages and audit badge fleets in air-gapped labs. |
 
 ---
 
@@ -273,7 +279,8 @@ field532/
 │   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (all 16 record types)
 │   ├── des3.js                  # Pure-JS 2-key 3DES-CBC (Ultralight C 0x1A auth)
 │   ├── crypto_extra.js          # Pure-JS AES-128, RFC 4493 AES-CMAC, ECDSA secp128r1
-│   ├── mifare_tools.js          # Sector Trailer C1/C2/C3 builder, MAD1 formatter, .dic parser
+│   ├── mifare_tier4.js          # Baked offline Tier 4 dictionary (2,511+ keys from key_dicts/merged_all.dic)
+│   ├── mifare_tools.js          # Sector Trailer C1/C2/C3 builder/decoder, MAD1/2 parser, Block 0 fingerprint, .dic parser
 │   ├── desfire.js               # DESFire EV1/2/3 inspector, AES auth, file R/W, NTAG 424 SUN
 │   ├── iso7816.js               # ISO 7816-4 SW1/SW2, BER-TLV, EMV PPSE & public records
 │   ├── security_cards.js        # Deep read-only FIDO2/CTAP2, OpenPGP, PIV & ePassport inspector

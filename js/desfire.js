@@ -18,6 +18,30 @@ const DESFIRE_COMM_MODES = {
   0x03: 'Full Enciphered',
 };
 
+const DESFIRE_KEY_TYPES = {
+  0: 'Legacy DES / 2K3DES',
+  1: '3K3DES',
+  2: 'AES-128',
+};
+
+export function decodeDesfireKeySettings(settingsByte, maxKeysByte) {
+  const s = settingsByte & 0xFF;
+  const m = maxKeysByte & 0xFF;
+  const keyTypeCode = (m >> 6) & 0x03;
+  const changeKeyCode = (s >> 4) & 0x0F;
+  return {
+    rawHex: `${s.toString(16).toUpperCase().padStart(2, '0')} ${m.toString(16).toUpperCase().padStart(2, '0')}`,
+    allowChangeMasterKey: Boolean(s & 0x01),
+    freeDirectoryList: Boolean(s & 0x02),
+    freeCreateDelete: Boolean(s & 0x04),
+    configChangeable: Boolean(s & 0x08),
+    changeKeyAccess: changeKeyCode === 0x0E ? 'Same Key' : changeKeyCode === 0x0F ? 'Frozen (Never)' : `Key #${changeKeyCode}`,
+    keyTypeCode,
+    keyType: DESFIRE_KEY_TYPES[keyTypeCode] || `Type ${keyTypeCode}`,
+    maxKeys: m & 0x3F,
+  };
+}
+
 function storageSizeFromByte(b) {
   const power = (b >> 1) & 0x3F;
   if (power === 0) return 'Unknown';
@@ -110,6 +134,9 @@ export async function inspectDesfire(drv, tg, records = []) {
     batch: fmtHex(batch),
     production: `Week ${prodWeek.toString(16).padStart(2, '0')} / 20${prodYear.toString(16).padStart(2, '0')}`,
     freeMemory: null,
+    piccKeySettings: null,
+    piccKey0Version: null,
+    postureFindings: [],
     applications: [],
     sun: parseSunParameters(records),
   };
@@ -122,18 +149,46 @@ export async function inspectDesfire(drv, tg, records = []) {
     }
   } catch {}
 
-  // GetApplicationIDs (0x6A) on Master PICC (AID 000000)
+  // Master PICC (AID 000000): GetKeySettings (0x45), GetKeyVersion (0x64), GetApplicationIDs (0x6A)
   try {
     await desfireExchange(drv, tg, 0x5A, new Uint8Array([0x00, 0x00, 0x00]));
+    try {
+      const ks = await desfireExchange(drv, tg, 0x45);
+      if (ks.ok && ks.data.length >= 2) {
+        out.piccKeySettings = decodeDesfireKeySettings(ks.data[0], ks.data[1]);
+        if (out.piccKeySettings.keyTypeCode === 0) out.postureFindings.push('PICC Master Key uses legacy DES/2K3DES (AES-128 recommended).');
+        if (out.piccKeySettings.freeCreateDelete) out.postureFindings.push('HIGH RISK: PICC allows unauthenticated application Create/Delete.');
+        if (out.piccKeySettings.freeDirectoryList) out.postureFindings.push('PICC directory listing (GetApplicationIDs) is open without auth.');
+        if (!out.piccKeySettings.allowChangeMasterKey) out.postureFindings.push('PICC Master Key is permanently frozen.');
+      }
+    } catch {}
+    try {
+      const kv = await desfireExchange(drv, tg, 0x64, new Uint8Array([0x00]));
+      if (kv.ok && kv.data.length >= 1) out.piccKey0Version = `0x${kv.data[0].toString(16).toUpperCase().padStart(2, '0')}`;
+    } catch {}
+
     const aidsResp = await desfireExchange(drv, tg, 0x6A);
     if (aidsResp.ok) {
       for (let i = 0; i + 2 < aidsResp.data.length; i += 3) {
         const aidBytes = aidsResp.data.slice(i, i + 3);
         const aidHex = fmtHex(aidBytes).replace(/\s+/g, '');
-        const appInfo = { aid: aidHex, files: [] };
-        // Select application & enumerate files
+        const appInfo = { aid: aidHex, keySettings: null, key0Version: null, files: [] };
+        // Select application, read key posture & enumerate files
         const sel = await desfireExchange(drv, tg, 0x5A, aidBytes);
         if (sel.ok) {
+          try {
+            const aks = await desfireExchange(drv, tg, 0x45);
+            if (aks.ok && aks.data.length >= 2) {
+              appInfo.keySettings = decodeDesfireKeySettings(aks.data[0], aks.data[1]);
+              if (appInfo.keySettings.freeCreateDelete) {
+                out.postureFindings.push(`App 0x${aidHex}: allows unauthenticated file Create/Delete.`);
+              }
+            }
+          } catch {}
+          try {
+            const akv = await desfireExchange(drv, tg, 0x64, new Uint8Array([0x00]));
+            if (akv.ok && akv.data.length >= 1) appInfo.key0Version = `0x${akv.data[0].toString(16).toUpperCase().padStart(2, '0')}`;
+          } catch {}
           const fids = await desfireExchange(drv, tg, 0x6F);
           if (fids.ok) {
             for (const fid of fids.data) {
@@ -251,6 +306,20 @@ export async function desfireWriteData(drv, tg, aidHex, fileId, offset = 0, data
   const r = await desfireExchange(drv, tg, 0x3D, params);
   if (!r.ok) throw new Error(`DESFire WriteData failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
   return { fileId, offset, bytesWritten: data.length };
+}
+
+/**
+ * Read signed 32-bit value from a DESFire Value File (GetValue 0x6C).
+ */
+export async function desfireGetValue(drv, tg, aidHex, fileId) {
+  if (aidHex) {
+    const aid = parseHex(aidHex);
+    if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
+  }
+  const r = await desfireExchange(drv, tg, 0x6C, new Uint8Array([fileId & 0xFF]));
+  if (!r.ok || r.data.length < 4) throw new Error(`DESFire GetValue failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  const dv = new DataView(r.data.buffer, r.data.byteOffset, 4);
+  return { fileId, value: dv.getInt32(0, true) };
 }
 
 /**

@@ -14,12 +14,17 @@ import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from '../js/des3.js';
-import { inspectDesfire, parseSunParameters, desfireAuthAes, desfireReadData, desfireWriteData, verifyNtag424Sun } from '../js/desfire.js';
+import { inspectDesfire, parseSunParameters, desfireAuthAes, desfireReadData, desfireWriteData, desfireGetValue, decodeDesfireKeySettings, verifyNtag424Sun } from '../js/desfire.js';
 import { decodeStatusWord, parseBerTlv, inspectEmvPpse, readEmvPublicData } from '../js/iso7816.js';
 import { getRfGain, setRfGain, buildBlock0, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock, CIU_RF_CFG, CIU_TX_MODE, CIU_RX_MODE, CIU_BIT_FRAMING } from '../js/ciuhacks.js';
 import { runPn532SelfTest, formatSelfTestReport } from '../js/selftest.js';
-import { encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary } from '../js/mifare_tools.js';
-import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1 } from '../js/crypto_extra.js';
+import {
+  encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary,
+  MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
+} from '../js/mifare_tools.js';
+import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1, sha256Hex, hmacSha256, deriveAn10922Aes128Key, deriveDiversifiedMifareKey } from '../js/crypto_extra.js';
+import { classifyIncomingApdu, parseResponderRules, summarizeReaderPosture, formatHoneypotReport, ReaderHoneypot } from '../js/reader_honeypot.js';
+import { buildPcapFromLogs, buildSealedEvidenceBundle, verifySealedEvidenceBundle, analyzeBadgeFleet, runAirGapAudit } from '../js/forensics_lab.js';
 import {
   sampleExternalRfField, encodeMorse, transmitOokMorse, transmitOokData, decodeOokBitStream, receiveOokMessage,
   sweepAntennaImpedance, getCwConductance, setCwConductance,
@@ -41,7 +46,7 @@ import {
   dockingPingStep, runDockingBeaconTarget,
 } from '../js/p2p_link.js';
 import { CMD_IN_JUMP_FOR_DEP, CMD_TG_SET_DATA } from '../js/constants.js';
-import { inspectFido2Card, inspectOpenPgpCard, inspectPivCard, inspectEPassportCard, inspectSecurityCardDeep } from '../js/security_cards.js';
+import { decodeCbor, parseX509CertificateDer, decodePaceCardAccess, inspectFido2Card, inspectOpenPgpCard, inspectPivCard, inspectEPassportCard, inspectSeosCard, inspectCalypsoCard, inspectSecurityCardDeep } from '../js/security_cards.js';
 import { crc8Radio, buildRadioPacket, parseRadioPacketBits, decodeMorseTimings, transmitHarmonicPacket, receiveHarmonicData } from '../js/labs_radio.js';
 import { CMD_IN_LIST_PASSIVE_TARGET, CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_READ_REGISTER, CMD_WRITE_REGISTER, CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, concatBytes } from '../js/constants.js';
 
@@ -1867,5 +1872,676 @@ describe('v1.1.0 Suite 16: 2-Unit Air-Gapped 13.56 MHz DEP File Transfer, Encryp
     assert.equal(dockRes.docked, true);
     assert.ok(dockRes.qualityPct >= 25);
     assert.equal(beaconRes.count, 1);
+  });
+});
+
+describe('v1.1.0 Suite 17: MIFARE Classic HALT Re-Select, MAD1/Block 0 Analysis, CIU Restore & Polling Timeout', () => {
+  it('re-selects card on failed MIFARE Classic Auth (real HALT silicon) and decodes Block 0, MAD1, and Access Bits', async () => {
+    const uid = parseHex('7A7B7B2A');
+    const blocks = Array.from({ length: 64 }, () => new Uint8Array(16));
+    // Exact real-card layout: Sector 00 MAD1 (A0A1A2A3A4A5), Sector 02 (A0A1A2A3A4A5), Sectors 03/04/14/15 (FFFFFFFFFFFF), others locked
+    blocks[0] = parseHex('7A7B7B2A500804006263646566676869'); // Fudan "bcdefghi" + valid BCC 0x50
+    blocks[1] = parseHex('6F015190519000000000000000000000'); // MAD1 CRC-8 0x6F, Info 0x01, AIDs 51 90 on S01/S02
+    blocks[3] = parseHex('000000000000787788C1000000000000'); // Key B hidden, GPB 0xC1
+    blocks[11] = parseHex('00000000000078778805000000000000');
+    for (const s of [3, 4, 14, 15]) {
+      blocks[s * 4 + 3] = parseHex('000000000000FF078069FFFFFFFFFFFF');
+    }
+    const secKeyA = {
+      0: 'A0A1A2A3A4A5', 2: 'A0A1A2A3A4A5',
+      3: 'FFFFFFFFFFFF', 4: 'FFFFFFFFFFFF', 14: 'FFFFFFFFFFFF', 15: 'FFFFFFFFFFFF',
+    };
+
+    const t = new MockPN532Transport(null);
+    let halted = false;
+    let authedSec = -1;
+    let reselectCount = 0;
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x4A) { // InListPassiveTarget
+        halted = false;
+        authedSec = -1;
+        reselectCount++;
+        t._enqueue(cmd, new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x08, 0x04, ...uid]));
+        return;
+      }
+      if (cmd === 0x40) { // InDataExchange
+        if (halted) {
+          t._enqueue(cmd, new Uint8Array([0x14])); // Real silicon stays HALTed until re-select!
+          return;
+        }
+        const mCmd = p.payload[2];
+        const blk = p.payload[3];
+        if (mCmd === 0x60 || mCmd === 0x61) {
+          const sec = Math.floor(blk / 4);
+          const keyHex = fmtHex(p.payload.slice(4, 10)).replace(/\s+/g, '');
+          if (mCmd === 0x60 && secKeyA[sec] === keyHex) {
+            authedSec = sec;
+            t._enqueue(cmd, new Uint8Array([0x00]));
+          } else {
+            halted = true; // Failed auth puts real card into HALT!
+            authedSec = -1;
+            t._enqueue(cmd, new Uint8Array([0x14]));
+          }
+          return;
+        }
+        if (mCmd === 0x30) {
+          if (Math.floor(blk / 4) !== authedSec) {
+            halted = true;
+            t._enqueue(cmd, new Uint8Array([0x14]));
+          } else {
+            t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), blocks[blk]));
+          }
+          return;
+        }
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    const tag = await mgr.readTag({ timeoutMs: 1000 });
+
+    assert.ok(reselectCount > 10, 'Expected card re-selection after failed auth attempts');
+    assert.equal(tag.family, 'mifare_classic');
+    assert.ok(tag.mifare);
+    assert.equal(tag.mifare.unlocked_sectors, 6);
+    assert.equal(tag.mifare.locked_sectors, 10);
+    assert.equal(tag.mifare.factory_default_sectors, 4);
+    assert.equal(tag.writable, true);
+    assert.equal(tag.locked, false);
+
+    // Block 0 silicon & BCC checks
+    assert.equal(tag.mifare.block0.bccValid, true);
+    assert.equal(tag.mifare.block0.bccHex, '0x50');
+    assert.ok(tag.mifare.block0.siliconHint.includes('Fudan'));
+    assert.equal(tag.mifare.block0.manufAscii, 'bcdefghi');
+
+    // MAD1 checks
+    assert.ok(tag.mifare.mad);
+    assert.equal(tag.mifare.mad.version, 1);
+    assert.equal(tag.mifare.mad.crcValid, true);
+    assert.equal(tag.mifare.mad.storedCrcHex, '0x6F');
+    assert.equal(tag.mifare.mad.publisherSector, 1);
+    assert.equal(tag.mifare.mad.entries.length, 2);
+    assert.equal(tag.mifare.mad.entries[0].aidHex, '51 90');
+
+    // Trailer Key B hidden vs readable checks
+    assert.equal(tag.sectors[0].key_b_hidden, true);
+    assert.equal(tag.sectors[3].key_b_hidden, false);
+    assert.equal(tag.sectors[3].key_b, 'FFFFFFFFFFFF');
+
+    // Memory Explorer MAD1, GPB & Block 0 silicon docs
+    const madCrcDoc = describeMifareClassicByte(tag, 0, 1, 0);
+    assert.ok(madCrcDoc.byteDesc.includes('VALID'));
+    const gpbDoc = describeMifareClassicByte(tag, 0, 3, 9);
+    assert.ok(gpbDoc.bits.some((r) => r.name === 'DA' && r.active));
+    const manufDoc = describeMifareClassicByte(tag, 0, 0, 8);
+    assert.ok(manufDoc.byteDesc.includes('Fudan'));
+
+    // Flipper .nfc partial export (?? for locked blocks, Key A preserved in unlocked trailers) + re-import + MIFARE diffTags
+    const nfcText = exportFlipperNfc(tag);
+    assert.ok(nfcText.includes('Block 4: ?? ?? ?? ??'));
+    assert.ok(nfcText.includes('Block 3: A0 A1 A2 A3 A4 A5 78 77 88 C1'));
+    const reimp = importFlipperNfc(nfcText);
+    assert.equal(reimp.mifare.unlocked_sectors, 6);
+    assert.equal(reimp.mifare.mad.crcValid, true);
+
+    // MIFARE Classic block diffing
+    const modTag = JSON.parse(JSON.stringify(tag));
+    modTag.sectors[3].blocks[0].hex = '11 22 33 44 00 00 00 00 00 00 00 00 00 00 00 00';
+    const d = diffTags(tag, modTag);
+    assert.equal(d.pageDiffs.length, 1);
+    assert.equal(d.pageDiffs[0].label, 'Blk 12');
+  });
+
+  it('restores CIU registers and cycles RF field when unlockGen1aMagic fails on a non-Gen1a card', async () => {
+    const t = new MockPN532Transport(null);
+    const rfStates = [];
+    const regWrites = [];
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x06) { // ReadRegister -> orig Tx=0x80, Rx=0x80, Bf=0x00
+        t._enqueue(cmd, new Uint8Array([0x80, 0x80, 0x00]));
+        return;
+      }
+      if (cmd === 0x08) { // WriteRegister
+        const pairs = [];
+        for (let i = 1; i + 2 < p.payload.length; i += 3) {
+          pairs.push([(p.payload[i] << 8) | p.payload[i + 1], p.payload[i + 2]]);
+        }
+        regWrites.push(pairs);
+        t._enqueue(cmd, new Uint8Array(0));
+        return;
+      }
+      if (cmd === 0x32 && p.payload[1] === 0x01) { // RFConfiguration RF field
+        rfStates.push(p.payload[2]);
+        t._enqueue(cmd, new Uint8Array(0));
+        return;
+      }
+      if (cmd === 0x42) { // InCommunicateThru -> card does not ACK 0x40
+        t._enqueue(cmd, new Uint8Array([0x01]));
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const res = await unlockGen1aMagic(drv);
+    assert.equal(res.unlocked, false);
+    const lastWrite = regWrites[regWrites.length - 1];
+    assert.deepEqual(lastWrite, [[0x6302, 0x80], [0x6303, 0x80], [0x633D, 0x00]]);
+    assert.ok(rfStates.includes(0x00) && rfStates[rfStates.length - 1] === 0x01, 'Expected RF off -> on cycle after HLTA');
+  });
+
+  it('polls across multiple sweeps in pollForTarget until a delayed card tap arrives', async () => {
+    const t = new MockPN532Transport(null);
+    let isoAPolls = 0;
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x4A) {
+        if (p.payload[2] === 0x00) isoAPolls++;
+        if (p.payload[2] === 0x00 && isoAPolls >= 3) {
+          t._enqueue(cmd, new Uint8Array([0x01, 0x01, 0x00, 0x44, 0x00, 0x07, 0x04, 1, 2, 3, 4, 5, 6]));
+        } else {
+          t._enqueue(cmd, new Uint8Array([0x00]));
+        }
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    const found = await mgr.pollForTarget(3000, { multiProtocol: false });
+    assert.equal(found.length, 1);
+    assert.equal(isoAPolls, 3);
+  });
+
+  it('ships offline Tier 1-3 public key lists, runs cancellable scanMifareKeys with HALT recovery, and restores retries on stop', async () => {
+    const t1 = getBuiltInMifareKeyList('tier1_official');
+    const t2 = getBuiltInMifareKeyList('tier2_factory');
+    const t3 = getBuiltInMifareKeyList('tier3_legacy');
+    const all = getBuiltInMifareKeyList('all_public');
+    const t4 = getBuiltInMifareKeyList('tier4_merged');
+    assert.equal(t1.length, 3);
+    assert.equal(t2.length, 18);
+    assert.equal(t3.length, 12);
+    assert.equal(all.length, 33);
+    assert.ok(t4.length >= 2511, `Expected >=2511 Tier 4 keys, got ${t4.length}`);
+    assert.equal(t4[0], 'FFFFFFFFFFFF');
+    assert.equal(t4[1], 'A0A1A2A3A4A5');
+    assert.equal(t4[2], 'D3F7D3F7D3F7');
+    assert.equal(new Set(t4).size, t4.length, 'Tier 4 keys must be deduplicated');
+    assert.ok(t4.every((k) => /^[0-9A-F]{12}$/.test(k)));
+    assert.ok(all.every((k) => /^[0-9A-F]{12}$/.test(k)));
+    assert.ok(OTHER_CHIP_FACTORY_DEFAULTS.length >= 5);
+    assert.deepEqual(parseKeyDictionary(formatKeyListAsDic(all, 'Test Export')), all);
+
+    // Real-HALT virtual card where Sector 1 uses Tier 3 key 714C5C886E97 (Key B) and Sector 5 uses 4D3A99C351DD (Key A)
+    const uid = parseHex('7A7B7B2A');
+    const t = new MockPN532Transport(null);
+    let halted = false;
+    const retryWrites = [];
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x32 && p.payload[1] === 0x05) {
+        retryWrites.push(p.payload[4]);
+        t._enqueue(cmd, new Uint8Array(0));
+        return;
+      }
+      if (cmd === 0x4A) {
+        halted = false;
+        t._enqueue(cmd, new Uint8Array([0x01, 0x01, 0x00, 0x04, 0x08, 0x04, ...uid]));
+        return;
+      }
+      if (cmd === 0x40) {
+        if (halted) { t._enqueue(cmd, new Uint8Array([0x14])); return; }
+        const mCmd = p.payload[2];
+        const blk = p.payload[3];
+        const sec = Math.floor(blk / 4);
+        const kHex = fmtHex(p.payload.slice(4, 10)).replace(/\s+/g, '');
+        if ((sec === 1 && mCmd === 0x61 && kHex === '714C5C886E97') || (sec === 5 && mCmd === 0x60 && kHex === '4D3A99C351DD')) {
+          t._enqueue(cmd, new Uint8Array([0x00]));
+        } else {
+          halted = true;
+          t._enqueue(cmd, new Uint8Array([0x14]));
+        }
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    retryWrites.length = 0;
+    const mgr = new TagManager(drv);
+
+    const progressEvents = [];
+    const res = await mgr.scanMifareKeys({
+      keys: t3,
+      sectors: [1, 5, 6],
+      tryKeyA: true,
+      tryKeyB: true,
+      stopAtFirstKeyPerSector: true,
+      onProgress: (p) => progressEvents.push(p),
+    });
+
+    assert.equal(res.aborted, false);
+    assert.equal(res.found.length, 2);
+    assert.deepEqual(res.found.map((f) => `${f.sector}:${f.keyType}:${f.keyHex}`), [
+      '1:B:714C5C886E97',
+      '5:A:4D3A99C351DD',
+    ]);
+    assert.equal(progressEvents[progressEvents.length - 1].pct, 100);
+    assert.equal(retryWrites[0], 0x04);
+    assert.equal(retryWrites[retryWrites.length - 1], 0x20);
+
+    // Test mid-scan abort + clean retry restoration
+    let calls = 0;
+    const abortedRes = await mgr.scanMifareKeys({
+      keys: all,
+      sectors: [6, 7, 8],
+      shouldStop: () => ++calls > 4,
+    });
+    assert.equal(abortedRes.aborted, true);
+    assert.equal(retryWrites[retryWrites.length - 1], 0x20);
+  });
+});
+
+describe('v1.3.0 Suite 18: Pillars 1-3 (Reader Honeypot, Forensics/PCAP/Fleet/Air-Gap, Smartcard Posture & AN10922 KDF)', () => {
+  it('Pillar 1: classifies reader APDUs, runs ReaderHoneypot scripted/fallback interrogation, and detects UID-only readers', async () => {
+    const cSeos = classifyIncomingApdu(parseHex('00A4040008A00000044000010100'));
+    assert.equal(cSeos.category, 'Access Control');
+    assert.ok(cSeos.targetLabel.includes('SEOS'));
+
+    const cDf = classifyIncomingApdu(parseHex('905A0000033042F500'));
+    assert.equal(cDf.category, 'DESFire');
+    assert.ok(cDf.targetLabel.includes('3042F5'));
+
+    const rules = parseResponderRules('# test\n00A4040008A000000440000101 -> 9000\n* -> 6A82');
+    assert.equal(rules.length, 2);
+
+    // Simulate a wall reader sending SEOS SELECT then DESFire GetVersion, followed by a UID-only reader session
+    const t = new MockPN532Transport(null);
+    let sessionStep = 0;
+    let apduIdx = 0;
+    const readerApdus = [
+      parseHex('00A4040008A00000044000010100'),
+      parseHex('9060000000'),
+    ];
+    const replies = [];
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x8C) { // TgInitAsTarget
+        sessionStep++;
+        apduIdx = 0;
+        if (sessionStep <= 2) t._enqueue(cmd, new Uint8Array([0x08, 0xE0, 0x80]));
+        else t._enqueue(cmd, new Uint8Array([0x29])); // stop
+        return;
+      }
+      if (cmd === 0x86) { // TgGetData
+        if (sessionStep === 1 && apduIdx < readerApdus.length) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), readerApdus[apduIdx++]));
+        } else {
+          t._enqueue(cmd, new Uint8Array([0x29])); // released
+        }
+        return;
+      }
+      if (cmd === 0x8E) { // TgSetData
+        replies.push(fmtHex(p.payload.slice(1)));
+        t._enqueue(cmd, new Uint8Array([0x00]));
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const hp = new ReaderHoneypot(drv);
+    const origTWrite = t.write;
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origTWrite(bytes); }
+      if (p.payload[0] === 0x8C && sessionStep >= 2) {
+        hp._stopRequested = true;
+        t._enqueue(0x8C, new Uint8Array([0x08]));
+        return;
+      }
+      return origTWrite(bytes);
+    };
+    await hp.start({ mode: 'scripted', rulesText: '00A4040008A000000440000101 -> 9000\n9060 -> 040101129100\n* -> 6A82' });
+    await hp._loopPromise;
+    await hp.stop();
+
+    assert.ok(hp.sessions.length >= 2);
+    assert.deepEqual(replies, ['90 00', '04 01 01 12 91 00']);
+    const sum = summarizeReaderPosture(hp.sessions);
+    assert.equal(sum.totalApdus, 2);
+    assert.ok(sum.uidOnlySessions >= 1);
+    const repTxt = formatHoneypotReport(hp.sessions);
+    assert.ok(repTxt.includes('HID iCLASS SEOS'));
+    assert.ok(repTxt.includes('DESFire GetVersion'));
+  });
+
+  it('Pillar 2: passes FIPS 180-4 SHA-256 & RFC 4231 HMAC-SHA256, builds Wireshark .pcap, seals/verifies bundles & audits badge fleet', async () => {
+    // Official FIPS 180-4 SHA-256('abc')
+    assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    // Official RFC 4231 Test Case 2: HMAC-SHA256("Jefe", "what do ya want for nothing?")
+    const mac = fmtHex(hmacSha256('Jefe', 'what do ya want for nothing?')).replace(/\s+/g, '').toLowerCase();
+    assert.equal(mac, '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+
+    // Wireshark .pcap binary verification
+    const pcap = buildPcapFromLogs([
+      { id: 1, ts: '12:34:56.789', category: 'pn532', txHex: 'D4 02', rxHex: 'D5 03 32 01 06 07' },
+    ]);
+    const dv = new DataView(pcap.buffer, pcap.byteOffset, pcap.byteLength);
+    assert.equal(dv.getUint32(0, true), 0xA1B2C3D4); // libpcap magic
+    assert.equal(dv.getUint16(4, true), 2);          // major v2
+    assert.equal(dv.getUint16(6, true), 4);          // minor v4
+    assert.equal(dv.getUint32(20, true), 147);       // DLT_USER0
+    assert.ok(pcap.length > 24 + 32);
+
+    // SHA-256 Sealed Evidence Bundle + tamper detection
+    const bundle = buildSealedEvidenceBundle({
+      caseId: 'CASE-LAB-99',
+      analyst: 'Adam',
+      notes: 'Air-gapped audit',
+      fleetTags: [{ label: 'Card 1', tag: { uid: '7A 7B 7B 2A', chip: 'MIFARE Classic 1K' } }],
+    });
+    const okCheck = verifySealedEvidenceBundle(JSON.stringify(bundle));
+    assert.equal(okCheck.valid, true);
+    assert.equal(okCheck.caseId, 'CASE-LAB-99');
+
+    // Mutate a single character -> must fail verification!
+    const tampered = JSON.parse(JSON.stringify(bundle));
+    tampered.payload.case_meta.notes = 'Air-gapped audit!';
+    const badCheck = verifySealedEvidenceBundle(tampered);
+    assert.equal(badCheck.valid, false);
+
+    // Badge Fleet Comparative Auditor
+    const fleet = analyzeBadgeFleet([
+      { tag: { uid: '7A 7B 7B 2A', chip: 'MIFARE Classic 1K', mifare: { factory_default_sectors: 4, block0: { siliconHint: 'Fudan' }, keys_found: [{ key: 'A0A1A2A3A4A5', type: 'A' }] } } },
+      { tag: { uid: '7A 7B 7B 2A', chip: 'MIFARE Classic 1K', mifare: { factory_default_sectors: 0, block0: { siliconHint: 'NXP' }, keys_found: [{ key: 'A0A1A2A3A4A5', type: 'A' }] } } },
+    ]);
+    assert.equal(fleet.duplicateUids.length, 1);
+    assert.equal(fleet.sharedKeys.length, 1);
+    assert.ok(fleet.findings.some((f) => f.includes('DUPLICATE UID')));
+    assert.ok(fleet.findings.some((f) => f.includes('SHARED STATIC KEYS')));
+    assert.ok(fleet.findings.some((f) => f.includes('MIXED SILICON')));
+
+    const ag = await runAirGapAudit();
+    assert.equal(ag.zeroExternal, true);
+  });
+
+  it('Pillar 3: passes official NXP AN10922 AES-128 KDF vector, decodes DESFire posture, FIDO2 CBOR, PIV X.509, PACE OIDs, SEOS & Calypso', async () => {
+    // Official NXP AN10922 Section 2.2.1 AES-128 Key Diversification Test Vector
+    const divKey = deriveAn10922Aes128Key(
+      parseHex('00112233445566778899AABBCCDDEEFF'),
+      parseHex('04782E21801D803042F54E585020416275'),
+    );
+    assert.equal(fmtHex(divKey).replace(/\s+/g, ''), 'A8DD63A3B89D54B37CA802473FDA9175');
+
+    const kdfOut = deriveDiversifiedMifareKey({
+      method: 'an10922',
+      masterKeyHex: '00112233445566778899AABBCCDDEEFF',
+      uidHex: '04782E21801D80',
+      aidHex: '3042F5',
+      systemIdHex: '4E585020416275',
+    });
+    assert.equal(kdfOut.key16Hex, 'A8DD63A3B89D54B37CA802473FDA9175');
+    assert.equal(kdfOut.mifare6Hex, 'A8DD63A3B89D');
+
+    // DESFire KeySettings decoder
+    const ksAes = decodeDesfireKeySettings(0x0B, 0x85);
+    assert.equal(ksAes.keyType, 'AES-128');
+    assert.equal(ksAes.maxKeys, 5);
+    assert.equal(ksAes.allowChangeMasterKey, true);
+    assert.equal(ksAes.freeDirectoryList, true);
+    assert.equal(ksAes.freeCreateDelete, false);
+
+    // Pure-JS CBOR decoder + FIDO2 AAGUID lookup (YubiKey 5 NFC: 2fc0579f-8113-47ea-b116-bb5a8db9202a)
+    const cborSample = concatBytes(
+      new Uint8Array([0xA4]), // map(4)
+      new Uint8Array([0x01, 0x81, 0x68]), new TextEncoder().encode('FIDO_2_1'), // 1: ["FIDO_2_1"]
+      new Uint8Array([0x03, 0x50]), parseHex('2FC0579F811347EAB116BB5A8DB9202A'), // 3: aaguid
+      new Uint8Array([0x04, 0xA2, 0x62]), new TextEncoder().encode('rk'), new Uint8Array([0xF5, 0x62]), new TextEncoder().encode('uv'), new Uint8Array([0xF4]), // 4: {rk:true, uv:false}
+      new Uint8Array([0x0E, 0x19, 0x05, 0x04]), // 14: 0x0504
+    );
+    const decodedCbor = decodeCbor(cborSample);
+    assert.deepEqual(decodedCbor['1'], ['FIDO_2_1']);
+    assert.equal(decodedCbor['4'].rk, true);
+    assert.equal(decodedCbor['4'].uv, false);
+    assert.equal(decodedCbor['14'], 0x0504);
+
+    // Pure-JS X.509 DER parser (minimal valid v3 cert with Subject CN=Field532, Issuer CN=LabCA, ECDSA P-256)
+    const derTag = (t, body) => concatBytes(
+      new Uint8Array(body.length >= 128 ? [t, 0x81, body.length] : [t, body.length]),
+      body,
+    );
+    const encStr = (s) => new TextEncoder().encode(s);
+    const cnOid = derTag(0x06, new Uint8Array([0x55, 0x04, 0x03]));
+    const makeName = (cn) => derTag(0x30, derTag(0x31, derTag(0x30, concatBytes(cnOid, derTag(0x0C, encStr(cn))))));
+    const validity = derTag(0x30, concatBytes(derTag(0x17, encStr('250101000000Z')), derTag(0x17, encStr('301231235959Z'))));
+    const ecOid = derTag(0x06, parseHex('2A8648CE3D0201'));
+    const p256Oid = derTag(0x06, parseHex('2A8648CE3D030107'));
+    const spki = derTag(0x30, concatBytes(derTag(0x30, concatBytes(ecOid, p256Oid)), derTag(0x03, new Uint8Array([0x00, 0x04, 0xAA]))));
+    const tbs = derTag(0x30, concatBytes(
+      derTag(0xA0, derTag(0x02, new Uint8Array([0x02]))), // v3
+      derTag(0x02, new Uint8Array([0x01, 0x02, 0x03])),   // serial
+      derTag(0x30, ecOid),                                // sigAlg
+      makeName('LabCA'),                                  // issuer
+      validity,                                           // validity
+      makeName('Field532'),                               // subject
+      spki,                                               // spki
+    ));
+    const fakeCert = derTag(0x30, concatBytes(tbs, derTag(0x30, ecOid), derTag(0x03, new Uint8Array([0x00, 0x00]))));
+    const parsedCert = parseX509CertificateDer(fakeCert);
+    assert.ok(parsedCert);
+    assert.equal(parsedCert.subject, 'CN=Field532');
+    assert.equal(parsedCert.issuer, 'CN=LabCA');
+    assert.equal(parsedCert.notBefore, '2025-01-01');
+    assert.equal(parsedCert.notAfter, '2030-12-31');
+    assert.equal(parsedCert.keyAlgo, 'ECDSA / P-256');
+    assert.equal(parsedCert.sha256Thumbprint.length, 64);
+
+    // ePassport EF.CardAccess PACE OID decoder (0.4.0.127.0.7.2.2.4.2.2 = id-PACE-ECDH-GM-AES-CBC-CMAC-128)
+    const paceEf = derTag(0x31, derTag(0x30, derTag(0x06, parseHex('04007F00070202040202'))));
+    const paceList = decodePaceCardAccess(paceEf);
+    assert.equal(paceList.length, 1);
+    assert.equal(paceList[0].name, 'id-PACE-ECDH-GM-AES-CBC-CMAC-128');
+
+    // Mock ISO 14443-4 card responding to FIDO2 CBOR, HID SEOS, and Calypso SFI 07
+    const t2 = new MockPN532Transport(null);
+    const origW2 = t2.write.bind(t2);
+    t2.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW2(bytes); }
+      if (p.payload[0] === 0x40) {
+        const apduHex = fmtHex(p.payload.slice(2)).replace(/\s+/g, '');
+        if (apduHex.includes('A0000006472F0001')) {
+          t2._enqueue(0x40, concatBytes(new Uint8Array([0x00]), encStr('U2F_V2'), new Uint8Array([0x90, 0x00])));
+          return;
+        }
+        if (apduHex === '80100000010400') {
+          t2._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x00]), cborSample, new Uint8Array([0x90, 0x00])));
+          return;
+        }
+        if (apduHex.includes('A000000440000101')) {
+          t2._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x6F, 0x02, 0xAA, 0xBB, 0x90, 0x00])));
+          return;
+        }
+        if (apduHex.includes('315449432E494341')) {
+          t2._enqueue(0x40, new Uint8Array([0x00, 0x90, 0x00]));
+          return;
+        }
+        if (apduHex === '00B2013C00') {
+          t2._enqueue(0x40, new Uint8Array([0x00, 0x11, 0x22, 0x33, 0x44, 0x90, 0x00]));
+          return;
+        }
+        t2._enqueue(0x40, new Uint8Array([0x00, 0x6A, 0x82]));
+        return;
+      }
+      return origW2(bytes);
+    };
+    const drv2 = new PN532Driver();
+    await drv2.connect(t2);
+    const fido = await inspectFido2Card(drv2, 1);
+    assert.equal(fido.hardwareModel, 'Yubico YubiKey 5 NFC / 5C NFC');
+    assert.equal(fido.options.rk, true);
+    const seos = await inspectSeosCard(drv2, 1);
+    assert.ok(seos && seos.present);
+    const cal = await inspectCalypsoCard(drv2, 1);
+    assert.ok(cal && cal.environmentHex === '11 22 33 44');
+  });
+
+  it('Pillars 1-3 deep coverage: DESFire posture/GetValue, PIV 61xx GET RESPONSE X.509, ePassport PACE, Honeypot reject/permissive modes & HMAC KDF', async () => {
+    // 1. Honeypot audit_reject & audit_permissive reply logic + edge classifications
+    const cFile = classifyIncomingApdu(parseHex('00A4000C02E103'));
+    assert.equal(cFile.insName, 'SELECT FILE');
+    assert.ok(cFile.targetLabel.includes('E103'));
+    const cCustom = classifyIncomingApdu(parseHex('00A40400064649454C4435'));
+    assert.ok(cCustom.targetLabel.includes('FIELD5'));
+    assert.equal(classifyIncomingApdu(new Uint8Array(0)).insName, 'EMPTY');
+
+    const dummyHp = new ReaderHoneypot(new PN532Driver());
+    dummyHp.mode = 'audit_reject';
+    assert.equal(fmtHex(dummyHp._selectReply(parseHex('00A4040007D2760000850101')).reply), '6A 82');
+    assert.equal(fmtHex(dummyHp._selectReply(parseHex('905A00000301020300')).reply), '91 A0');
+    dummyHp.mode = 'audit_permissive';
+    assert.equal(fmtHex(dummyHp._selectReply(parseHex('00A4040007D2760000850101')).reply), '90 00');
+    assert.equal(fmtHex(dummyHp._selectReply(parseHex('905A00000301020300')).reply), '91 00');
+    dummyHp.sessions.push({ id: 1, apdus: [] });
+    dummyHp.clear();
+    assert.equal(dummyHp.sessions.length, 0);
+
+    // 2. HMAC-SHA256 KDF sector separation & sealed bundle format guard & clean fleet audit
+    const h1 = deriveDiversifiedMifareKey({ method: 'hmac_sha256', masterKeyHex: '00112233445566778899AABBCCDDEEFF', uidHex: '7A7B7B2A', sector: 1 });
+    const h2 = deriveDiversifiedMifareKey({ method: 'hmac_sha256', masterKeyHex: '00112233445566778899AABBCCDDEEFF', uidHex: '7A7B7B2A', sector: 2 });
+    assert.equal(h1.mifare6Hex.length, 12);
+    assert.notEqual(h1.mifare6Hex, h2.mifare6Hex);
+    assert.throws(() => verifySealedEvidenceBundle('{"format":"wrong"}'), /Not a valid Field532 sealed evidence bundle/);
+
+    const cleanFleet = analyzeBadgeFleet([
+      { tag: { uid: '01 02 03 04', chip: 'MIFARE Classic 1K', hidden_data: { detected: true }, desfire: { applications: [{ aid: 'F53201' }] }, mifare: { factory_default_sectors: 0, block0: { siliconHint: 'NXP' }, keys_found: [{ key: '111111111111', type: 'A' }] } } },
+      { tag: { uid: '05 06 07 08', chip: 'MIFARE Classic 1K', signature_verified: true, mifare: { factory_default_sectors: 0, block0: { siliconHint: 'NXP' }, keys_found: [{ key: '222222222222', type: 'A' }] } } },
+    ]);
+    assert.equal(cleanFleet.duplicateUids.length, 0);
+    assert.equal(cleanFleet.cardsWithHiddenData, 1);
+    assert.equal(cleanFleet.desfireAids.length, 1);
+    assert.ok(cleanFleet.findings.some((f) => f.includes('COVERT DATA')));
+    assert.ok(cleanFleet.findings.some((f) => f.includes('UID-diversified')));
+
+    // 3. End-to-end DESFire GetKeySettings (0x45), GetKeyVersion (0x64), postureFindings, and GetValue (0x6C)
+    const tDf = new MockPN532Transport(null);
+    let dfStep = 0;
+    let curAid = '000000';
+    const origDf = tDf.write.bind(tDf);
+    tDf.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origDf(bytes); }
+      if (p.payload[0] === 0x40) {
+        const ins = p.payload[3];
+        if (ins === 0x60) { dfStep = 1; tDf._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x04, 0x01, 0x01, 0x12, 0x00, 0x1A, 0x05]), new Uint8Array([0x91, 0xAF]))); return; }
+        if (ins === 0xAF && dfStep === 1) { dfStep = 2; tDf._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x04, 0x01, 0x01, 0x02, 0x00, 0x1A, 0x05]), new Uint8Array([0x91, 0xAF]))); return; }
+        if (ins === 0xAF && dfStep === 2) { dfStep = 0; tDf._enqueue(0x40, concatBytes(new Uint8Array([0x00]), parseHex('04112233445566AABBCCDDEE1226'), new Uint8Array([0x91, 0x00]))); return; }
+        if (ins === 0x6E) { tDf._enqueue(0x40, new Uint8Array([0x00, 0x00, 0x10, 0x00, 0x91, 0x00])); return; }
+        if (ins === 0x5A) { curAid = fmtHex(p.payload.slice(7, 10)).replace(/\s+/g, ''); tDf._enqueue(0x40, new Uint8Array([0x00, 0x91, 0x00])); return; }
+        if (ins === 0x45) {
+          // PICC: Legacy DES (0x01), freeDir + freeCreateDelete (0x0F); App: AES-128 (0x83), settings 0x0F
+          tDf._enqueue(0x40, curAid === '000000' ? new Uint8Array([0x00, 0x0F, 0x01, 0x91, 0x00]) : new Uint8Array([0x00, 0x0F, 0x83, 0x91, 0x00]));
+          return;
+        }
+        if (ins === 0x64) { tDf._enqueue(0x40, new Uint8Array([0x00, curAid === '000000' ? 0x00 : 0x02, 0x91, 0x00])); return; }
+        if (ins === 0x6A) { tDf._enqueue(0x40, new Uint8Array([0x00, 0xF5, 0x32, 0x01, 0x91, 0x00])); return; }
+        if (ins === 0x6F) { tDf._enqueue(0x40, new Uint8Array([0x00, 0x02, 0x91, 0x00])); return; }
+        if (ins === 0xF5) { tDf._enqueue(0x40, new Uint8Array([0x00, 0x02, 0x00, 0xEE, 0xEE, 0x91, 0x00])); return; }
+        if (ins === 0x6C) { tDf._enqueue(0x40, new Uint8Array([0x00, 0x2A, 0x00, 0x00, 0x00, 0x91, 0x00])); return; } // Value = 42
+        tDf._enqueue(0x40, new Uint8Array([0x00, 0x91, 0x9D]));
+        return;
+      }
+      return origDf(bytes);
+    };
+    const drvDf = new PN532Driver();
+    await drvDf.connect(tDf);
+    const dfInfo = await inspectDesfire(drvDf, 1);
+    assert.ok(dfInfo.piccKeySettings);
+    assert.equal(dfInfo.piccKeySettings.keyType, 'Legacy DES / 2K3DES');
+    assert.equal(dfInfo.piccKey0Version, '0x00');
+    assert.ok(dfInfo.postureFindings.some((f) => f.includes('legacy DES')));
+    assert.ok(dfInfo.postureFindings.some((f) => f.includes('unauthenticated application Create/Delete')));
+    assert.equal(dfInfo.applications[0].keySettings.keyType, 'AES-128');
+    assert.equal(dfInfo.applications[0].key0Version, '0x02');
+    const valRes = await desfireGetValue(drvDf, 1, 'F53201', 2);
+    assert.equal(valRes.value, 42);
+
+    // 4. End-to-end PIV 61xx GET RESPONSE chaining for 5FC105 X.509 cert + ePassport PACE OIDs
+    const derTag2 = (t, body) => concatBytes(new Uint8Array(body.length >= 128 ? [t, 0x81, body.length] : [t, body.length]), body);
+    const enc2 = (s) => new TextEncoder().encode(s);
+    const cnOid2 = derTag2(0x06, new Uint8Array([0x55, 0x04, 0x03]));
+    const mkNm = (cn) => derTag2(0x30, derTag2(0x31, derTag2(0x30, concatBytes(cnOid2, derTag2(0x0C, enc2(cn))))));
+    const val2 = derTag2(0x30, concatBytes(derTag2(0x17, enc2('260101000000Z')), derTag2(0x17, enc2('291231235959Z'))));
+    const rsaOid = derTag2(0x06, parseHex('2A864886F70D010101'));
+    const spki2 = derTag2(0x30, concatBytes(derTag2(0x30, rsaOid), derTag2(0x03, new Uint8Array([0x00, 0x30, 0x00]))));
+    const tbs2 = derTag2(0x30, concatBytes(derTag2(0xA0, derTag2(0x02, new Uint8Array([0x02]))), derTag2(0x02, new Uint8Array([0x09])), derTag2(0x30, rsaOid), mkNm('GovCA'), val2, mkNm('Alice'), spki2));
+    const certDer = derTag2(0x30, concatBytes(tbs2, derTag2(0x30, rsaOid), derTag2(0x03, new Uint8Array([0x00, 0x00]))));
+    const pivCertTlv = derTag2(0x53, concatBytes(derTag2(0x70, certDer), derTag2(0x71, new Uint8Array([0x00]))));
+    const splitAt = Math.floor(pivCertTlv.length / 2);
+    const chunk1 = pivCertTlv.slice(0, splitAt);
+    const chunk2 = pivCertTlv.slice(splitAt);
+    const paceEf2 = derTag2(0x31, derTag2(0x30, derTag2(0x06, parseHex('04007F00070202040202'))));
+
+    const tPiv = new MockPN532Transport(null);
+    const origPiv = tPiv.write.bind(tPiv);
+    tPiv.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origPiv(bytes); }
+      if (p.payload[0] === 0x40) {
+        const hex = fmtHex(p.payload.slice(2)).replace(/\s+/g, '');
+        if (hex.includes('A000000308')) { tPiv._enqueue(0x40, new Uint8Array([0x00, 0x90, 0x00])); return; }
+        if (hex === '00CB3FFF055C035FC10500') {
+          tPiv._enqueue(0x40, concatBytes(new Uint8Array([0x00]), chunk1, new Uint8Array([0x61, chunk2.length])));
+          return;
+        }
+        if (hex.startsWith('00C00000')) {
+          tPiv._enqueue(0x40, concatBytes(new Uint8Array([0x00]), chunk2, new Uint8Array([0x90, 0x00])));
+          return;
+        }
+        if (hex.includes('A0000002471001')) { tPiv._enqueue(0x40, new Uint8Array([0x00, 0x90, 0x00])); return; }
+        if (hex === '00A4020C02011C') { tPiv._enqueue(0x40, new Uint8Array([0x00, 0x90, 0x00])); return; }
+        if (hex === '00B0000040') { tPiv._enqueue(0x40, concatBytes(new Uint8Array([0x00]), paceEf2, new Uint8Array([0x90, 0x00]))); return; }
+        tPiv._enqueue(0x40, new Uint8Array([0x00, 0x6A, 0x82]));
+        return;
+      }
+      return origPiv(bytes);
+    };
+    const drvPiv = new PN532Driver();
+    await drvPiv.connect(tPiv);
+    const pivInfo = await inspectPivCard(drvPiv, 1);
+    assert.ok(pivInfo && pivInfo.cert);
+    assert.equal(pivInfo.cert.subject, 'CN=Alice');
+    assert.equal(pivInfo.cert.issuer, 'CN=GovCA');
+    assert.equal(pivInfo.cert.keyAlgo, 'RSA');
+    const epInfo = await inspectEPassportCard(drvPiv, 1);
+    assert.equal(epInfo.paceSupported, true);
+    assert.equal(epInfo.paceProtocols[0].name, 'id-PACE-ECDH-GM-AES-CBC-CMAC-128');
   });
 });
