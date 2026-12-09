@@ -3011,8 +3011,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.4, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.4');
+  it('enforces version 1.3.5, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.5');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 
@@ -3479,5 +3479,228 @@ describe('Suite 21: Asymmetric Keypair, Signing, Encrypted Card & field532:crypt
 
     assert.throws(() => kp.decodeF532CryptoPayload(new Uint8Array(8)), /shorter than 16-byte header/);
     assert.deepEqual(kp.extractF532CryptoRecordsFromTag({ records: [] }), []);
+  });
+
+  it('encodes and decodes BLE OOB and all 6 URI-scheme helpers (Social, FaceTime, Shortcut, Address, Top-5 Crypto, Search)', async () => {
+    const { RECORD_DOCS } = await import('../js/ndefdocs.js');
+    for (const k of ['ble_oob', 'social', 'facetime', 'shortcut', 'address', 'crypto_uri', 'search']) {
+      assert.ok(RECORD_DOCS[k] && RECORD_DOCS[k].summary && Object.keys(RECORD_DOCS[k].fields).length > 0, `Missing RECORD_DOCS.${k}`);
+    }
+
+    // 1. BLE OOB (application/vnd.bluetooth.le.oob) with Public & Random addr, LE Role, Name, and 16B TK
+    const tk = '00112233445566778899AABBCCDDEEFF';
+    const bleRecs = decodeRecords(encodeRecords([
+      { kind: 'ble_oob', mac: 'AA:BB:CC:DD:EE:FF', addr_type: 'random', le_role: 'central_preferred', name: 'FieldSensor', tk_hex: tk },
+      { kind: 'ble_oob', mac: '11:22:33:44:55:66', addr_type: 'public', le_role: 'peripheral_only', name: 'Beacon' },
+    ]));
+    assert.equal(bleRecs[0].kind, 'ble_oob');
+    assert.equal(bleRecs[0].type_str, 'application/vnd.bluetooth.le.oob');
+    assert.equal(bleRecs[0].mac, 'AA:BB:CC:DD:EE:FF');
+    assert.equal(bleRecs[0].addr_type, 'random');
+    assert.equal(bleRecs[0].le_role, 'central_preferred');
+    assert.equal(bleRecs[0].name, 'FieldSensor');
+    assert.equal(bleRecs[0].tk_hex.replace(/\s+/g, ''), tk);
+    assert.equal(bleRecs[1].addr_type, 'public');
+    assert.equal(bleRecs[1].le_role, 'peripheral_only');
+
+    // 2. Social Profile URI helper
+    const socRecs = decodeRecords(encodeRecords([
+      { kind: 'social', platform: 'github', handle: '@ajrisi' },
+      { kind: 'social', platform: 'x', handle: '@field532' },
+      { kind: 'social', platform: 'youtube', handle: 'nfc_channel' },
+    ]));
+    assert.equal(socRecs[0].full_uri, 'https://github.com/ajrisi');
+    assert.equal(socRecs[1].full_uri, 'https://x.com/field532');
+    assert.equal(socRecs[2].full_uri, 'https://youtube.com/@nfc_channel');
+
+    // 3. FaceTime Video & Audio
+    const ftRecs = decodeRecords(encodeRecords([
+      { kind: 'facetime', mode: 'video', target: '+15551234567' },
+      { kind: 'facetime', mode: 'audio', target: 'ada@icloud.com' },
+    ]));
+    assert.equal(ftRecs[0].kind, 'facetime');
+    assert.equal(ftRecs[0].mode, 'video');
+    assert.equal(ftRecs[0].target, '+15551234567');
+    assert.equal(ftRecs[1].kind, 'facetime');
+    assert.equal(ftRecs[1].mode, 'audio');
+    assert.equal(ftRecs[1].target, 'ada@icloud.com');
+
+    // 4. Apple Shortcut
+    const scRecs = decodeRecords(encodeRecords([
+      { kind: 'shortcut', name: 'Unlock Lab', input: 'desk-1' },
+      { kind: 'shortcut', name: 'Morning' },
+    ]));
+    assert.equal(scRecs[0].kind, 'shortcut');
+    assert.equal(scRecs[0].name, 'Unlock Lab');
+    assert.equal(scRecs[0].input, 'desk-1');
+    assert.equal(scRecs[1].kind, 'shortcut');
+    assert.equal(scRecs[1].name, 'Morning');
+    assert.equal(scRecs[1].input, '');
+
+    // 5. Street Address (geo:0,0?q=...) without breaking normal geo:lat,lon
+    const addrRecs = decodeRecords(encodeRecords([
+      { kind: 'address', address: '1600 Amphitheatre Pkwy, Mountain View, CA' },
+      { kind: 'geo', lat: '37.422', lon: '-122.084', query: 'HQ' },
+    ]));
+    assert.equal(addrRecs[0].kind, 'address');
+    assert.equal(addrRecs[0].address, '1600 Amphitheatre Pkwy, Mountain View, CA');
+    assert.equal(addrRecs[1].kind, 'geo');
+    assert.equal(addrRecs[1].lat, '37.422');
+
+    // 6. Cryptocurrency Payment URIs (BTC, ETH, SOL, LTC)
+    const cryptoInputs = [
+      { kind: 'crypto_uri', network: 'bitcoin', address: 'bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh', amount: '0.005', label: 'Coffee' },
+      { kind: 'crypto_uri', network: 'ethereum', address: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F', amount: '0.1', label: 'Tip' },
+      { kind: 'crypto_uri', network: 'solana', address: '7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV', amount: '1.5', label: 'Lab' },
+      { kind: 'crypto_uri', network: 'litecoin', address: 'ltc1qexampleaddress000000000000000000', amount: '0.25', label: 'LTC' },
+    ];
+    const cryptoRecs = decodeRecords(encodeRecords(cryptoInputs));
+    for (let i = 0; i < cryptoInputs.length; i++) {
+      assert.equal(cryptoRecs[i].kind, 'crypto_uri');
+      assert.equal(cryptoRecs[i].network, cryptoInputs[i].network);
+      assert.equal(cryptoRecs[i].address, cryptoInputs[i].address);
+      assert.equal(cryptoRecs[i].amount, cryptoInputs[i].amount);
+      assert.equal(cryptoRecs[i].label, cryptoInputs[i].label);
+    }
+    assert.ok(cryptoRecs[1].full_uri.includes('value=0.1')); // EIP-681 uses value=
+
+    // 7. Web Search URI helper
+    const searchRecs = decodeRecords(encodeRecords([
+      { kind: 'search', engine: 'google', query: 'PN532 NFC' },
+      { kind: 'search', engine: 'duckduckgo', query: 'ISO 14443-A' },
+      { kind: 'search', engine: 'wikipedia', query: 'Near-field communication' },
+    ]));
+    assert.equal(searchRecs[0].full_uri, 'https://www.google.com/search?q=PN532%20NFC');
+    assert.equal(searchRecs[1].full_uri, 'https://duckduckgo.com/?q=ISO%2014443-A');
+    assert.equal(searchRecs[2].full_uri, 'https://en.wikipedia.org/wiki/Special:Search?search=Near-field%20communication');
+  });
+
+  it('validates all 31 NDEF record types including Windows LaunchApp, Matter, Wi-Fi DPP, NDPP, Handover Hs, RTD Sig, and TOTP', async () => {
+    const { RECORD_DOCS } = await import('../js/ndefdocs.js');
+    const all31Kinds = [
+      'text', 'uri', 'wifi', 'vcard', 'calendar', 'smart_poster', 'email', 'tel', 'sms',
+      'geo', 'address', 'bluetooth', 'ble_oob', 'social', 'facetime', 'shortcut',
+      'crypto_uri', 'search', 'totp', 'matter', 'wifi_dpp', 'ndpp', 'windows_launch',
+      'handover', 'signature', 'aar', 'mime', 'external', 'f532_crypto', 'absolute_uri', 'raw',
+    ];
+    assert.equal(all31Kinds.length, 31);
+    for (const k of all31Kinds) {
+      assert.ok(RECORD_DOCS[k] && RECORD_DOCS[k].summary, `Missing RECORD_DOCS.${k}`);
+    }
+
+    // 1. Windows LaunchApp (windows.com:LaunchApp)
+    const winDec = decodeRecords(encodeRecords([
+      { kind: 'windows_launch', platform: 'Windows', app_id: 'Contoso.App_8wekyb3d8bbwe!App', args: 'tab=main' },
+    ]))[0];
+    assert.equal(winDec.kind, 'windows_launch');
+    assert.equal(winDec.type_str, 'windows.com:LaunchApp');
+    assert.equal(winDec.platform, 'Windows');
+    assert.equal(winDec.app_id, 'Contoso.App_8wekyb3d8bbwe!App');
+    assert.equal(winDec.args, 'tab=main');
+
+    // 2. Matter Smart Home Commissioning (MT:...)
+    const matterDec = decodeRecords(encodeRecords([
+      { kind: 'matter', payload: 'Y.K9042C00KA0648G00' },
+    ]))[0];
+    assert.equal(matterDec.kind, 'matter');
+    assert.equal(matterDec.payload, 'MT:Y.K9042C00KA0648G00');
+
+    // 3. Wi-Fi Easy Connect / DPP (DPP:...;;)
+    const dppDec = decodeRecords(encodeRecords([
+      { kind: 'wifi_dpp', channel: '81/1', mac: 'AA:BB:CC:DD:EE:FF', info: 'Sensor1', pubkey: 'MDkwEwYHKoZIzj0CAQ==' },
+    ]))[0];
+    assert.equal(dppDec.kind, 'wifi_dpp');
+    assert.equal(dppDec.channel, '81/1');
+    assert.equal(dppDec.mac, 'AABBCCDDEEFF');
+    assert.equal(dppDec.info, 'Sensor1');
+    assert.equal(dppDec.pubkey, 'MDkwEwYHKoZIzj0CAQ==');
+
+    // 4. NFC Digital Product Passport (text/ndpp)
+    const ndppDec = decodeRecords(encodeRecords([
+      { kind: 'ndpp', product: 'EcoJacket', gtin: '01234567890128', serial: 'SN-42', materials: '100% Recycled', url: 'https://dpp.example/42', notes: 'EU ESPR' },
+    ]))[0];
+    assert.equal(ndppDec.kind, 'ndpp');
+    assert.equal(ndppDec.type_str, 'text/ndpp');
+    assert.equal(ndppDec.product, 'EcoJacket');
+    assert.equal(ndppDec.gtin, '01234567890128');
+    assert.equal(ndppDec.serial, 'SN-42');
+    assert.equal(ndppDec.materials, '100% Recycled');
+
+    // 5. NFC Forum Connection Handover Select (Hs)
+    const hsDec = decodeRecords(encodeRecords([
+      { kind: 'handover', handover_type: 'Hs', version: '1.3', carrier_refs: 'bt0,wifi0', cps: '1' },
+    ]))[0];
+    assert.equal(hsDec.kind, 'handover');
+    assert.equal(hsDec.handover_type, 'Hs');
+    assert.equal(hsDec.version, '1.3');
+    assert.equal(hsDec.carriers.length, 2);
+
+    // 6. NFC Forum RTD Signature (Sig)
+    const sigDec = decodeRecords(encodeRecords([
+      { kind: 'signature', version: '1', sig_type_id: '10', sig_hex: 'DEADBEEFCAFEBABE' },
+    ]))[0];
+    assert.equal(sigDec.kind, 'signature');
+    assert.equal(sigDec.version, 1);
+    assert.equal(sigDec.sig_type, 'ECDSA-P256');
+
+    // 7. TOTP / 2FA Seed (otpauth://totp/...)
+    const totpDec = decodeRecords(encodeRecords([
+      { kind: 'totp', issuer: 'Field532', account: 'adam@lab', secret: 'JBSW Y3DP EHPK 3PXP', digits: '8', period: '60' },
+    ]))[0];
+    assert.equal(totpDec.kind, 'totp');
+    assert.equal(totpDec.issuer, 'Field532');
+    assert.equal(totpDec.account, 'adam@lab');
+    assert.equal(totpDec.secret, 'JBSWY3DPEHPK3PXP');
+    assert.equal(totpDec.digits, '8');
+    assert.equal(totpDec.period, '60');
+
+    // 8. Seamless Read + Edit-in-Write re-encode + Save/Load (.json, .ndef, Flipper .nfc) for ALL new record types!
+    const allNewRecords = [
+      { kind: 'ble_oob', mac: 'AA:BB:CC:DD:EE:FF', addr_type: 'random', le_role: 'central_preferred', name: 'BLE1' },
+      { kind: 'social', platform: 'github', handle: 'ajrisi' },
+      { kind: 'facetime', mode: 'audio', target: '+15551234567' },
+      { kind: 'shortcut', name: 'LabPing', input: 'ok' },
+      { kind: 'address', address: '1 Infinite Loop' },
+      { kind: 'crypto_uri', network: 'bitcoin', address: 'bc1qtest123', amount: '0.01', label: 'Tip' },
+      { kind: 'search', engine: 'duckduckgo', query: 'field532' },
+      { kind: 'totp', issuer: 'Lab', account: 'op', secret: 'JBSWY3DPEHPK3PXP', digits: '6', period: '30' },
+      { kind: 'matter', payload: 'MT:Y.K9042C00KA0648G00' },
+      { kind: 'wifi_dpp', channel: '81/1', mac: '112233445566', pubkey: 'MDkwEw==' },
+      { kind: 'ndpp', product: 'TagX', gtin: '00112233', serial: 'S1', materials: 'PET' },
+      { kind: 'windows_launch', platform: 'Windows', app_id: 'App.Id!Main', args: 'v=1' },
+      { kind: 'handover', handover_type: 'Hs', version: '1.3', carrier_refs: 'bt0,wifi0', cps: '1' },
+      { kind: 'signature', version: '1', sig_type_id: '10', sig_hex: 'DEADBEEF' },
+    ];
+    // Read -> Edit in Write (re-encode decoded dicts) -> Read again
+    const firstPass = decodeRecords(encodeRecords(allNewRecords));
+    assert.deepEqual(firstPass.map((r) => r.kind), allNewRecords.map((r) => r.kind));
+    assert.equal(firstPass[1].platform, 'github');
+    assert.equal(firstPass[1].handle, 'ajrisi');
+    assert.equal(firstPass[6].engine, 'duckduckgo');
+    assert.equal(firstPass[6].query, 'field532');
+    assert.equal(firstPass[12].carrier_refs, 'bt0,wifi0');
+    assert.equal(firstPass[13].sig_hex.replace(/\s+/g, ''), 'DEADBEEF');
+
+    const reEncoded = encodeRecords(firstPass);
+    const secondPass = decodeRecords(reEncoded);
+    assert.deepEqual(secondPass.map((r) => r.kind), allNewRecords.map((r) => r.kind));
+
+    // Raw .ndef import
+    const ndefLoaded = importRawBinary(reEncoded, 'all_new.ndef');
+    assert.deepEqual(ndefLoaded.records.map((r) => r.kind), allNewRecords.map((r) => r.kind));
+
+    // Field532 JSON export & import
+    const jsonLoaded = importTagJson(exportTagJson(ndefLoaded));
+    assert.deepEqual(jsonLoaded.records.map((r) => r.kind), allNewRecords.map((r) => r.kind));
+
+    // NTAG215 Write -> Read -> Flipper .nfc Export -> Import (subset fitting 504B)
+    const nfcTag = new MockNTAG215();
+    const nfcDrv = new PN532Driver();
+    await nfcDrv.connect(new MockPN532Transport(nfcTag));
+    const nfcMgr = new TagManager(nfcDrv);
+    await nfcMgr.writeNdef([allNewRecords[0], allNewRecords[1], allNewRecords[6], allNewRecords[8], allNewRecords[10]]);
+    const nfcRd = await nfcMgr.readTag();
+    const nfcReimported = importFlipperNfc(exportFlipperNfc(nfcRd));
+    assert.deepEqual(nfcReimported.records.map((r) => r.kind), ['ble_oob', 'social', 'search', 'matter', 'ndpp']);
   });
 });

@@ -1,6 +1,6 @@
 # Field532
 
-**Field532** is a 100% air-gapped, no-install NFC and contactless research workbench for the **NXP PN532** controller. It combines an approachable tag/NDEF interface with full low-level access to all 32 PN532 commands, a **self-documenting byte-and-bit memory explorer**, **Type 4/FeliCa tag emulation and external reader protocol analysis**, deep smartcard/MIFARE/DESFire auditing, **Wireshark `.pcap` and SHA-256 sealed forensic bundles**, a **live wire-byte log**, and **26 RF and hardware lab tools**.
+**Field532** is a 100% air-gapped, no-install NFC and contactless research workbench for the **NXP PN532** controller. It combines an approachable tag/NDEF interface with full low-level access to all 32 PN532 commands, a **self-documenting byte-and-bit memory explorer**, **Type 4/FeliCa tag emulation and external reader protocol analysis**, deep smartcard/MIFARE/DESFire auditing, **Tag UID GET/POST Webhooks**, **Wireshark `.pcap` and SHA-256 sealed forensic bundles**, a **live wire-byte log**, and **27 RF, cryptographic keypair, and hardware lab tools**.
 
 It runs directly in Chrome and Edge over USB Web Serial (installable as an offline desktop PWA or opened as a single self-contained HTML file with zero external CDNs), or locally via the standalone desktop executable and Python Serial Bridge for Safari and Firefox.
 
@@ -109,7 +109,7 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 
 ## 5. Supported NDEF Record Types
 
-Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Handover `Hr`/`Hs`/`Hc`, Signature `Sig`, and optional Record IDs), each with inline modal descriptions and per-field hover documentation:
+Field532 encodes and decodes **all 31 NDEF record types** (plus Chunked NDEF and optional Record IDs), each with inline modal descriptions and per-field hover documentation:
 
 1. **Text** (`RTD 'T'`) - UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
 2. **URL / URI** (`RTD 'U'`) - All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
@@ -121,12 +121,45 @@ Field532 encodes and decodes **all 16 NDEF record types** (plus Chunked NDEF, Ha
 8. **Phone Number** (`tel:`) - Tap to dial.
 9. **SMS** (`sms:`) - Recipient phone number + pre-filled message body.
 10. **Location / Geo** (`geo:`) - GPS Latitude, Longitude, and optional map query label.
-11. **Bluetooth OOB Pairing** (`application/vnd.bluetooth.ep.oob`) - 6-byte MAC address (little-endian encoded), Local Name, and optional Class of Device.
-12. **Launch App (Android AAR)** (`android.com:pkg`) - With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
-13. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
-14. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
-15. **Absolute URI** (`TNF 0x03`) - Full RFC 3986 URI in the Type field with optional hex payload.
-16. **Raw / Empty** (`TNF 0x00-0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
+11. **Street Address** (`geo:0,0?q=...`) - Encodes a physical street address so phones open it directly in maps.
+12. **Bluetooth Classic OOB Pairing** (`application/vnd.bluetooth.ep.oob`) - 6-byte MAC address (little-endian encoded), Local Name, and optional Class of Device.
+13. **Bluetooth Low Energy (BLE) OOB Pairing** (`application/vnd.bluetooth.le.oob`) - Bluetooth SIG AD structures for LE Device Address (Public/Random), LE Role, Complete Local Name, and optional 16-byte Security Manager TK.
+14. **Social Profile** (`RTD 'U'`) - Platform picker (GitHub, Instagram, X, LinkedIn, YouTube, TikTok, Bluesky, Facebook, Telegram, Reddit, Discord) + username.
+15. **FaceTime** (`facetime://` / `facetime-audio://`) - Video or audio FaceTime call trigger by phone number or Apple ID.
+16. **Apple Shortcut** (`shortcuts://run-shortcut`) - Runs a named Apple Shortcut with optional text input.
+17. **Crypto Payment URI** (`RTD 'U'`) - Bitcoin (`bitcoin:`), Ethereum (`ethereum:`), Solana (`solana:`), and Litecoin (`litecoin:`) with optional amount and label.
+18. **Web Search** (`RTD 'U'`) - Pre-filled search query for Google, DuckDuckGo, Bing, Wikipedia, or YouTube.
+19. **TOTP / 2FA Seed** (`otpauth://totp/...`) - RFC 6238 authenticator seed backup (Issuer, Account, Base32 Secret, Digits, Period).
+20. **Matter Smart Home Setup** (`MT:...`) - CSA Matter tap-to-commission onboarding payload URI.
+21. **Wi-Fi Easy Connect (DPP)** (`DPP:...;;`) - Wi-Fi Alliance Device Provisioning Protocol public-key onboarding URI (Channel, MAC, Info, Bootstrapping Key).
+22. **NFC Digital Product Passport (NDPP)** (`text/ndpp`) - Structured JSON sustainability, GTIN, serial, material, and compliance passport metadata.
+23. **Windows LaunchApp** (`windows.com:LaunchApp`) - Microsoft Windows app launcher (Platform, Package Family Name / App ID, Arguments).
+24. **NFC Forum Connection Handover** (`RTD 'Hs'` / `'Hr'`) - Static Handover Select / Request referencing Alternative Carrier (`ac`) Record IDs and Carrier Power State.
+25. **NFC Forum RTD Signature** (`RTD 'Sig'`) - Standard NDEF digital signature record (version, signature algorithm code, hex signature).
+26. **Launch App (Android AAR)** (`android.com:pkg`) - With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
+27. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
+28. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
+29. **Field532 Crypto Card** (`TNF 0x04`, `field532:crypto`) - Compact binary record for Private Key (optional PBKDF2 + AES-256-GCM password), Public Key, Signed Data, Key-Sealed Data (Private -> Public), or Encrypted Data (Public -> Private) that mixes cleanly with any other NDEF records on the same tag (or can be hidden after `0xFE` as `0xF534`).
+30. **Absolute URI** (`TNF 0x03`) - Full RFC 3986 URI in the Type field with optional hex payload.
+31. **Raw / Empty** (`TNF 0x00-0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
+
+### NDEF Record IDs & Cross-References (`cid:` and Handover `ac`)
+Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` flag in the NDEF header). Leave it blank for normal tags, or use it to link records inside the same NDEF message:
+
+* **URI Cross-References (`cid:<id>`, RFC 2392 / NFC Forum NDEF):**
+  1. Add the target payload record (for example, a **MIME / File**, **Text**, or **External** record) and set its **Optional NDEF Record ID** to a short identifier such as `img1` or `doc1`.
+  2. Add a **URL / URI** record (with prefix `(none / custom scheme)`) or a **Smart Poster** record and set its URI to `cid:img1`.
+  3. Readers that support internal NDEF references resolve `cid:img1` directly to the record carrying ID `img1` in the same message.
+* **Connection Handover (`Hs` -> `ac` Carrier References):**
+  1. Add one or more carrier records (such as **Bluetooth Classic OOB**, **Bluetooth LE OOB**, or **Wi-Fi**) and assign each a short **Optional NDEF Record ID** (for example, `bt0` and `wifi0`).
+  2. Add an **NFC Forum Connection Handover** (`Hs`) record **first** in the message (drag it to the top) and set **Carrier Record ID(s)** to `bt0` (or `bt0,wifi0`).
+
+### NFC Field Notes (Practical Protocol Behavior)
+* **Multi-Record Ordering on Phones:** Most smartphones (especially iOS) auto-dispatch only the **first** NDEF record (for example, a URL or Smart Poster) and ignore trailing records such as `field532:crypto` or `text/ndpp`. Put your phone-facing URL first and custom/crypto records second, or hide crypto records after `0xFE`.
+* **Type 2 `0xFE` TLV Terminator & Post-`0xFE` Magic Headers:** Standard phone readers stop parsing Type 2 tags at the `0xFE` terminator byte. Field532 uses non-colliding magic prefixes in trailing memory: `0xF532` (AES-128 encrypted vault), `0xF533` (unencrypted vault), and `0xF534` (hidden `field532:crypto` card record).
+* **ISO 14443-A `HALT` State & Stacked Cards (`MaxTg=2`):** When two ISO 14443-A tags are stacked on the coil, anti-collision places one card into `HALT` so the second can be selected. A brief RF field power cycle (`45ms` cold RF wake) resets all cards to `IDLE` so newly added or remaining cards are always discovered cleanly.
+* **NTAG21x `AUTH0`, `PROT`, and `AUTHLIM`:** `AUTH0` sets the first password-protected page (keep `>= 4` so UID/CC remain readable), `PROT=0` protects writes only while `PROT=1` protects reads and writes, and `AUTHLIM` (`1..7`) permanently locks the tag after that many failed password attempts (`0` = unlimited).
+* **MIFARE Classic `Key B` Readability & `MAD1`:** If a Sector Trailer's access bits make `Key B` readable by `Key A` (such as factory transport config), the card rejects `Key B` for authentication. For `MAD1` NDEF formatting, Sector 0 holds the directory (`A0A1A2A3A4A5`) and Sectors 1-15 hold NDEF (`D3F7D3F7D3F7`).
 
 ---
 
@@ -179,8 +212,14 @@ Organized as **13 full-width collapsible cards** (**#1 Clone / Duplicate** and *
 * Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30-P35`.
 * **PN532 CIU Tuning:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
+### Hooks Tab
+Map NFC Tag UIDs (or `*` wildcard for any tag) to HTTP `POST` or `GET` webhooks:
+* **Master Enable / Disable & Per-Hook ON/OFF:** One **Enable Hooks / Disable Hooks** switch arms or disarms the live listener (`IDLE` / `ACTIVE · LISTENING` / `TRIGGERED`), while each row has an individual **ON / OFF** state toggle and **Test** trigger.
+* **Complete Tag JSON Payloads:** For `POST`, the complete scanned tag JSON is sent as the `application/json` request body. For `GET`, `{tag_data}` in the URL is replaced with URL-encoded complete tag JSON (and `{uid}` with the compact UID).
+* **Quick Add, Sort & Persistence:** Click **Tap Tag** (6s timeout) to fill the UID of a tag in hand, sort ascending/descending by Webhook URL, UID, Method, or Label, auto-persist in `localStorage`, and export/import `.json` hook configs.
+
 ### Labs Tab (RF, Forensics & 2-Unit Experiments)
-All 26 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
+All 27 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
 
 | # | Tool | How It Works | Why / Use Case |
 |---|---|---|---|
@@ -201,15 +240,16 @@ All 26 Lab tools are full-width collapsible cards (collapsed by default with `+`
 | **15** | **NTAG 213 TT Tag Tamper Loop (`0xA4`)** | Sends NXP `READ_TT_STATUS (0xA4)` to read physical tamper-loop continuity (`0x00` closed vs `0x01` open). | Verify factory-sealed vs opened tamper-evident NFC seals on enclosures or packages. |
 | **16** | **Through-Glass NTAG I2C Plus 64B SRAM Bridge** | Reads/writes the 64-byte volatile SRAM pass-through buffer (`Pages 0xF0-0xFF`) on `NT3H2111/2211`. | Battery-free, waterproof, galvanically isolated wireless serial tunnel across glass or enclosures. |
 | **17** | **Dynamic Rotating NDEF Emulator (Next-Per-Tap)** | Hooks `CardEmulator.onTapComplete` to advance through a multi-line URL/text queue (`{{COUNT}}`, `{{TIME}}`) on every tap. | Serve a fresh URL, text token, or incremented counter every time a reader taps the coil. |
-| **18** | **Badge & Tag Presence Watchdog** | Continuously polls for a target UID (or any tag) entering/leaving the pad with chimes, clipboard copy, HTTP POST webhooks, and Lab #20 GPIO triggers. | Monitor badge placement or trigger desktop/GPIO automation from an NFC tag or ring. |
-| **19** | **Dual-Card Simultaneous Verification (`MaxTg=2`)** | Polls `InListPassiveTarget (MaxTg=2)` to require two specific tags stacked on the coil simultaneously. | Two-factor / two-person physical verification to fire webhooks, chimes, or armed GPIO rules. |
-| **20** | **PN532 GPIO Automation Rules (`P30-P35`)** | Drives `P30-P35` via `WriteGPIO (0x0E)` when the Watchdog or Dual-Card check sees a matching UID (3.3V CMOS, armed). | Trigger external LEDs, buzzers, or transistor-driven relays directly from Chrome without a separate MCU. |
-| **21** | **Wireless Power & NFC LED Dimmer (`CIU_CWGsP 0x6318`)** | Modulates `CIU_CWGsP (0x6318)` across 64 conductance levels while holding the carrier ON. | Wirelessly power, dim, or breathe passive NFC LED stickers and energy-harvesting sensors. |
-| **22** | **2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat** | Uses ISO 18092 NFC-DEP (`InJumpForDEP` <-> `TgInitAsTarget`) at 106/212/424 kbps with 196B chunks, CRC-32, **Ephemeral ECDH P-256 + 6-word/6-digit SAS visual verification**, **multi-file SHA-256 bundles (`F532BNDL`)**, optional PSK AES-128, and encrypted chat. | Transfer single files, multi-file bundles, or encrypted chat between two air-gapped computers with forward secrecy and visual MITM verification. |
-| **23** | **2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark** | Continuously pings a second PN532 in Docking Beacon mode over NFC-DEP to score coil alignment (0-100%) with optional pitch audio, plus an 8-packet 64-byte DEP PING/PONG RTT/loss benchmark. | Measure live antenna alignment quality and real 13.56 MHz link latency between two PN532 units. |
-| **24** | **13.56 MHz OOK Radio Terminal & Morse Beacon** | Keys the 13.56 MHz carrier ON/OFF for ITU Morse or 8N1 OOK bytes; includes passive **Listen & Decode OOK**. | Short-range CW/data experiments with an SDR, AM radio, or a second PN532. |
-| **25** | **Harmonic FM / AM Transmitter (Morse & Framed Data Packets)** | Keys the 13.56 MHz carrier ON/OFF to radiate harmonics (e.g., `94.92 MHz` FM band) as ITU Morse or CRC-8 framed packets (`0xAA 0x53`). | Short-range radio/SDR demonstrations and audible Morse reception on an ordinary FM/AM radio. |
-| **26** | **Harmonic Radio Receiver & Packet / Morse Decoder** | Listens passively with TX OFF to lock onto `0xAA 0x53` CRC-8 packets or classify Morse ON/OFF pulse timings back into text. | Receive and verify framed packets or Morse sent by a second PN532 over 13.56 MHz. |
+| **18** | **Badge & Tag Presence Watchdog** | Continuously polls for a target UID (or any tag) entering/leaving the pad with chimes, clipboard copy, HTTP POST webhooks, and Lab #21 GPIO triggers. | Monitor badge placement or trigger desktop/GPIO automation from an NFC tag or ring. |
+| **19** | **Dual-Card Simultaneous Verification (`MaxTg=2`)** | Polls `InListPassiveTarget (MaxTg=2)` to require two specific tags stacked on the coil simultaneously, with one-shot check or continuous **Arm / Disarm Webhook** watch (`IDLE` / `ARMED · RUNNING` / `TRIGGERED`). | Two-factor / two-person physical verification to fire webhooks, chimes, or armed GPIO rules. |
+| **20** | **Asymmetric Keypair, Signing & Encrypted Card Lab (`field532:crypto`)** | Auto-recognizes OpenSSH, PEM (PKCS#8/SPKI/SEC1/PKCS#1), JWK, and raw hex keys (`Ed25519`, `P-256`, `P-384`, `X25519`, `RSA-2048`); writes compact binary `field532:crypto` NDEF cards (mixable with other NDEF records or hidden post-`0xFE` as `0xF534`) with optional PBKDF2 + AES-256-GCM Private Key card password; supports Signed, Key-Sealed (Priv -> Pub), and Encrypted (Pub -> Priv) cards, simultaneous or sequential matching, and **Arm / Disarm Webhooks**. | Provision physical asymmetric keypair cards, verify signed/sealed messages offline, and trigger webhooks on verified cryptographic matches. |
+| **21** | **PN532 GPIO Automation Rules (`P30-P35`)** | Drives `P30-P35` via `WriteGPIO (0x0E)` when the Watchdog or Dual-Card check sees a matching UID (3.3V CMOS, armed). | Trigger external LEDs, buzzers, or transistor-driven relays directly from Chrome without a separate MCU. |
+| **22** | **Wireless Power & NFC LED Dimmer (`CIU_CWGsP 0x6318`)** | Modulates `CIU_CWGsP (0x6318)` across 64 conductance levels while holding the carrier ON. | Wirelessly power, dim, or breathe passive NFC LED stickers and energy-harvesting sensors. |
+| **23** | **2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat** | Uses ISO 18092 NFC-DEP (`InJumpForDEP` <-> `TgInitAsTarget`) at 106/212/424 kbps with 196B chunks, CRC-32, **Ephemeral ECDH P-256 + 6-word/6-digit SAS visual verification**, **multi-file SHA-256 bundles (`F532BNDL`)**, optional PSK AES-128, and encrypted chat. | Transfer single files, multi-file bundles, or encrypted chat between two air-gapped computers with forward secrecy and visual MITM verification. |
+| **24** | **2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark** | Continuously pings a second PN532 in Docking Beacon mode over NFC-DEP to score coil alignment (0-100%) with optional pitch audio, plus an 8-packet 64-byte DEP PING/PONG RTT/loss benchmark. | Measure live antenna alignment quality and real 13.56 MHz link latency between two PN532 units. |
+| **25** | **13.56 MHz OOK Radio Terminal & Morse Beacon** | Keys the 13.56 MHz carrier ON/OFF for ITU Morse or 8N1 OOK bytes; includes passive **Listen & Decode OOK**. | Short-range CW/data experiments with an SDR, AM radio, or a second PN532. |
+| **26** | **Harmonic FM / AM Transmitter (Morse & Framed Data Packets)** | Keys the 13.56 MHz carrier ON/OFF to radiate harmonics (e.g., `94.92 MHz` FM band) as ITU Morse or CRC-8 framed packets (`0xAA 0x53`). | Short-range radio/SDR demonstrations and audible Morse reception on an ordinary FM/AM radio. |
+| **27** | **Harmonic Radio Receiver & Packet / Morse Decoder** | Listens passively with TX OFF to lock onto `0xAA 0x53` CRC-8 packets or classify Morse ON/OFF pulse timings back into text. | Receive and verify framed packets or Morse sent by a second PN532 over 13.56 MHz. |
 
 ---
 
@@ -264,7 +304,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (59 tests across 23 suites):
+Run the automated JavaScript test suite (68 tests across 25 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -287,7 +327,8 @@ field532/
 │   ├── logger.js                # Human-readable & raw TX/RX byte logger
 │   ├── pn532.js                 # Complete NXP UM0701-02 HSU driver (all 32 opcodes)
 │   ├── transports.js            # WebSerial, PythonBridge, and MockPN532 transports
-│   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (all 16 record types)
+│   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (all 31 record types including BLE OOB, DPP, Matter, NDPP & field532:crypto)
+│   ├── keypair_lab.js           # Asymmetric keypair parser/generator (SSH/PEM/JWK), field532:crypto & post-0xFE 0xF534 codec
 │   ├── des3.js                  # Pure-JS 2-key 3DES-CBC & ISO 9797-1 Alg 3 Retail MAC
 │   ├── crypto_extra.js          # Pure-JS AES-128, RFC 4493 AES-CMAC, AN10922 KDF, SHA-1/SHA-256, HMAC-SHA256, ECDSA secp128r1
 │   ├── mifare_tier4.js          # Baked offline Tier 4 dictionary (generated from key_dicts/merged_all.dic)
@@ -316,7 +357,7 @@ field532/
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Generates js/mifare_tier4.js & bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (59 tests across 23 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (68 tests across 25 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

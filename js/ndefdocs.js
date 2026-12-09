@@ -1,4 +1,4 @@
-// Complete User-Facing NDEF Record & Field Documentation (All 16 Record Types)
+// Complete User-Facing NDEF Record & Field Documentation (All 31 Record Types)
 // Used for modal descriptions and per-field hover tooltips in Field532.
 
 export const COMMON_FIELD_DOCS = {
@@ -130,6 +130,120 @@ export const RECORD_DOCS = {
     fields: {
       uri: 'Full RFC 3986 URI stored verbatim as the record Type (e.g. "https://example.com/schema/v1" or "urn:example:item"). Unlike RTD "U", this is not prefix-compressed.',
       payload_hex: 'Optional raw hex payload bytes associated with this Absolute URI record (leave empty if the URI itself is the entire record).',
+    },
+  },
+  ble_oob: {
+    summary: 'Stores Bluetooth Low Energy (BLE) Out-of-Band pairing credentials (MIME "application/vnd.bluetooth.le.oob") using Bluetooth SIG Advertising Data (AD) structures for tap-to-pair BLE peripherals.',
+    fields: {
+      mac: '6-byte BLE device address formatted as AA:BB:CC:DD:EE:FF (encoded little-endian in AD Type 0x1B).',
+      addr_type: 'BLE address type byte in AD Type 0x1B: Public (0x00, IEEE OUI) or Random (0x01, static/private random address).',
+      le_role: 'BLE Role capability (AD Type 0x1C): Peripheral Only (0x00), Central Only (0x01), Peripheral Preferred (0x02), or Central Preferred (0x03).',
+      name: 'Optional Complete Local Name (AD Type 0x09) shown during BLE pairing.',
+      tk_hex: 'Optional 16-byte (32 hex char) Security Manager Temporary Key (AD Type 0x10) for Legacy OOB pairing.',
+    },
+  },
+  social: {
+    summary: 'Builds a standard NFC Forum URI ("U") profile link for popular social platforms by combining a platform prefix with your username or handle.',
+    fields: {
+      platform: 'Target social platform (GitHub, Instagram, X, LinkedIn, YouTube, TikTok, Bluesky, Facebook, Telegram, Reddit, Discord).',
+      handle: 'Username, handle (leading @ is stripped automatically), or full profile URL.',
+    },
+  },
+  facetime: {
+    summary: 'Creates a FaceTime video (facetime://) or audio (facetime-audio://) URI record that prompts Apple devices to start a FaceTime call on tap.',
+    fields: {
+      mode: 'Choose Video (facetime://) or Audio Only (facetime-audio://).',
+      target: 'Recipient phone number (+15551234567) or Apple ID email address.',
+    },
+  },
+  shortcut: {
+    summary: 'Creates an Apple Shortcuts trigger URI (shortcuts://run-shortcut?name=...) that runs a named Shortcut on iOS/iPadOS/macOS with optional text input.',
+    fields: {
+      name: 'Exact name of the Apple Shortcut to execute (case-sensitive).',
+      input: 'Optional text input passed to the Shortcut via &input=text&text=...',
+    },
+  },
+  address: {
+    summary: 'Encodes a physical street address into a geo:0,0?q=... URI record so scanning phones open the address directly in their maps application.',
+    fields: {
+      address: 'Street address or place name (e.g. "1600 Amphitheatre Parkway, Mountain View, CA").',
+    },
+  },
+  crypto_uri: {
+    summary: 'Creates a standard cryptocurrency payment request URI (BIP-21 / EIP-681 / Solana Pay) for Bitcoin, Ethereum, Solana, or Litecoin.',
+    fields: {
+      network: 'Target cryptocurrency network: Bitcoin (BTC), Ethereum (ETH), Solana (SOL), or Litecoin (LTC).',
+      address: 'Destination wallet address for the selected network.',
+      amount: 'Optional requested payment amount (encoded as amount= for BTC/SOL/LTC, value= for ETH).',
+      label: 'Optional recipient or invoice label.',
+    },
+  },
+  search: {
+    summary: 'Creates a pre-filled web search URI record for Google, DuckDuckGo, Bing, Wikipedia, or YouTube.',
+    fields: {
+      engine: 'Search engine to query when tapped.',
+      query: 'Search query text (URL-encoded automatically).',
+    },
+  },
+  windows_launch: {
+    summary: 'Microsoft Windows LaunchApp record (External Type "windows.com:LaunchApp") that launches a Windows Store / Desktop app with optional arguments.',
+    fields: {
+      platform: 'Target platform string (typically "Windows" or "WindowsPhone").',
+      app_id: 'Windows Package Family Name (PFN) or App GUID.',
+      args: 'Optional launch arguments string passed to the app.',
+    },
+  },
+  matter: {
+    summary: 'CSA Matter Smart Home onboarding payload URI (MT:...) used for tap-to-commission Matter IoT devices.',
+    fields: {
+      payload: 'Base38 Matter onboarding code (e.g. "MT:Y.K9042C00KA0648G00"). The "MT:" prefix is added automatically if omitted.',
+    },
+  },
+  wifi_dpp: {
+    summary: 'Wi-Fi Alliance Easy Connect / Device Provisioning Protocol (DPP) bootstrapping URI (DPP:...) for public-key Wi-Fi onboarding.',
+    fields: {
+      channel: 'Optional operating class/channel list (C:, e.g. "81/1").',
+      mac: 'Optional 6-byte device MAC address (M:, hex without colons).',
+      info: 'Optional device information string (I:).',
+      pubkey: 'Base64 ASN.1 DER bootstrapping public key (K:).',
+    },
+  },
+  ndpp: {
+    summary: 'NFC Digital Product Passport (MIME "text/ndpp") storing structured JSON sustainability, serial, material, and compliance metadata on product tags.',
+    fields: {
+      product: 'Product name or model identifier.',
+      gtin: 'Global Trade Item Number (GTIN / EAN / UPC).',
+      serial: 'Unit serial or batch number.',
+      materials: 'Material composition / recycling summary.',
+      url: 'Optional link to full cloud Digital Product Passport.',
+      notes: 'Optional compliance or repairability notes.',
+    },
+  },
+  handover: {
+    summary: 'NFC Forum Connection Handover Select (RTD "Hs") or Request ("Hr") record referencing one or more carrier records (such as Bluetooth or Wi-Fi OOB) by their Record IDs.',
+    fields: {
+      handover_type: 'RTD type: "Hs" (Static Handover Select, most common on tags) or "Hr" (Handover Request).',
+      version: 'Connection Handover specification version (e.g. "1.3" or "1.5").',
+      carrier_refs: 'Comma-separated Record IDs of the Alternative Carrier records in the same NDEF message (e.g. "0" or "bt0,wifi0").',
+      cps: 'Carrier Power State: 0 = Inactive, 1 = Active, 2 = Activating, 3 = Unknown.',
+    },
+  },
+  signature: {
+    summary: 'NFC Forum RTD Signature ("Sig") record that binds a digital signature over preceding NDEF records in the message.',
+    fields: {
+      version: 'NFC Forum Signature RTD version (1 = v1.0, 2 = v2.0).',
+      sig_type_id: 'Signature algorithm code (e.g. 10 = ECDSA-P256, 5 = RSASSA-PSS-2048).',
+      sig_hex: 'Signature bytes in hexadecimal.',
+    },
+  },
+  totp: {
+    summary: 'Standard otpauth://totp/... URI record for backing up or provisioning RFC 6238 2FA authenticator seeds onto an NFC tag.',
+    fields: {
+      issuer: 'Service or issuer name (e.g. "GitHub", "LabVPN").',
+      account: 'Account name or email (e.g. "adam@example.com").',
+      secret: 'Base32-encoded TOTP shared secret (spaces stripped automatically).',
+      digits: 'OTP code length (6 or 8 digits; default 6).',
+      period: 'Time step in seconds (default 30).',
     },
   },
   f532_crypto: {

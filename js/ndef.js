@@ -1,4 +1,4 @@
-// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All 15 NDEF Record Types)
+// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All 31 NDEF Record Types)
 
 import { URI_PREFIXES, fmtHex, parseHex, concatBytes } from './constants.js';
 import {
@@ -438,6 +438,73 @@ export function encodeRecordDict(rec) {
   if (kind === 'bluetooth') {
     return { tnf: TNF_MIME, typeBytes: textEnc.encode('application/vnd.bluetooth.ep.oob'), payload: encodeBluetoothOob(rec), recId };
   }
+  if (kind === 'ble_oob') {
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode('application/vnd.bluetooth.le.oob'), payload: encodeBleOob(rec), recId };
+  }
+  if (kind === 'social') {
+    const uri = buildSocialUri(rec.platform || 'github', rec.handle || '');
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'facetime') {
+    const scheme = rec.mode === 'audio' ? 'facetime-audio://' : 'facetime://';
+    const target = (rec.target || '').trim();
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(`${scheme}${target}`), recId };
+  }
+  if (kind === 'shortcut') {
+    const params = new URLSearchParams();
+    params.set('name', (rec.name || '').trim());
+    if (rec.input) {
+      params.set('input', 'text');
+      params.set('text', rec.input);
+    }
+    const uri = `shortcuts://run-shortcut?${params.toString()}`;
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'address') {
+    const uri = `geo:0,0?q=${encodeURIComponent((rec.address || '').trim())}`;
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'crypto_uri') {
+    const uri = buildCryptoUri(rec.network || 'bitcoin', rec.address || '', rec.amount || '', rec.label || '');
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'search') {
+    const uri = buildSearchUri(rec.engine || 'google', rec.query || '');
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'matter') {
+    const raw = String(rec.payload || '').trim();
+    const uri = raw.toUpperCase().startsWith('MT:') ? raw : `MT:${raw}`;
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'wifi_dpp') {
+    const uri = buildWifiDppUri(rec);
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'totp') {
+    const uri = buildTotpUri(rec);
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('U'), payload: encodeUriPayload(uri), recId };
+  }
+  if (kind === 'windows_launch') {
+    return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode('windows.com:LaunchApp'), payload: encodeWindowsLaunchApp(rec), recId };
+  }
+  if (kind === 'ndpp') {
+    const obj = {
+      product: String(rec.product || '').trim(),
+      gtin: String(rec.gtin || '').trim(),
+      serial: String(rec.serial || '').trim(),
+      materials: String(rec.materials || '').trim(),
+      url: String(rec.url || '').trim(),
+      notes: String(rec.notes || '').trim(),
+    };
+    return { tnf: TNF_MIME, typeBytes: textEnc.encode('text/ndpp'), payload: textEnc.encode(JSON.stringify(obj)), recId };
+  }
+  if (kind === 'handover') {
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode(rec.handover_type || 'Hs'), payload: encodeHandoverSelect(rec), recId };
+  }
+  if (kind === 'signature') {
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('Sig'), payload: encodeRtdSignature(rec), recId };
+  }
   if (kind === 'aar') {
     return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode('android.com:pkg'), payload: textEnc.encode((rec.package || '').trim()), recId };
   }
@@ -511,7 +578,66 @@ export function decodeRecordToDict(rec) {
       const [coords, q = ''] = full.slice(4).split('?');
       const [lat = '', lon = ''] = coords.split(',');
       const sp = new URLSearchParams(q);
-      return { ...base, kind: 'geo', lat, lon, query: sp.get('q') || '', summary: full };
+      const query = sp.get('q') || '';
+      if (lat === '0' && lon === '0' && query) {
+        return { ...base, kind: 'address', address: query, full_uri: full, summary: query };
+      }
+      return { ...base, kind: 'geo', lat, lon, query, summary: full };
+    }
+    if (full.startsWith('facetime-audio://') || full.startsWith('facetime://')) {
+      const isAudio = full.startsWith('facetime-audio://');
+      const target = full.slice(isAudio ? 17 : 11);
+      return { ...base, kind: 'facetime', mode: isAudio ? 'audio' : 'video', target, full_uri: full, summary: full };
+    }
+    if (full.startsWith('shortcuts://run-shortcut')) {
+      const q = full.split('?')[1] || '';
+      const sp = new URLSearchParams(q);
+      const name = sp.get('name') || '';
+      const input = sp.get('text') || '';
+      return { ...base, kind: 'shortcut', name, input, full_uri: full, summary: `Shortcut: ${name}${input ? ` (${input})` : ''}` };
+    }
+    const cryptoMatch = full.match(/^(bitcoin|ethereum|solana|litecoin):([^?]+)(?:\?(.*))?$/i);
+    if (cryptoMatch) {
+      const network = cryptoMatch[1].toLowerCase();
+      const address = cryptoMatch[2];
+      const sp = new URLSearchParams(cryptoMatch[3] || '');
+      const amount = sp.get('amount') || sp.get('value') || '';
+      const label = sp.get('label') || '';
+      return {
+        ...base,
+        kind: 'crypto_uri',
+        network,
+        address,
+        amount,
+        label,
+        full_uri: full,
+        summary: `${network.toUpperCase()}: ${address}${amount ? ` (${amount})` : ''}`,
+      };
+    }
+    if (/^MT:/i.test(full)) {
+      return { ...base, kind: 'matter', payload: full, full_uri: full, summary: `Matter: ${full}` };
+    }
+    if (/^DPP:/i.test(full)) {
+      const d = parseWifiDppUri(full);
+      return { ...base, kind: 'wifi_dpp', ...d, full_uri: full, summary: `Wi-Fi DPP${d.mac ? ' (' + d.mac + ')' : ''}` };
+    }
+    if (/^otpauth:\/\/(totp|hotp)\//i.test(full)) {
+      const t = parseTotpUri(full);
+      return { ...base, kind: 'totp', ...t, full_uri: full, summary: `TOTP: ${t.issuer ? t.issuer + ':' : ''}${t.account}` };
+    }
+    for (const [eng, spec] of Object.entries(SEARCH_ENGINES)) {
+      if (full.startsWith(spec.prefix)) {
+        const query = decodeURIComponent(full.slice(spec.prefix.length));
+        return { ...base, kind: 'search', engine: eng, query, full_uri: full, summary: `Search (${spec.label}): ${query}` };
+      }
+    }
+    for (const [plat, spec] of Object.entries(SOCIAL_PLATFORMS)) {
+      if (full.startsWith(spec.prefix)) {
+        const rest = full.slice(spec.prefix.length);
+        if (rest && !rest.includes('/') && !rest.includes('?')) {
+          return { ...base, kind: 'social', platform: plat, handle: rest, full_uri: full, summary: `${spec.label}: ${rest}` };
+        }
+      }
     }
     return { ...base, kind: 'uri', prefix, uri: full.slice(prefix.length), full_uri: full, summary: full };
   }
@@ -563,19 +689,25 @@ export function decodeRecordToDict(rec) {
     const ver = `${(rec.payload[0] >> 4) & 0x0F}.${rec.payload[0] & 0x0F}`;
     const nested = decodeRawNdefMessage(rec.payload.slice(1));
     const carriers = [];
+    const refIds = [];
+    let firstCps = 1;
     const powerNames = ['Inactive', 'Active', 'Activating', 'Unknown'];
     for (const nr of nested) {
       const nt = textDec.decode(nr.typeBytes);
       if (nt === 'ac' && nr.payload.length >= 2) {
-        const cps = powerNames[nr.payload[0] & 0x03] || 'Unknown';
+        const cpsNum = nr.payload[0] & 0x03;
+        if (!refIds.length) firstCps = cpsNum;
+        const cps = powerNames[cpsNum] || 'Unknown';
         const refLen = nr.payload[1];
         const refId = textDec.decode(nr.payload.slice(2, 2 + refLen));
+        refIds.push(refId || '0');
         carriers.push(`${refId || 'carrier'} (${cps})`);
       }
     }
     return {
       ...base, kind: 'handover', handover_type: typeStr, version: ver,
-      carriers, summary: `Handover ${typeStr} v${ver}${carriers.length ? ': ' + carriers.join(', ') : ''}`,
+      carriers, carrier_refs: refIds.join(','), cps: String(firstCps),
+      summary: `Handover ${typeStr} v${ver}${carriers.length ? ': ' + carriers.join(', ') : ''}`,
     };
   }
 
@@ -583,9 +715,18 @@ export function decodeRecordToDict(rec) {
     const sigVer = rec.payload[0];
     const sigType = rec.payload[1] & 0x7F;
     const sigTypes = { 0: 'Not present', 1: 'RSASSA-PSS-1024', 2: 'RSASSA-PKCS1-v1_5-1024', 3: 'DSA-1024', 4: 'ECDSA-P192', 5: 'RSASSA-PSS-2048', 6: 'RSASSA-PKCS1-v1_5-2048', 7: 'ECDSA-P224', 8: 'ECDSA-K233', 9: 'ECDSA-B233', 10: 'ECDSA-P256' };
+    let sigHex = '';
+    if (rec.payload.length >= 4) {
+      const sigLen = ((rec.payload[2] << 8) | rec.payload[3]) >>> 0;
+      if (4 + sigLen <= rec.payload.length) {
+        sigHex = fmtHex(rec.payload.slice(4, 4 + sigLen));
+      }
+    }
     return {
       ...base, kind: 'signature', version: sigVer,
+      sig_type_id: String(sigType),
       sig_type: sigTypes[sigType] || `0x${sigType.toString(16)}`,
+      sig_hex: sigHex,
       summary: `Signature v${sigVer} (${sigTypes[sigType] || 'type ' + sigType}, ${rec.payload.length}B)`,
     };
   }
@@ -615,6 +756,26 @@ export function decodeRecordToDict(rec) {
       const b = decodeBluetoothOob(rec.payload);
       return { ...base, kind: 'bluetooth', ...b, summary: `${b.name} (${b.mac})`.trim() };
     }
+    if (mt === 'application/vnd.bluetooth.le.oob') {
+      const b = decodeBleOob(rec.payload);
+      return { ...base, kind: 'ble_oob', ...b, summary: `${b.name || 'BLE Device'} (${b.mac}, ${b.addr_type})`.trim() };
+    }
+    if (mt === 'text/ndpp') {
+      try {
+        const obj = JSON.parse(textDec.decode(rec.payload));
+        return {
+          ...base,
+          kind: 'ndpp',
+          product: obj.product || '',
+          gtin: obj.gtin || '',
+          serial: obj.serial || '',
+          materials: obj.materials || '',
+          url: obj.url || '',
+          notes: obj.notes || '',
+          summary: `DPP: ${obj.product || obj.gtin || 'Product Passport'}`,
+        };
+      } catch {}
+    }
     let val, asHex = false;
     try { val = textDecStrict.decode(rec.payload); } catch { val = fmtHex(rec.payload); asHex = true; }
     return { ...base, kind: 'mime', mime_type: typeStr, payload: val, as_hex: asHex, summary: `${mt}: ${val.slice(0, 60)}` };
@@ -624,6 +785,10 @@ export function decodeRecordToDict(rec) {
     if (typeStr === 'android.com:pkg') {
       const pkg = textDec.decode(rec.payload);
       return { ...base, kind: 'aar', package: pkg, summary: `App: ${pkg}` };
+    }
+    if (typeStr === 'windows.com:LaunchApp') {
+      const w = decodeWindowsLaunchApp(rec.payload);
+      return { ...base, kind: 'windows_launch', ...w, summary: `WinApp: ${w.app_id || '(none)'}` };
     }
     if (typeStr === F532_CRYPTO_NDEF_TYPE) {
       try {
@@ -665,4 +830,258 @@ export function encodeRecords(records) {
 export function decodeRecords(ndefBytes) {
   if (!ndefBytes || !ndefBytes.length) return [];
   return decodeRawNdefMessage(ndefBytes).map(decodeRecordToDict);
+}
+
+// =============================================================================
+// BLE OOB (application/vnd.bluetooth.le.oob) & URI-SCHEME HELPERS
+// =============================================================================
+
+export const BLE_LE_ROLES = {
+  0x00: 'peripheral_only',
+  0x01: 'central_only',
+  0x02: 'peripheral_preferred',
+  0x03: 'central_preferred',
+};
+const BLE_LE_ROLE_IDS = Object.fromEntries(Object.entries(BLE_LE_ROLES).map(([k, v]) => [v, Number(k)]));
+
+export function encodeBleOob(rec) {
+  const parts = [];
+  const macHex = String(rec.mac || '00:00:00:00:00:00').replace(/[^0-9a-fA-F]/g, '');
+  const macBytes = parseHex(macHex.padEnd(12, '0').slice(0, 12));
+  const leMac = new Uint8Array(6);
+  for (let i = 0; i < 6; i++) leMac[i] = macBytes[5 - i];
+  const addrTypeByte = rec.addr_type === 'random' ? 0x01 : 0x00;
+  // AD Type 0x1B: LE Bluetooth Device Address (len=8: 1B type + 6B LE MAC + 1B addrType)
+  parts.push(new Uint8Array([8, 0x1B, ...leMac, addrTypeByte]));
+
+  // AD Type 0x1C: LE Role (len=2: 1B type + 1B role)
+  const roleByte = BLE_LE_ROLE_IDS[rec.le_role] ?? 0x00;
+  parts.push(new Uint8Array([2, 0x1C, roleByte]));
+
+  // AD Type 0x09: Complete Local Name
+  if (rec.name) {
+    const nb = textEnc.encode(String(rec.name).trim());
+    if (nb.length) parts.push(concatBytes(new Uint8Array([nb.length + 1, 0x09]), nb));
+  }
+
+  // AD Type 0x10: Security Manager TK Value (16 bytes)
+  if (rec.tk_hex) {
+    const tk = parseHex(rec.tk_hex);
+    if (tk.length === 16) parts.push(concatBytes(new Uint8Array([17, 0x10]), tk));
+  }
+  return concatBytes(...parts);
+}
+
+export function decodeBleOob(bytes) {
+  const out = { mac: '', addr_type: 'public', le_role: 'peripheral_only', name: '', tk_hex: '' };
+  if (!bytes || !bytes.length) return out;
+  let pos = 0;
+  while (pos < bytes.length) {
+    const len = bytes[pos++];
+    if (!len || pos + len > bytes.length) break;
+    const adType = bytes[pos];
+    const data = bytes.slice(pos + 1, pos + len);
+    pos += len;
+    if (adType === 0x1B && data.length >= 7) {
+      const macRev = Array.from(data.slice(0, 6)).reverse().map((b) => b.toString(16).toUpperCase().padStart(2, '0'));
+      out.mac = macRev.join(':');
+      out.addr_type = data[6] === 0x01 ? 'random' : 'public';
+    } else if (adType === 0x1C && data.length >= 1) {
+      out.le_role = BLE_LE_ROLES[data[0]] || `0x${data[0].toString(16)}`;
+    } else if ((adType === 0x09 || adType === 0x08) && data.length) {
+      out.name = textDec.decode(data);
+    } else if (adType === 0x10 && data.length) {
+      out.tk_hex = fmtHex(data);
+    }
+  }
+  return out;
+}
+
+export const SOCIAL_PLATFORMS = {
+  github: { label: 'GitHub', prefix: 'https://github.com/' },
+  instagram: { label: 'Instagram', prefix: 'https://instagram.com/' },
+  x: { label: 'X / Twitter', prefix: 'https://x.com/' },
+  linkedin: { label: 'LinkedIn', prefix: 'https://linkedin.com/in/' },
+  youtube: { label: 'YouTube', prefix: 'https://youtube.com/@' },
+  tiktok: { label: 'TikTok', prefix: 'https://tiktok.com/@' },
+  bluesky: { label: 'Bluesky', prefix: 'https://bsky.app/profile/' },
+  facebook: { label: 'Facebook', prefix: 'https://facebook.com/' },
+  telegram: { label: 'Telegram', prefix: 'https://t.me/' },
+  reddit: { label: 'Reddit', prefix: 'https://reddit.com/u/' },
+  discord: { label: 'Discord Invite', prefix: 'https://discord.gg/' },
+};
+
+export function buildSocialUri(platform = 'github', handle = '') {
+  const clean = String(handle || '').trim().replace(/^@+/, '');
+  if (/^https?:\/\//i.test(clean)) return clean;
+  const spec = SOCIAL_PLATFORMS[platform] || SOCIAL_PLATFORMS.github;
+  return `${spec.prefix}${clean}`;
+}
+
+export const CRYPTO_NETWORKS = {
+  bitcoin: { label: 'Bitcoin (BTC)', scheme: 'bitcoin', amountKey: 'amount' },
+  ethereum: { label: 'Ethereum (ETH)', scheme: 'ethereum', amountKey: 'value' },
+  solana: { label: 'Solana (SOL)', scheme: 'solana', amountKey: 'amount' },
+  litecoin: { label: 'Litecoin (LTC)', scheme: 'litecoin', amountKey: 'amount' },
+};
+
+export function buildCryptoUri(network = 'bitcoin', address = '', amount = '', label = '') {
+  const net = CRYPTO_NETWORKS[network] || CRYPTO_NETWORKS.bitcoin;
+  const addr = String(address || '').trim();
+  const params = new URLSearchParams();
+  if (String(amount || '').trim()) params.set(net.amountKey, String(amount).trim());
+  if (String(label || '').trim()) params.set('label', String(label).trim());
+  const qs = params.toString();
+  return `${net.scheme}:${addr}${qs ? '?' + qs : ''}`;
+}
+
+export const SEARCH_ENGINES = {
+  google: { label: 'Google', prefix: 'https://www.google.com/search?q=' },
+  duckduckgo: { label: 'DuckDuckGo', prefix: 'https://duckduckgo.com/?q=' },
+  bing: { label: 'Bing', prefix: 'https://www.bing.com/search?q=' },
+  wikipedia: { label: 'Wikipedia', prefix: 'https://en.wikipedia.org/wiki/Special:Search?search=' },
+  youtube: { label: 'YouTube', prefix: 'https://www.youtube.com/results?search_query=' },
+};
+
+export function buildSearchUri(engine = 'google', query = '') {
+  const spec = SEARCH_ENGINES[engine] || SEARCH_ENGINES.google;
+  return `${spec.prefix}${encodeURIComponent(String(query || '').trim())}`;
+}
+
+export function buildWifiDppUri(rec) {
+  const raw = String(rec.raw_dpp || '').trim();
+  if (raw && /^DPP:/i.test(raw)) return raw;
+  const parts = [];
+  if (rec.channel) parts.push(`C:${String(rec.channel).trim()}`);
+  if (rec.mac) parts.push(`M:${String(rec.mac).replace(/[^0-9a-fA-F]/g, '').toUpperCase()}`);
+  if (rec.info) parts.push(`I:${String(rec.info).trim()}`);
+  if (rec.pubkey) parts.push(`K:${String(rec.pubkey).trim()}`);
+  return `DPP:${parts.join(';')};;`;
+}
+
+export function parseWifiDppUri(uri) {
+  const out = { channel: '', mac: '', info: '', pubkey: '', raw_dpp: uri };
+  const body = String(uri || '').replace(/^DPP:/i, '').replace(/;;$/, '');
+  for (const seg of body.split(';')) {
+    const idx = seg.indexOf(':');
+    if (idx < 0) continue;
+    const k = seg.slice(0, idx).toUpperCase();
+    const v = seg.slice(idx + 1);
+    if (k === 'C') out.channel = v;
+    else if (k === 'M') out.mac = v;
+    else if (k === 'I') out.info = v;
+    else if (k === 'K') out.pubkey = v;
+  }
+  return out;
+}
+
+export function buildTotpUri(rec) {
+  const issuer = String(rec.issuer || '').trim();
+  const account = String(rec.account || 'user@example.com').trim();
+  const secret = String(rec.secret || '').replace(/\s+/g, '').toUpperCase();
+  const digits = String(rec.digits || '6').trim();
+  const period = String(rec.period || '30').trim();
+  const label = issuer ? `${encodeURIComponent(issuer)}:${encodeURIComponent(account)}` : encodeURIComponent(account);
+  const params = new URLSearchParams();
+  if (secret) params.set('secret', secret);
+  if (issuer) params.set('issuer', issuer);
+  if (digits && digits !== '6') params.set('digits', digits);
+  if (period && period !== '30') params.set('period', period);
+  return `otpauth://totp/${label}?${params.toString()}`;
+}
+
+export function parseTotpUri(uri) {
+  const withoutScheme = String(uri || '').replace(/^otpauth:\/\/(totp|hotp)\//i, '');
+  const [labelPart, q = ''] = withoutScheme.split('?');
+  const decodedLabel = decodeURIComponent(labelPart || '');
+  const sp = new URLSearchParams(q);
+  let issuer = sp.get('issuer') || '';
+  let account = decodedLabel;
+  if (decodedLabel.includes(':')) {
+    const idx = decodedLabel.indexOf(':');
+    if (!issuer) issuer = decodedLabel.slice(0, idx);
+    account = decodedLabel.slice(idx + 1);
+  }
+  return {
+    issuer,
+    account,
+    secret: sp.get('secret') || '',
+    digits: sp.get('digits') || '6',
+    period: sp.get('period') || '30',
+  };
+}
+
+function encodeUtf16LeLen(str) {
+  const s = String(str || '');
+  const bytes = new Uint8Array(s.length * 2);
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    bytes[i * 2] = code & 0xFF;
+    bytes[i * 2 + 1] = (code >>> 8) & 0xFF;
+  }
+  return concatBytes(new Uint8Array([(bytes.length >>> 8) & 0xFF, bytes.length & 0xFF]), bytes);
+}
+
+function readUtf16LeLen(bytes, off) {
+  if (off + 2 > bytes.length) return { str: '', next: bytes.length };
+  const len = (bytes[off] << 8) | bytes[off + 1];
+  const start = off + 2;
+  const end = Math.min(bytes.length, start + len);
+  let str = '';
+  for (let i = start; i + 1 < end; i += 2) {
+    str += String.fromCharCode(bytes[i] | (bytes[i + 1] << 8));
+  }
+  return { str, next: end };
+}
+
+export function encodeWindowsLaunchApp(rec) {
+  const platform = String(rec.platform || 'Windows').trim();
+  const appId = String(rec.app_id || '').trim();
+  const args = String(rec.args || '').trim();
+  return concatBytes(
+    new Uint8Array([0x00, 0x01]), // 1 platform-app pair
+    encodeUtf16LeLen(platform),
+    encodeUtf16LeLen(appId),
+    encodeUtf16LeLen(args),
+  );
+}
+
+export function decodeWindowsLaunchApp(bytes) {
+  const out = { platform: 'Windows', app_id: '', args: '' };
+  if (!bytes || bytes.length < 4) return out;
+  const count = (bytes[0] << 8) | bytes[1];
+  let off = 2;
+  if (count >= 1) {
+    const p = readUtf16LeLen(bytes, off); out.platform = p.str; off = p.next;
+    const a = readUtf16LeLen(bytes, off); out.app_id = a.str; off = a.next;
+  }
+  if (off + 2 <= bytes.length) {
+    const ar = readUtf16LeLen(bytes, off); out.args = ar.str;
+  }
+  return out;
+}
+
+export function encodeHandoverSelect(rec) {
+  const verStr = String(rec.version || '1.3');
+  const [maj = 1, min = 3] = verStr.split('.').map((x) => Number(x) || 0);
+  const verByte = ((maj & 0x0F) << 4) | (min & 0x0F);
+  const carrierRefs = String(rec.carrier_refs || '0').split(',').map((s) => s.trim()).filter(Boolean);
+  const cps = Number(rec.cps ?? 1) & 0x03; // 0=Inactive, 1=Active, 2=Activating, 3=Unknown
+  const acRecs = carrierRefs.map((ref) => {
+    const refBytes = textEnc.encode(ref);
+    const payload = concatBytes(new Uint8Array([cps, refBytes.length]), refBytes, new Uint8Array([0x00]));
+    return { tnf: TNF_WELL_KNOWN, typeBytes: textEnc.encode('ac'), payload };
+  });
+  return concatBytes(new Uint8Array([verByte]), encodeRawNdefMessage(acRecs));
+}
+
+export function encodeRtdSignature(rec) {
+  const ver = Number(rec.version ?? 1) & 0xFF;
+  const sigType = Number(rec.sig_type_id ?? 10) & 0xFF; // 10 = ECDSA-P256
+  const sigBytes = rec.sig_hex ? parseHex(rec.sig_hex) : new Uint8Array(0);
+  return concatBytes(
+    new Uint8Array([ver, sigType, (sigBytes.length >>> 8) & 0xFF, sigBytes.length & 0xFF]),
+    sigBytes,
+    new Uint8Array([0x00, 0x00]), // certFormat=0, certCount=0
+  );
 }

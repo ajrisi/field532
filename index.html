@@ -57,7 +57,7 @@
 <!-- TABS -->
 <div class="tabs">
   <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags, MIFARE Classic 1K/4K, DESFire, EMV, FeliCa, FIDO2, OpenPGP, PIV, ePassport, HID SEOS, Calypso, and MIFARE Plus with bit-level Memory Explorer.">Read</button>
-  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 16 NFC Forum NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 31 NFC Forum NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
   <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
   <button class="tab" :class="tab==='hooks' && 'active'" @click="tab='hooks'" title="Map NFC Tag UIDs to GET or POST webhooks with full tag JSON payload, sorting, and Save/Load config.">Hooks <span class="pill" :class="hooks.active ? 'pill-green' : 'pill-gray'" x-show="hooks.active || hooks.entries.length" x-text="hooks.active ? 'ON' : hooks.entries.length" style="margin-left:4px"></span></button>
@@ -700,7 +700,7 @@
   <!-- ==================== WRITE TAB ==================== -->
   <div x-show="tab==='write'">
     <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('write-tab')" @keydown.enter="openReadmeTab('write-tab')" title="Open Write Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
-      <b>Build &amp; Write Tags:</b> Compose any combination of all 16 NFC Forum NDEF record types (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
+      <b>Build &amp; Write Tags:</b> Compose any combination of all 31 NFC Forum NDEF record types (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
     </div>
     <div class="card">
       <h3>
@@ -1721,7 +1721,7 @@
 
   <!-- ==================== HOOKS TAB ==================== -->
   <section x-show="tab==='hooks'">
-    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" @keydown.enter="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" title="Open Hooks &amp; Automation documentation in README" style="margin-bottom:12px;font-size:12.5px">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('hooks-tab')" @keydown.enter="openReadmeTab('hooks-tab')" title="Open Hooks Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
       <b>Tag UID Webhooks:</b> Bind NFC Tag UIDs (or <code>*</code> for any tag) to HTTP <code>POST</code> or <code>GET</code> webhooks. For <code>POST</code>, the complete tag JSON is sent as the request body. For <code>GET</code>, any <code>{tag_data}</code> placeholder in the URL is replaced with URL-encoded complete tag JSON (and <code>{uid}</code> with the tag UID). Hooks persist automatically in browser storage and can be exported/imported as JSON.
     </div>
 
@@ -1848,8 +1848,8 @@
     <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" @keydown.enter="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" title="Open Labs Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, hidden post-<code>0xFE</code> storage, 2-unit air-gapped file transfer, offline MIFARE key scanning, sealed evidence bundles, and RF margin profiling. Click any tool below to expand.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click.stop="setAllLabs(true)" title="Expand all 26 Lab tools.">Expand All</button>
-        <button class="btn-sm" @click.stop="setAllLabs(false)" title="Collapse all 26 Lab tools.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllLabs(true)" title="Expand all 27 Lab tools.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllLabs(false)" title="Collapse all 27 Lab tools.">Collapse All</button>
       </div>
     </div>
 
@@ -3023,6 +3023,7 @@
           </select>
         </div>
         <div class="field"><label class="tip-label" :title="fieldTip('uri','uri')">URL / URI</label><input type="text" x-model="draft.uri" :title="fieldTip('uri','uri')" placeholder="example.com"></div>
+        <div class="muted" style="font-size:11.5px;margin-top:-2px">Tip: To cross-reference another record in this NDEF message, select <code>(none / custom scheme)</code> and enter <code>cid:&lt;record-id&gt;</code> matching that record's Optional NDEF Record ID.</div>
       </div>
     </template>
 
@@ -3137,6 +3138,191 @@
       </div>
     </template>
 
+    <template x-if="draft.kind === 'ble_oob'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('ble_oob','mac')">BLE Device Address (MAC)</label><input type="text" x-model="draft.mac" :title="fieldTip('ble_oob','mac')" placeholder="AA:BB:CC:DD:EE:FF" class="mono"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('ble_oob','addr_type')">Address Type</label>
+            <select x-model="draft.addr_type" :title="fieldTip('ble_oob','addr_type')">
+              <option value="public">Public (0x00)</option>
+              <option value="random">Random (0x01)</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('ble_oob','le_role')">LE Role</label>
+            <select x-model="draft.le_role" :title="fieldTip('ble_oob','le_role')">
+              <option value="peripheral_only">Peripheral Only (0x00)</option>
+              <option value="central_only">Central Only (0x01)</option>
+              <option value="peripheral_preferred">Peripheral Preferred (0x02)</option>
+              <option value="central_preferred">Central Preferred (0x03)</option>
+            </select>
+          </div>
+          <div class="field"><label class="tip-label" :title="fieldTip('ble_oob','name')">Device Name (optional)</label><input type="text" x-model="draft.name" :title="fieldTip('ble_oob','name')" placeholder="Sensor-BLE"></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('ble_oob','tk_hex')">Security Manager TK (16B / 32 hex chars, optional)</label><input type="text" x-model="draft.tk_hex" :title="fieldTip('ble_oob','tk_hex')" class="mono" placeholder="Leave blank if none"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'address'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('address','address')">Street Address</label><input type="text" x-model="draft.address" :title="fieldTip('address','address')" placeholder="1600 Amphitheatre Parkway, Mountain View, CA"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'social'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('social','platform')">Social Platform</label>
+          <select x-model="draft.platform" :title="fieldTip('social','platform')">
+            <option value="github">GitHub (github.com/)</option>
+            <option value="instagram">Instagram (instagram.com/)</option>
+            <option value="x">X / Twitter (x.com/)</option>
+            <option value="linkedin">LinkedIn (linkedin.com/in/)</option>
+            <option value="youtube">YouTube (youtube.com/@)</option>
+            <option value="tiktok">TikTok (tiktok.com/@)</option>
+            <option value="bluesky">Bluesky (bsky.app/profile/)</option>
+            <option value="facebook">Facebook (facebook.com/)</option>
+            <option value="telegram">Telegram (t.me/)</option>
+            <option value="reddit">Reddit (reddit.com/u/)</option>
+            <option value="discord">Discord Invite (discord.gg/)</option>
+          </select>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('social','handle')">Username / Handle</label><input type="text" x-model="draft.handle" :title="fieldTip('social','handle')" placeholder="octocat"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'facetime'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('facetime','mode')">FaceTime Mode</label>
+          <select x-model="draft.mode" :title="fieldTip('facetime','mode')">
+            <option value="video">FaceTime Video (facetime://)</option>
+            <option value="audio">FaceTime Audio (facetime-audio://)</option>
+          </select>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('facetime','target')">Phone Number or Apple ID</label><input type="text" x-model="draft.target" :title="fieldTip('facetime','target')" placeholder="+15551234567 or user@icloud.com"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'shortcut'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('shortcut','name')">Apple Shortcut Name</label><input type="text" x-model="draft.name" :title="fieldTip('shortcut','name')" placeholder="Morning Routine"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('shortcut','input')">Optional Text Input</label><input type="text" x-model="draft.input" :title="fieldTip('shortcut','input')" placeholder="Leave blank if none"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'crypto_uri'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('crypto_uri','network')">Cryptocurrency Network</label>
+          <select x-model="draft.network" :title="fieldTip('crypto_uri','network')">
+            <option value="bitcoin">Bitcoin (BTC - bitcoin:)</option>
+            <option value="ethereum">Ethereum (ETH - ethereum:)</option>
+            <option value="solana">Solana (SOL - solana:)</option>
+            <option value="litecoin">Litecoin (LTC - litecoin:)</option>
+          </select>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('crypto_uri','address')">Wallet Address</label><input type="text" x-model="draft.address" :title="fieldTip('crypto_uri','address')" class="mono" placeholder="bc1q... / 0x... / Solana pubkey"></div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('crypto_uri','amount')">Amount (optional)</label><input type="text" x-model="draft.amount" :title="fieldTip('crypto_uri','amount')" class="mono" placeholder="0.001"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('crypto_uri','label')">Label (optional)</label><input type="text" x-model="draft.label" :title="fieldTip('crypto_uri','label')" placeholder="Coffee Tip"></div>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'search'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('search','engine')">Search Engine</label>
+          <select x-model="draft.engine" :title="fieldTip('search','engine')">
+            <option value="google">Google</option>
+            <option value="duckduckgo">DuckDuckGo</option>
+            <option value="bing">Bing</option>
+            <option value="wikipedia">Wikipedia</option>
+            <option value="youtube">YouTube</option>
+          </select>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('search','query')">Search Query</label><input type="text" x-model="draft.query" :title="fieldTip('search','query')" placeholder="PN532 NFC datasheet"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'totp'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('totp','issuer')">Issuer</label><input type="text" x-model="draft.issuer" :title="fieldTip('totp','issuer')" placeholder="GitHub"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('totp','account')">Account</label><input type="text" x-model="draft.account" :title="fieldTip('totp','account')" placeholder="adam@example.com"></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('totp','secret')">Base32 Shared Secret</label><input type="text" x-model="draft.secret" :title="fieldTip('totp','secret')" class="mono" placeholder="JBSWY3DPEHPK3PXP"></div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('totp','digits')">Digits</label><select x-model="draft.digits" :title="fieldTip('totp','digits')"><option value="6">6 digits</option><option value="8">8 digits</option></select></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('totp','period')">Period (sec)</label><input type="text" x-model="draft.period" :title="fieldTip('totp','period')" class="mono" placeholder="30"></div>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'matter'">
+      <div>
+        <div class="field"><label class="tip-label" :title="fieldTip('matter','payload')">Matter Onboarding Code (MT:...)</label><input type="text" x-model="draft.payload" :title="fieldTip('matter','payload')" class="mono" placeholder="MT:Y.K9042C00KA0648G00"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'wifi_dpp'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('wifi_dpp','channel')">Channel List (C:, optional)</label><input type="text" x-model="draft.channel" :title="fieldTip('wifi_dpp','channel')" class="mono" placeholder="81/1"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('wifi_dpp','mac')">MAC Address (M:, optional)</label><input type="text" x-model="draft.mac" :title="fieldTip('wifi_dpp','mac')" class="mono" placeholder="AABBCCDDEEFF"></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('wifi_dpp','info')">Device Info (I:, optional)</label><input type="text" x-model="draft.info" :title="fieldTip('wifi_dpp','info')" placeholder="SmartSensor-v1"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('wifi_dpp','pubkey')">Bootstrapping Public Key (K:, Base64 DER)</label><textarea rows="2" x-model="draft.pubkey" :title="fieldTip('wifi_dpp','pubkey')" class="mono" placeholder="MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAC..."></textarea></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'ndpp'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('ndpp','product')">Product Name</label><input type="text" x-model="draft.product" :title="fieldTip('ndpp','product')" placeholder="EcoJacket Pro"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('ndpp','gtin')">GTIN / EAN</label><input type="text" x-model="draft.gtin" :title="fieldTip('ndpp','gtin')" class="mono" placeholder="01234567890128"></div>
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('ndpp','serial')">Serial / Batch</label><input type="text" x-model="draft.serial" :title="fieldTip('ndpp','serial')" class="mono" placeholder="SN-2026-0042"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('ndpp','materials')">Materials / Recycling</label><input type="text" x-model="draft.materials" :title="fieldTip('ndpp','materials')" placeholder="80% Recycled Polyester, 20% Cotton"></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('ndpp','url')">Passport URL (optional)</label><input type="text" x-model="draft.url" :title="fieldTip('ndpp','url')" placeholder="https://dpp.example/01234567890128"></div>
+        <div class="field"><label class="tip-label" :title="fieldTip('ndpp','notes')">Notes (optional)</label><input type="text" x-model="draft.notes" :title="fieldTip('ndpp','notes')" placeholder="Repairable; EU ESPR compliant"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'windows_launch'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('windows_launch','platform')">Platform</label><input type="text" x-model="draft.platform" :title="fieldTip('windows_launch','platform')" placeholder="Windows"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('windows_launch','app_id')">App ID / Package Family Name</label><input type="text" x-model="draft.app_id" :title="fieldTip('windows_launch','app_id')" class="mono" placeholder="Contoso.App_8wekyb3d8bbwe!App"></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('windows_launch','args')">Launch Arguments (optional)</label><input type="text" x-model="draft.args" :title="fieldTip('windows_launch','args')" placeholder="page=home"></div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'handover'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('handover','handover_type')">Handover Type</label><select x-model="draft.handover_type" :title="fieldTip('handover','handover_type')"><option value="Hs">Hs (Handover Select)</option><option value="Hr">Hr (Handover Request)</option></select></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('handover','version')">Spec Version</label><input type="text" x-model="draft.version" :title="fieldTip('handover','version')" class="mono" placeholder="1.3"></div>
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('handover','carrier_refs')">Carrier Record ID(s)</label><input type="text" x-model="draft.carrier_refs" :title="fieldTip('handover','carrier_refs')" class="mono" placeholder="0"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('handover','cps')">Carrier Power State</label><select x-model="draft.cps" :title="fieldTip('handover','cps')"><option value="0">0 - Inactive</option><option value="1">1 - Active</option><option value="2">2 - Activating</option><option value="3">3 - Unknown</option></select></div>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:-2px">Cross-reference note: Place this <code>Hs</code> record <b>first</b> in your message and set the exact same ID (e.g. <code>bt0</code>) in each Bluetooth / Wi-Fi carrier record's <b>Optional NDEF Record ID</b> field.</div>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'signature'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('signature','version')">Signature RTD Version</label><select x-model="draft.version" :title="fieldTip('signature','version')"><option value="1">v1.0</option><option value="2">v2.0</option></select></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('signature','sig_type_id')">Signature Algorithm</label><select x-model="draft.sig_type_id" :title="fieldTip('signature','sig_type_id')"><option value="10">10 - ECDSA-P256</option><option value="5">5 - RSASSA-PSS-2048</option><option value="6">6 - RSASSA-PKCS1-v1_5-2048</option><option value="1">1 - RSASSA-PSS-1024</option></select></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('signature','sig_hex')">Signature Bytes (Hex)</label><textarea rows="2" x-model="draft.sig_hex" :title="fieldTip('signature','sig_hex')" class="mono" placeholder="DE AD BE EF ..."></textarea></div>
+      </div>
+    </template>
+
     <template x-if="draft.kind === 'aar'">
       <div>
         <div class="field"><label class="tip-label" :title="fieldTip('aar','package')">Android Package Name</label><input type="text" x-model="draft.package" :title="fieldTip('aar','package')" placeholder="com.spotify.music" class="mono"></div>
@@ -3219,7 +3405,15 @@
       </div>
     </template>
 
-    <div class="field" style="margin-top:8px"><label class="tip-label" :title="fieldTip(draft.kind,'id')">Optional NDEF Record ID</label><input type="text" x-model="draft.id" :title="fieldTip(draft.kind,'id')" placeholder="Leave blank unless needed" class="mono"></div>
+    <div style="margin-top:10px">
+      <label class="row tip-label" :title="fieldTip(draft.kind,'id')" style="font-size:12px;cursor:pointer;color:var(--muted)">
+        <input type="checkbox" x-model="draftShowId" @change="if (!draftShowId) draft.id = ''"> Optional NDEF Record ID
+      </label>
+      <div class="field" x-show="draftShowId" style="margin-top:6px">
+        <input type="text" x-model="draft.id" :title="fieldTip(draft.kind,'id')" placeholder="e.g. img1, bt0, wifi0" class="mono">
+        <div class="muted" style="font-size:11px;margin-top:3px">Sets the NDEF <code>IL</code> flag so other records can target this one via <code>cid:&lt;id&gt;</code> URI cross-references or Connection Handover (<code>Hs</code> -&gt; <code>ac</code>) carrier IDs.</div>
+      </div>
+    </div>
 
     <div class="row" style="justify-content:flex-end;margin-top:14px">
       <button @click="modalOpen=false">Cancel</button>
@@ -3286,7 +3480,7 @@
     <div x-show="helpModalTab==='guide'" style="font-size:13px;line-height:1.55">
       <ul class="md-list" style="margin-top:0">
         <li><b>Read:</b> Auto-Scan is on by default - tap any tag. Click any NDEF record card to expand full URLs, vCards, and raw bytes. Hover over any hex byte in the Memory Explorer to see its live bit-by-bit spec meaning (click to pin).</li>
-        <li><b>Write:</b> Pick from 16 NDEF record types, drag-reorder them, check capacity, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification (or use Batch Write for stacks of tags).</li>
+        <li><b>Write:</b> Pick from 31 NDEF record types, drag-reorder them, check capacity, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification (or use Batch Write for stacks of tags).</li>
         <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, manage MIFARE/DESFire/NTAG 424/BAC keys, or use the double-guarded Permanent Write Lock.</li>
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>

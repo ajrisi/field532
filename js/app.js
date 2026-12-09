@@ -138,6 +138,7 @@ window.pn532App = function () {
     modalOpen: false,
     editIdx: -1,
     draft: { kind: 'text' },
+    draftShowId: false,
     _recSeq: 1,
     batchWriteRunning: false,
     batchWriteCount: 0,
@@ -431,7 +432,21 @@ window.pn532App = function () {
       { kind: 'tel', icon: '📞', label: 'Phone', hint: 'tel: number' },
       { kind: 'sms', icon: '💬', label: 'SMS', hint: 'Number + message' },
       { kind: 'geo', icon: '📍', label: 'Location', hint: 'GPS lat/lon' },
-      { kind: 'bluetooth', icon: '🎧', label: 'Bluetooth', hint: 'OOB MAC pairing' },
+      { kind: 'address', icon: '🗺️', label: 'Street Address', hint: 'Maps geo:0,0?q=' },
+      { kind: 'bluetooth', icon: '🎧', label: 'Bluetooth Classic', hint: 'Classic OOB MAC' },
+      { kind: 'ble_oob', icon: '📡', label: 'Bluetooth LE OOB', hint: 'BLE AD pairing' },
+      { kind: 'social', icon: '👤', label: 'Social Profile', hint: 'GitHub, X, IG...' },
+      { kind: 'facetime', icon: '📹', label: 'FaceTime', hint: 'Video / Audio call' },
+      { kind: 'shortcut', icon: '⚡', label: 'Apple Shortcut', hint: 'shortcuts:// trigger' },
+      { kind: 'crypto_uri', icon: '🪙', label: 'Crypto Payment', hint: 'BTC / ETH / SOL / LTC' },
+      { kind: 'search', icon: '🔎', label: 'Web Search', hint: 'Google / DDG / Wiki' },
+      { kind: 'totp', icon: '🔑', label: 'TOTP / 2FA Seed', hint: 'otpauth://totp/' },
+      { kind: 'matter', icon: '🏠', label: 'Matter Setup', hint: 'MT:... smart home' },
+      { kind: 'wifi_dpp', icon: '📶', label: 'Wi-Fi Easy Connect', hint: 'DPP:... onboarding' },
+      { kind: 'ndpp', icon: '♻️', label: 'Product Passport', hint: 'text/ndpp JSON' },
+      { kind: 'windows_launch', icon: '🪟', label: 'Windows LaunchApp', hint: 'Win Store / App' },
+      { kind: 'handover', icon: '🤝', label: 'Handover Select', hint: 'RTD Hs / Hr' },
+      { kind: 'signature', icon: '✍️', label: 'NFC Signature', hint: 'RTD Sig' },
       { kind: 'aar', icon: '📱', label: 'Launch App', hint: 'Android AAR' },
       { kind: 'mime', icon: '📄', label: 'MIME / File', hint: 'JSON, binary, file' },
       { kind: 'external', icon: '🧩', label: 'External', hint: 'domain:type' },
@@ -847,7 +862,19 @@ window.pn532App = function () {
       else if (r.kind === 'tel') { add('Number', r.number); }
       else if (r.kind === 'sms') { add('Number', r.number); add('Message', r.body); }
       else if (r.kind === 'geo') { add('Latitude', r.lat); add('Longitude', r.lon); add('Query', r.query); }
+      else if (r.kind === 'address') { add('Street Address', r.address); add('Full URI', r.full_uri); }
       else if (r.kind === 'bluetooth') { add('MAC Address', r.mac); add('Device Name', r.name); add('Class of Device', r.cod); }
+      else if (r.kind === 'ble_oob') { add('BLE Address', r.mac); add('Address Type', r.addr_type); add('LE Role', r.le_role); add('Device Name', r.name); add('Security Manager TK', r.tk_hex); }
+      else if (r.kind === 'facetime') { add('Mode', r.mode === 'audio' ? 'FaceTime Audio' : 'FaceTime Video'); add('Target', r.target); add('Full URI', r.full_uri); }
+      else if (r.kind === 'shortcut') { add('Shortcut Name', r.name); add('Input Text', r.input); add('Full URI', r.full_uri); }
+      else if (r.kind === 'crypto_uri') { add('Network', (r.network || '').toUpperCase()); add('Address', r.address); add('Amount', r.amount); add('Label', r.label); add('Full URI', r.full_uri); }
+      else if (r.kind === 'social') { add('Platform', r.platform); add('Handle', r.handle); }
+      else if (r.kind === 'search') { add('Engine', r.engine); add('Query', r.query); }
+      else if (r.kind === 'matter') { add('Matter Payload', r.payload); add('Full URI', r.full_uri); }
+      else if (r.kind === 'wifi_dpp') { add('Channel', r.channel); add('MAC', r.mac); add('Info', r.info); add('Public Key', r.pubkey); add('Full URI', r.full_uri); }
+      else if (r.kind === 'totp') { add('Issuer', r.issuer); add('Account', r.account); add('Secret (Base32)', r.secret); add('Digits', r.digits); add('Period (s)', r.period); add('Full URI', r.full_uri); }
+      else if (r.kind === 'windows_launch') { add('Platform', r.platform); add('App ID', r.app_id); add('Arguments', r.args); }
+      else if (r.kind === 'ndpp') { add('Product', r.product); add('GTIN', r.gtin); add('Serial', r.serial); add('Materials', r.materials); add('URL', r.url); add('Notes', r.notes); }
       else if (r.kind === 'aar') { add('Android Package', r.package); }
       else if (r.kind === 'mime') { add('MIME Type', r.mime_type); add('Payload', r.payload); }
       else if (r.kind === 'external') { add('External Type', r.ext_type); add('Payload', r.payload); }
@@ -1057,7 +1084,21 @@ window.pn532App = function () {
       if (r.kind === 'tel') return `tel:${r.number || ''}`;
       if (r.kind === 'sms') return `sms:${r.number || ''} ${r.body || ''}`;
       if (r.kind === 'geo') return `geo:${r.lat || ''},${r.lon || ''}`;
+      if (r.kind === 'address') return `Address: ${r.address || ''}`;
       if (r.kind === 'bluetooth') return `${r.name || 'BT'} (${r.mac || ''})`;
+      if (r.kind === 'ble_oob') return `${r.name || 'BLE'} (${r.mac || ''}, ${r.addr_type || 'public'})`;
+      if (r.kind === 'social') return `${r.platform || 'social'}: ${r.handle || ''}`;
+      if (r.kind === 'facetime') return `${r.mode === 'audio' ? 'facetime-audio://' : 'facetime://'}${r.target || ''}`;
+      if (r.kind === 'shortcut') return `Shortcut: ${r.name || ''}${r.input ? ` (${r.input})` : ''}`;
+      if (r.kind === 'crypto_uri') return `${(r.network || 'bitcoin').toUpperCase()}: ${r.address || ''}${r.amount ? ` (${r.amount})` : ''}`;
+      if (r.kind === 'search') return `Search (${r.engine || 'google'}): ${r.query || ''}`;
+      if (r.kind === 'matter') return `Matter: ${r.payload || ''}`;
+      if (r.kind === 'wifi_dpp') return `Wi-Fi DPP${r.mac ? ' (' + r.mac + ')' : ''}`;
+      if (r.kind === 'totp') return `TOTP: ${r.issuer ? r.issuer + ':' : ''}${r.account || ''}`;
+      if (r.kind === 'windows_launch') return `WinApp: ${r.app_id || ''}`;
+      if (r.kind === 'ndpp') return `DPP: ${r.product || r.gtin || 'Product Passport'}`;
+      if (r.kind === 'handover') return `Handover ${r.handover_type || 'Hs'} v${r.version || '1.3'} (${r.carrier_refs || '0'})`;
+      if (r.kind === 'signature') return `Signature v${r.version || 1} (type ${r.sig_type_id || 10})`;
       if (r.kind === 'aar') return r.package || '';
       if (r.kind === 'mime') return `${r.mime_type || ''}: ${(r.payload || '').slice(0, 60)}`;
       if (r.kind === 'external') return `${r.ext_type || ''}: ${(r.payload || '').slice(0, 60)}`;
@@ -1079,7 +1120,21 @@ window.pn532App = function () {
         tel: { kind: 'tel', number: '', id: '' },
         sms: { kind: 'sms', number: '', body: '', id: '' },
         geo: { kind: 'geo', lat: '', lon: '', query: '', id: '' },
+        address: { kind: 'address', address: '', id: '' },
         bluetooth: { kind: 'bluetooth', mac: '', name: '', cod: '', id: '' },
+        ble_oob: { kind: 'ble_oob', mac: '', addr_type: 'public', le_role: 'peripheral_only', name: '', tk_hex: '', id: '' },
+        social: { kind: 'social', platform: 'github', handle: '', id: '' },
+        facetime: { kind: 'facetime', mode: 'video', target: '', id: '' },
+        shortcut: { kind: 'shortcut', name: '', input: '', id: '' },
+        crypto_uri: { kind: 'crypto_uri', network: 'bitcoin', address: '', amount: '', label: '', id: '' },
+        search: { kind: 'search', engine: 'google', query: '', id: '' },
+        totp: { kind: 'totp', issuer: '', account: '', secret: '', digits: '6', period: '30', id: '' },
+        matter: { kind: 'matter', payload: 'MT:', id: '' },
+        wifi_dpp: { kind: 'wifi_dpp', channel: '', mac: '', info: '', pubkey: '', id: '' },
+        ndpp: { kind: 'ndpp', product: '', gtin: '', serial: '', materials: '', url: '', notes: '', id: '' },
+        windows_launch: { kind: 'windows_launch', platform: 'Windows', app_id: '', args: '', id: '' },
+        handover: { kind: 'handover', handover_type: 'Hs', version: '1.3', carrier_refs: '0', cps: '1', id: '' },
+        signature: { kind: 'signature', version: '1', sig_type_id: '10', sig_hex: '', id: '' },
         aar: { kind: 'aar', package: '', id: '' },
         mime: { kind: 'mime', mime_type: 'application/json', payload: '', as_hex: false, id: '' },
         external: { kind: 'external', ext_type: 'example.com:custom', payload: '', as_hex: false, id: '' },
@@ -1088,12 +1143,14 @@ window.pn532App = function () {
         raw: { kind: 'raw', tnf: 5, type_str: '', payload_hex: '', id: '' },
       };
       this.draft = { ...(defaults[kind] || defaults.raw) };
+      this.draftShowId = Boolean(this.draft.id);
       this.modalOpen = true;
     },
 
     openEditRecord(idx) {
       this.editIdx = idx;
       this.draft = { ...this.writeRecords[idx] };
+      this.draftShowId = Boolean(this.draft.id);
       this.modalOpen = true;
     },
 
