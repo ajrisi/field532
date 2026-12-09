@@ -75,7 +75,7 @@ self.addEventListener('fetch', (event) => {
           }
           return resp;
         })
-        .catch(() => cached);
+        .catch(() => cached || (event.request.mode === 'navigate' ? caches.match('./index.html') : undefined));
       return cached || networkFetch;
     }),
   );

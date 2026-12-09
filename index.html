@@ -98,7 +98,7 @@
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || tagDiff" :disabled="busy" title="Clear the current tag scan and reset the Read page back to empty for a fresh card.">Clear</button>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
-            <span x-text="busy ? 'Waiting / Scanning…' : 'Tap &amp; Read Tag'"></span>
+            <span x-text="busy ? 'Waiting / Scanning…' : 'Tap &amp; Read Tag'">Tap &amp; Read Tag</span>
           </button>
         </div>
       </h3>
@@ -527,7 +527,7 @@
 
             <template x-if="r.icon_data_url">
               <div style="margin:6px 0">
-                <img :src="r.icon_data_url" alt="Smart Poster Icon" style="max-width:64px;max-height:64px;border-radius:6px;border:1px solid var(--border)">
+                <img :src="r.icon_data_url || undefined" alt="Smart Poster Icon" style="max-width:64px;max-height:64px;border-radius:6px;border:1px solid var(--border)">
               </div>
             </template>
 
@@ -1916,7 +1916,6 @@
         <div class="row" style="gap:8px;margin-bottom:10px">
           <button class="btn-primary" x-show="!keyScanRunning" @click="runKeyDictScan()" :disabled="!connected || busy || !activeKeyScanList().length" title="Start scanning the selected MIFARE Classic sectors against the active offline key list with live progress and HALT recovery.">▶ Start Offline Key Scan</button>
           <button class="btn-danger" x-show="keyScanRunning" @click="stopKeyScan()" title="Abort the key scan cleanly and restore PN532 retry configuration.">■ Stop Scan</button>
-          <button class="btn-sm btn-green" x-show="!keyScanRunning && keyScanResult && keyScanResult.found.length" @click="applyFoundKeysAndRead()" :disabled="!connected || busy" title="Add all discovered keys to Read custom keys, switch to the Read tab, and immediately read the card's unlocked data.">Switch to Read &amp; Read Card with Found Key(s) →</button>
           <button class="btn-sm" x-show="!keyScanRunning && keyScanResult && keyScanResult.uniqueKeys.length" @click="downloadKeyScanDic(keyScanResult.uniqueKeys, 'found-keys-' + (keyScanResult.uid || 'card').replace(/\s+/g, '') + '.dic', 'Found keys for ' + (keyScanResult.uid || 'card'))" title="Download the discovered keys as an offline .dic file.">Download Found (.dic)</button>
         </div>
 
@@ -1950,7 +1949,7 @@
                   </div>
                 </template>
               </div>
-              <button class="btn-green" @click="applyFoundKeysAndRead()" :disabled="!connected || busy" title="Pin all discovered key(s) into Read custom keys, switch to the Read tab, and immediately read the card.">Switch to Read &amp; Read Data Using All Found Key(s) →</button>
+              <button class="btn-green" @click="applyFoundKeysAndRead()" :disabled="!connected || busy" title="Pin all discovered key(s) into Read custom keys, switch to the Read tab, and immediately read the card.">Switch to Read &amp; Read Card with Found Key(s) →</button>
             </div>
           </template>
           <template x-if="keyScanResult && !keyScanResult.found.length">
@@ -2489,7 +2488,7 @@
         <span class="lab-toggle" x-text="labsOpen['lab_watchdog'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab_watchdog']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Continuously polls for an optional target UID (or any ISO 14443-A badge/tag) entering and leaving the reader pad, firing Web Audio chimes, clipboard UID copy, HTTP POST webhooks, or armed Lab #20 GPIO rules.</p>
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Continuously polls for an optional target UID (or any ISO 14443-A badge/tag) entering and leaving the reader pad, firing Web Audio chimes, clipboard UID copy, HTTP POST webhooks, or armed Lab #21 GPIO rules.</p>
         <div class="row" style="gap:8px;margin-bottom:6px">
           <input type="text" x-model="presenceUid" class="mono" style="flex:1" placeholder="Optional Target UID (empty = any tag)" title="Optional UID hex to watch (leave blank to track any ISO 14443-A tag/badge entering or leaving the pad).">
           <button class="btn-sm" :class="presenceRunning ? 'btn-danger' : 'btn-green'" @click="togglePresenceWatchdog()" :disabled="!connected" x-text="presenceRunning ? '■ Stop Watchdog' : '▶ Start Watchdog'" title="Start or stop continuous polling for badge/tag arrival and departure events (optionally firing chime, clipboard copy, webhook, or armed GPIO rule)."></button>
@@ -3043,7 +3042,9 @@
           <label class="tip-label" :title="fieldTip('smart_poster','icon')">Optional Icon Record (small image, e.g. PNG/GIF/SVG)</label>
           <div class="row" :title="fieldTip('smart_poster','icon')">
             <label class="btn btn-sm" style="margin:0" title="Upload a small image (PNG, GIF, or SVG) to embed as an NFC Forum Smart Poster icon record.">Upload Icon<input type="file" accept="image/*" @change="loadFileIntoSmartPosterIcon($event)" style="display:none"></label>
-            <img x-show="draft.icon_data_url" :src="draft.icon_data_url" alt="Icon" style="width:28px;height:28px;border-radius:4px;border:1px solid var(--border)">
+            <template x-if="draft.icon_data_url">
+              <img :src="draft.icon_data_url || undefined" alt="Icon" style="width:28px;height:28px;border-radius:4px;border:1px solid var(--border)">
+            </template>
             <span class="mono muted" style="font-size:11px" x-show="draft.icon_mime" x-text="draft.icon_mime"></span>
             <button class="btn-sm" x-show="draft.icon_hex" @click="draft.icon_hex=''; draft.icon_mime=''; draft.icon_data_url=''">Clear</button>
           </div>
@@ -3484,7 +3485,8 @@
         <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, manage MIFARE/DESFire/NTAG 424/BAC keys, or use the double-guarded Permanent Write Lock.</li>
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
-        <li><b>Hardware &amp; Labs:</b> Run the 12-point safe PN532 Health Check, verify Air-Gap Runtime Integrity, tune CIU registers/GPIO, and explore 26 RF, forensics, and 2-unit NFC-DEP labs.</li>
+        <li><b>Hooks:</b> Map Tag UIDs (or <code>*</code>) to HTTP <code>GET</code> (<code>{tag_data}</code>) or <code>POST</code> (complete tag JSON) webhooks with Enable/Disable, per-hook ON/OFF, sorting, and Save/Load config.</li>
+        <li><b>Hardware &amp; Labs:</b> Run the 12-point safe PN532 Health Check, verify Air-Gap Runtime Integrity, tune CIU registers/GPIO, and explore 27 RF, cryptographic keypair, forensics, and 2-unit NFC-DEP labs.</li>
       </ul>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Full README</button>
