@@ -508,3 +508,85 @@ export async function transmitRhythmBeacon(drv, patternKey = 'heartbeat', { unit
   }
   return { pattern: pat.name, pulses, cycles };
 }
+
+// =============================================================================
+// 7. TAG UID WEBHOOK ENGINE HELPERS (GET {tag_data} / POST Full Tag JSON)
+// =============================================================================
+
+export function normalizeHookUid(uidStr) {
+  const s = String(uidStr || '').trim();
+  if (s === '*') return '*';
+  return s.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+}
+
+export function buildTagHookRequest(hook, tagData) {
+  const method = String(hook.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST';
+  const rawUrl = String(hook.url || '').trim();
+  if (!rawUrl) throw new Error('Webhook URL is empty');
+  const jsonStr = JSON.stringify(tagData || {});
+  if (method === 'GET') {
+    const uidCompact = normalizeHookUid(tagData?.uid_compact || tagData?.uid || '');
+    const finalUrl = rawUrl
+      .replace(/\{tag_data\}/g, encodeURIComponent(jsonStr))
+      .replace(/\{uid\}/g, encodeURIComponent(uidCompact));
+    return {
+      url: finalUrl,
+      options: { method: 'GET' },
+    };
+  }
+  return {
+    url: rawUrl,
+    options: {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: jsonStr,
+    },
+  };
+}
+
+export function sortTagHooks(hooks, sortBy = 'url', sortDir = 'asc') {
+  const dir = sortDir === 'desc' ? -1 : 1;
+  return [...(hooks || [])].sort((a, b) => {
+    const av = String(a?.[sortBy] ?? '').toLowerCase();
+    const bv = String(b?.[sortBy] ?? '').toLowerCase();
+    return av.localeCompare(bv) * dir;
+  });
+}
+
+export function serializeHooksConfig(hooks) {
+  return JSON.stringify({
+    format: 'field532-hooks-v1',
+    exported_at: new Date().toISOString(),
+    hooks: (hooks || []).map((h) => ({
+      id: h.id || `hk_${Math.random().toString(36).slice(2, 9)}`,
+      uid: normalizeHookUid(h.uid),
+      label: String(h.label || '').trim(),
+      method: String(h.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST',
+      url: String(h.url || '').trim(),
+      enabled: h.enabled !== false,
+    })),
+  }, null, 2);
+}
+
+export function parseHooksConfig(jsonText) {
+  const parsed = JSON.parse(String(jsonText || ''));
+  const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.hooks) ? parsed.hooks : null);
+  if (!arr) throw new Error('Invalid hooks config file (expected JSON array or { hooks: [...] })');
+  const out = [];
+  for (const item of arr) {
+    const uid = normalizeHookUid(item?.uid);
+    const url = String(item?.url || '').trim();
+    if (!uid || !url) continue;
+    out.push({
+      id: String(item.id || `hk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`),
+      uid,
+      label: String(item.label || '').trim(),
+      method: String(item.method || 'POST').toUpperCase() === 'GET' ? 'GET' : 'POST',
+      url,
+      enabled: item.enabled !== false,
+      lastFiredAt: '',
+      lastStatus: '',
+    });
+  }
+  return out;
+}

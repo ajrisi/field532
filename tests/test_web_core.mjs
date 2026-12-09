@@ -3011,8 +3011,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.3, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.3');
+  it('enforces version 1.3.4, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.4');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 
@@ -3144,5 +3144,340 @@ describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', 
     const miniImp = importRawBinary(miniBuf, 'mini.mfd');
     assert.equal(miniImp.chip, 'MIFARE Classic Mini');
     assert.equal(miniImp.sectors.length, 5);
+  });
+});
+
+describe('Suite 21: Asymmetric Keypair, Signing, Encrypted Card & field532:crypto NDEF Lab', () => {
+  it('round-trips field532:crypto mixed with URI/Text NDEF records on NTAG215 and auto-recognizes SSH/PEM/JWK keys', async () => {
+    const kp = await import('../js/keypair_lab.js');
+
+    // 1. Generate Ed25519 & P-256 keypairs and verify auto-recognition of SSH + PEM formats
+    const ed = await kp.generateKeypair('ed25519', 'adam@field532');
+    assert.equal(ed.publicBytes.length, 32);
+    assert.equal(ed.privateBytes.length, 32);
+    assert.ok(ed.publicText.startsWith('ssh-ed25519 '));
+
+    const parsedEdPub = await kp.parseAnyKey(ed.publicText);
+    assert.equal(parsedEdPub.role, 'public');
+    assert.equal(parsedEdPub.alg, 'ed25519');
+    assert.equal(parsedEdPub.keyIdHex, ed.keyIdHex);
+    assert.equal(parsedEdPub.label, 'adam@field532');
+
+    const parsedEdPriv = await kp.parseAnyKey(ed.privateText);
+    assert.equal(parsedEdPriv.role, 'private');
+    assert.equal(parsedEdPriv.alg, 'ed25519');
+    assert.equal(parsedEdPriv.keyIdHex, ed.keyIdHex);
+
+    const p256 = await kp.generateKeypair('p256', 'p256@host');
+    const parsedP256Pub = await kp.parseAnyKey(p256.publicText);
+    assert.equal(parsedP256Pub.alg, 'p256');
+    assert.equal(parsedP256Pub.keyIdHex, p256.keyIdHex);
+
+    // 2. Mix field532:crypto Public Key record with standard URI + Text records on the SAME NTAG215 tag!
+    const pubRec = kp.buildPublicKeyCardRecord({ alg: 'ed25519', publicBytes: ed.publicBytes, label: 'adam@field532' });
+    const tag = new MockNTAG215();
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(tag));
+    const mgr = new TagManager(drv);
+
+    await mgr.writeNdef([
+      { kind: 'uri', prefix: 'https://', uri: 'field532.local' },
+      pubRec,
+      { kind: 'text', lang: 'en', text: 'Badge #42' },
+    ]);
+    const rd = await mgr.readTag();
+    assert.equal(rd.records.length, 3);
+    assert.equal(rd.records[0].kind, 'uri');
+    assert.equal(rd.records[1].kind, 'f532_crypto');
+    assert.equal(rd.records[1].type_str, 'field532:crypto');
+    assert.equal(rd.records[1].card_type, 'public_key');
+    assert.equal(rd.records[1].alg, 'ed25519');
+    assert.equal(rd.records[1].key_id, ed.keyIdHex);
+    assert.equal(rd.records[2].kind, 'text');
+    assert.equal(rd.records[2].text, 'Badge #42');
+  });
+
+  it('enforces Private Key card password protection and verifies keypair match, Signed, Key-Sealed (Priv->Pub), and Encrypted (Pub->Priv) flows', async () => {
+    const kp = await import('../js/keypair_lab.js');
+
+    const ed = await kp.generateKeypair('ed25519', 'primary');
+    const edOther = await kp.generateKeypair('ed25519', 'other');
+    const p256 = await kp.generateKeypair('p256', 'ec-pair');
+
+    // 1. Password-protected Private Key card round-trip through NDEF
+    const privRec = await kp.buildPrivateKeyCardRecord({
+      alg: 'ed25519', publicBytes: ed.publicBytes, privateBytes: ed.privateBytes,
+      label: 'primary', password: 'card-secret-password',
+    });
+    const ndefPriv = encodeRecords([privRec]);
+    const decPriv = decodeRecords(ndefPriv)[0];
+    assert.equal(decPriv.kind, 'f532_crypto');
+    assert.equal(decPriv.password_protected, true);
+
+    await assert.rejects(() => kp.unlockPrivateKeyCardRecord(decPriv.f532_crypto, ''), (e) => e.code === 'PASSWORD_REQUIRED');
+    await assert.rejects(() => kp.unlockPrivateKeyCardRecord(decPriv.f532_crypto, 'wrong-pwd'), (e) => e.code === 'INVALID_PASSWORD');
+    const unlocked = await kp.unlockPrivateKeyCardRecord(decPriv.f532_crypto, 'card-secret-password');
+    assert.equal(unlocked.keyIdHex, ed.keyIdHex);
+
+    // 2. Cryptographic Keypair Match (Ed25519)
+    const pubCard = decodeRecords(encodeRecords([kp.buildPublicKeyCardRecord({ alg: 'ed25519', publicBytes: ed.publicBytes })]))[0];
+    const pubObj = kp.parsePublicKeyCardRecord(pubCard.f532_crypto);
+    const matchOk = await kp.verifyKeypairMatch(unlocked, pubObj);
+    assert.equal(matchOk.matched, true);
+
+    const wrongPubObj = { role: 'public', alg: 'ed25519', algLabel: 'Ed25519', publicBytes: edOther.publicBytes, keyIdHex: edOther.keyIdHex };
+    const matchNo = await kp.verifyKeypairMatch(unlocked, wrongPubObj);
+    assert.equal(matchNo.matched, false);
+
+    // 3. Signed Data Card (Private signs -> Public verifies)
+    const sigRec = await kp.buildSignedDataCardRecord({
+      alg: 'ed25519', publicBytes: ed.publicBytes, privateBytes: ed.privateBytes,
+      message: 'Authorized Operator: Adam', label: 'sig1',
+    });
+    const decSig = decodeRecords(encodeRecords([sigRec]))[0];
+    const verOk = await kp.verifySignedDataCardRecord(decSig.f532_crypto, pubObj);
+    assert.equal(verOk.valid, true);
+    assert.equal(verOk.message, 'Authorized Operator: Adam');
+    const verWrong = await kp.verifySignedDataCardRecord(decSig.f532_crypto, wrongPubObj);
+    assert.equal(verWrong.valid, false);
+
+    // 4. Key-Sealed Data Card (Private encrypts + signs -> Public verifies & decodes)
+    const sealedRec = await kp.buildKeySealedCardRecord({
+      alg: 'ed25519', publicBytes: ed.publicBytes, privateBytes: ed.privateBytes,
+      message: 'Top-Secret Sealed Dispatch 532', label: 'seal1',
+    });
+    const decSealed = decodeRecords(encodeRecords([sealedRec]))[0];
+    // Raw hex must NOT contain plaintext ASCII
+    assert.ok(!new TextDecoder().decode(decSealed.f532_crypto.data).includes('Top-Secret'));
+    const openedOk = await kp.openKeySealedCardRecord(decSealed.f532_crypto, pubObj);
+    assert.equal(openedOk.valid, true);
+    assert.equal(openedOk.decrypted, true);
+    assert.equal(openedOk.message, 'Top-Secret Sealed Dispatch 532');
+    const openedWrong = await kp.openKeySealedCardRecord(decSealed.f532_crypto, wrongPubObj);
+    assert.equal(openedWrong.valid, false);
+    assert.equal(openedWrong.decrypted, false);
+
+    // 5. Confidential Encrypted Data Card (Public encrypts -> Private decrypts) on BOTH Ed25519 (birational map!) AND P-256!
+    const encEdRec = await kp.buildEncryptedDataCardRecord({
+      alg: 'ed25519', publicBytes: ed.publicBytes, message: 'Confidential via Ed25519->X25519!',
+    });
+    const decEncEd = decodeRecords(encodeRecords([encEdRec]))[0];
+    const decEdOk = await kp.decryptEncryptedDataCardRecord(decEncEd.f532_crypto, unlocked);
+    assert.equal(decEdOk.decrypted, true);
+    assert.equal(decEdOk.message, 'Confidential via Ed25519->X25519!');
+
+    const encP256Rec = await kp.buildEncryptedDataCardRecord({
+      alg: 'p256', publicBytes: p256.publicBytes, message: 'Confidential via ECDH P-256!',
+    });
+    const decEncP256 = decodeRecords(encodeRecords([encP256Rec]))[0];
+    const decP256Ok = await kp.decryptEncryptedDataCardRecord(decEncP256.f532_crypto, p256);
+    assert.equal(decP256Ok.decrypted, true);
+    assert.equal(decP256Ok.message, 'Confidential via ECDH P-256!');
+
+    // 6. Hidden Post-0xFE field532:crypto (0xF534) alongside a decoy URL on NTAG215
+    const hiddenTag = new MockNTAG215();
+    const hDrv = new PN532Driver();
+    await hDrv.connect(new MockPN532Transport(hiddenTag));
+    const hMgr = new TagManager(hDrv);
+    const hiddenBlob = kp.packHiddenF532Crypto(sealedRec);
+    await hMgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'decoy.example' }], {
+      hiddenMode: 'raw',
+      hiddenText: fmtHex(hiddenBlob),
+      hiddenAsHex: true,
+    });
+    const hRd = await hMgr.readTag();
+    assert.equal(hRd.records.length, 1);
+    assert.equal(hRd.records[0].full_uri, 'https://decoy.example');
+    assert.equal(hRd.hidden_data.detected, true);
+    assert.equal(hRd.hidden_data.hasCryptoCard, true);
+    const extracted = kp.extractF532CryptoRecordsFromTag(hRd);
+    assert.equal(extracted.length, 1);
+    assert.equal(extracted[0].hiddenPostFe, true);
+    const openedHidden = await kp.openKeySealedCardRecord(extracted[0].decoded, pubObj);
+    assert.equal(openedHidden.valid, true);
+    assert.equal(openedHidden.decrypted, true);
+    assert.equal(openedHidden.message, 'Top-Secret Sealed Dispatch 532');
+  });
+
+  it('builds GET {tag_data} and POST full-JSON tag webhook requests, sorts hooks, and round-trips hooks config JSON', async () => {
+    const ls = await import('../js/labs_strange.js');
+    const tagJson = { uid: '04 51 22 CC 32 03 89', uid_compact: '045122CC320389', chip: 'NTAG216', records: [{ kind: 'text', text: 'Hi' }] };
+
+    // GET replaces {tag_data} with URL-encoded complete tag JSON
+    const getReq = ls.buildTagHookRequest(
+      { uid: '045122CC320389', method: 'GET', url: 'https://hook.local/in?payload={tag_data}&u={uid}' },
+      tagJson,
+    );
+    assert.equal(getReq.options.method, 'GET');
+    assert.ok(getReq.url.includes(encodeURIComponent(JSON.stringify(tagJson))));
+    assert.ok(getReq.url.includes('u=045122CC320389'));
+
+    // POST sends complete tag JSON as body
+    const postReq = ls.buildTagHookRequest(
+      { uid: '045122CC320389', method: 'POST', url: 'https://hook.local/post' },
+      tagJson,
+    );
+    assert.equal(postReq.options.method, 'POST');
+    assert.equal(postReq.options.headers['Content-Type'], 'application/json');
+    assert.deepEqual(JSON.parse(postReq.options.body), tagJson);
+
+    // Sorting by URL & UID
+    const list = [
+      { id: '1', uid: '04BBBB', method: 'POST', url: 'https://z.local/b', label: 'Z' },
+      { id: '2', uid: '04AAAA', method: 'GET', url: 'https://a.local/a', label: 'A' },
+    ];
+    assert.equal(ls.sortTagHooks(list, 'url', 'asc')[0].id, '2');
+    assert.equal(ls.sortTagHooks(list, 'url', 'desc')[0].id, '1');
+    assert.equal(ls.sortTagHooks(list, 'uid', 'asc')[0].id, '2');
+
+    // Save/Load config JSON round-trip
+    const saved = ls.serializeHooksConfig(list);
+    const loaded = ls.parseHooksConfig(saved);
+    assert.equal(loaded.length, 2);
+    assert.equal(loaded[0].uid, '04BBBB');
+    assert.equal(loaded[1].method, 'GET');
+
+    // Edge cases: wildcard UID, per-hook enabled=false preservation, GET without placeholder, empty URL error, invalid JSON
+    assert.equal(ls.normalizeHookUid(' * '), '*');
+    assert.equal(ls.normalizeHookUid('04:51:22 cc 32-03-89'), '045122CC320389');
+    const plainGet = ls.buildTagHookRequest({ uid: '*', method: 'GET', url: 'https://hook.local/ping' }, tagJson);
+    assert.equal(plainGet.url, 'https://hook.local/ping');
+    assert.throws(() => ls.buildTagHookRequest({ uid: '*', method: 'POST', url: '   ' }, tagJson), /empty/);
+
+    const mixedList = [
+      { id: 'a', uid: '04 AA', method: 'GET', url: 'https://b.local/2', label: 'Beta', enabled: false },
+      { id: 'b', uid: '*', method: 'POST', url: 'https://a.local/1', label: 'Alpha', enabled: true },
+    ];
+    assert.equal(ls.sortTagHooks(mixedList, 'method', 'asc')[0].method, 'GET');
+    assert.equal(ls.sortTagHooks(mixedList, 'label', 'asc')[0].label, 'Alpha');
+    const rtMixed = ls.parseHooksConfig(ls.serializeHooksConfig(mixedList));
+    assert.equal(rtMixed[0].uid, '04AA');
+    assert.equal(rtMixed[0].enabled, false);
+    assert.equal(rtMixed[1].uid, '*');
+    assert.equal(rtMixed[1].enabled, true);
+    const fromArray = ls.parseHooksConfig(JSON.stringify([{ uid: '04CC', url: 'https://c.local', method: 'GET' }, { uid: '', url: 'https://skip' }]));
+    assert.equal(fromArray.length, 1);
+    assert.throws(() => ls.parseHooksConfig('{"not_hooks": 123}'), /Invalid hooks config/);
+  });
+
+  it('covers OpenSSH private key parser, P-384/X25519/RSA-2048, JWK/Hex formats, tamper detection & unprotected private key cards', async () => {
+    const kp = await import('../js/keypair_lab.js');
+    const { RECORD_DOCS } = await import('../js/ndefdocs.js');
+    assert.ok(RECORD_DOCS.f532_crypto && RECORD_DOCS.f532_crypto.fields.card_type);
+
+    // 1. Synthetic unencrypted OpenSSH private key (openssh-key-v1\0, ssh-ed25519) + encrypted rejection
+    const sshStr = (b) => {
+      const len = new Uint8Array([(b.length >>> 24) & 0xFF, (b.length >>> 16) & 0xFF, (b.length >>> 8) & 0xFF, b.length & 0xFF]);
+      return concatBytes(len, b);
+    };
+    const enc = new TextEncoder();
+    const ed = await kp.generateKeypair('ed25519', 'ssh-test');
+    const pubBlob = concatBytes(sshStr(enc.encode('ssh-ed25519')), sshStr(ed.publicBytes));
+    const check = new Uint8Array([0x12, 0x34, 0x56, 0x78]);
+    const privInner = concatBytes(
+      check, check,
+      sshStr(enc.encode('ssh-ed25519')),
+      sshStr(ed.publicBytes),
+      sshStr(concatBytes(ed.privateBytes, ed.publicBytes)),
+      sshStr(enc.encode('adam@linux')),
+    );
+    const opensshDer = concatBytes(
+      enc.encode('openssh-key-v1\0'),
+      sshStr(enc.encode('none')),
+      sshStr(enc.encode('none')),
+      sshStr(new Uint8Array(0)),
+      new Uint8Array([0, 0, 0, 1]),
+      sshStr(pubBlob),
+      sshStr(privInner),
+    );
+    const b64 = Buffer.from(opensshDer).toString('base64');
+    const opensshPem = `-----BEGIN OPENSSH PRIVATE KEY-----\n${b64}\n-----END OPENSSH PRIVATE KEY-----`;
+    const parsedOpenSsh = await kp.parseAnyKey(opensshPem);
+    assert.equal(parsedOpenSsh.role, 'private');
+    assert.equal(parsedOpenSsh.alg, 'ed25519');
+    assert.equal(parsedOpenSsh.keyIdHex, ed.keyIdHex);
+    assert.equal(parsedOpenSsh.label, 'adam@linux');
+
+    // Encrypted OpenSSH key must throw a clear message
+    const encOpenSshDer = concatBytes(
+      enc.encode('openssh-key-v1\0'),
+      sshStr(enc.encode('aes256-ctr')),
+      sshStr(enc.encode('bcrypt')),
+      sshStr(new Uint8Array(4)),
+      new Uint8Array([0, 0, 0, 1]),
+      sshStr(pubBlob),
+      sshStr(privInner),
+    );
+    const encOpenSshPem = `-----BEGIN OPENSSH PRIVATE KEY-----\n${Buffer.from(encOpenSshDer).toString('base64')}\n-----END OPENSSH PRIVATE KEY-----`;
+    await assert.rejects(() => kp.parseAnyKey(encOpenSshPem), /passphrase-encrypted/);
+
+    // 2. JWK & Raw Hex parsing + PEM SPKI formatting
+    const pubPem = kp.formatPublicKeyPem('ed25519', ed.publicBytes);
+    const parsedPemPub = await kp.parseAnyKey(pubPem);
+    assert.equal(parsedPemPub.keyIdHex, ed.keyIdHex);
+
+    const rawHexPriv = await kp.parseAnyKey(fmtHex(ed.privateBytes), { hintAlg: 'ed25519', hintRole: 'private' });
+    assert.equal(rawHexPriv.role, 'private');
+    assert.equal(rawHexPriv.keyIdHex, ed.keyIdHex);
+
+    const jwkPub = JSON.stringify({ kty: 'OKP', crv: 'Ed25519', x: Buffer.from(ed.publicBytes).toString('base64url'), kid: 'jwk-1' });
+    const parsedJwk = await kp.parseAnyKey(jwkPub);
+    assert.equal(parsedJwk.role, 'public');
+    assert.equal(parsedJwk.keyIdHex, ed.keyIdHex);
+    assert.equal(parsedJwk.label, 'jwk-1');
+
+    await assert.rejects(() => kp.parseAnyKey('not-a-valid-key'), /Unrecognized key format/);
+
+    // 3. X25519 keypair match + Pub->Priv encryption + tamper rejection
+    const xk = await kp.generateKeypair('x25519', 'x25519-test');
+    const xkOther = await kp.generateKeypair('x25519', 'x25519-other');
+    const xMatchOk = await kp.verifyKeypairMatch(xk, xk);
+    assert.equal(xMatchOk.matched, true);
+    const xMatchNo = await kp.verifyKeypairMatch(xk, xkOther);
+    assert.equal(xMatchNo.matched, false);
+
+    const xEncRec = await kp.buildEncryptedDataCardRecord({ alg: 'x25519', publicBytes: xk.publicBytes, message: 'X25519 Secret' });
+    const xDecRec = decodeRecords(encodeRecords([xEncRec]))[0];
+    const xDecOk = await kp.decryptEncryptedDataCardRecord(xDecRec.f532_crypto, xk);
+    assert.equal(xDecOk.decrypted, true);
+    assert.equal(xDecOk.message, 'X25519 Secret');
+    // Tamper ciphertext byte
+    const xTampered = new Uint8Array(xDecRec.f532_crypto.data);
+    xTampered[xTampered.length - 1] ^= 0xFF;
+    const xDecTampered = await kp.decryptEncryptedDataCardRecord({ ...xDecRec.f532_crypto, data: xTampered }, xk);
+    assert.equal(xDecTampered.decrypted, false);
+
+    // 4. P-384 & RSA-2048 end-to-end (sign, seal, encrypt, match)
+    const p384 = await kp.generateKeypair('p384', 'p384-test');
+    assert.equal((await kp.verifyKeypairMatch(p384, p384)).matched, true);
+    assert.equal((await kp.verifyKeypairMatch(p384, ed)).matched, false); // algorithm mismatch
+
+    const rsa = await kp.generateKeypair('rsa2048', 'rsa-test');
+    assert.equal((await kp.verifyKeypairMatch(rsa, rsa)).matched, true);
+    const rsaSigRec = await kp.buildSignedDataCardRecord({ alg: 'rsa2048', publicBytes: rsa.publicBytes, privateBytes: rsa.privateBytes, message: 'RSA Signed OK' });
+    const rsaSigDec = decodeRecords(encodeRecords([rsaSigRec]))[0];
+    const rsaSigVer = await kp.verifySignedDataCardRecord(rsaSigDec.f532_crypto, rsa);
+    assert.equal(rsaSigVer.valid, true);
+    assert.equal(rsaSigVer.message, 'RSA Signed OK');
+    // Tamper signed message byte
+    const rsaTampered = new Uint8Array(rsaSigDec.f532_crypto.data);
+    rsaTampered[rsaTampered.length - 1] ^= 0x01;
+    assert.equal((await kp.verifySignedDataCardRecord({ ...rsaSigDec.f532_crypto, data: rsaTampered }, rsa)).valid, false);
+
+    const rsaEncRec = await kp.buildEncryptedDataCardRecord({ alg: 'rsa2048', publicBytes: rsa.publicBytes, message: 'RSA-OAEP Secret' });
+    const rsaEncDec = decodeRecords(encodeRecords([rsaEncRec]))[0];
+    const rsaDecOk = await kp.decryptEncryptedDataCardRecord(rsaEncDec.f532_crypto, rsa);
+    assert.equal(rsaDecOk.decrypted, true);
+    assert.equal(rsaDecOk.message, 'RSA-OAEP Secret');
+
+    // 5. Unprotected Private Key card unlocks without password + malformed payload guard
+    const unprotPriv = await kp.buildPrivateKeyCardRecord({ alg: 'ed25519', publicBytes: ed.publicBytes, privateBytes: ed.privateBytes, password: '' });
+    const unprotDec = decodeRecords(encodeRecords([unprotPriv]))[0];
+    assert.equal(unprotDec.password_protected, false);
+    const unprotUnlocked = await kp.unlockPrivateKeyCardRecord(unprotDec.f532_crypto, '');
+    assert.equal(unprotUnlocked.keyIdHex, ed.keyIdHex);
+
+    assert.throws(() => kp.decodeF532CryptoPayload(new Uint8Array(8)), /shorter than 16-byte header/);
+    assert.deepEqual(kp.extractF532CryptoRecordsFromTag({ records: [] }), []);
   });
 });

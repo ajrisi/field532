@@ -1,6 +1,11 @@
 // Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All 15 NDEF Record Types)
 
 import { URI_PREFIXES, fmtHex, parseHex, concatBytes } from './constants.js';
+import {
+  F532_CRYPTO_NDEF_TYPE,
+  encodeF532CryptoPayload,
+  decodeF532CryptoPayload,
+} from './keypair_lab.js';
 
 export const TNF_EMPTY = 0x00;
 export const TNF_WELL_KNOWN = 0x01;
@@ -436,6 +441,21 @@ export function encodeRecordDict(rec) {
   if (kind === 'aar') {
     return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode('android.com:pkg'), payload: textEnc.encode((rec.package || '').trim()), recId };
   }
+  if (kind === 'f532_crypto') {
+    const dataBytes = rec.data_hex
+      ? parseHex(rec.data_hex)
+      : (rec.data ? textEnc.encode(String(rec.data)) : new Uint8Array(0));
+    const payload = encodeF532CryptoPayload({
+      cardType: rec.card_type || 'encrypted_data',
+      alg: rec.alg || 'ed25519',
+      flags: Number(rec.flags || 0),
+      passwordProtected: Boolean(rec.password_protected),
+      keyIdHex: rec.key_id || '',
+      label: rec.label || '',
+      data: dataBytes,
+    });
+    return { tnf: TNF_EXTERNAL, typeBytes: textEnc.encode(F532_CRYPTO_NDEF_TYPE), payload, recId };
+  }
   if (kind === 'mime') {
     const payload = rec.as_hex ? parseHex(rec.payload || '') : textEnc.encode(rec.payload || '');
     return { tnf: TNF_MIME, typeBytes: textEnc.encode(rec.mime_type || 'text/plain'), payload, recId };
@@ -604,6 +624,31 @@ export function decodeRecordToDict(rec) {
     if (typeStr === 'android.com:pkg') {
       const pkg = textDec.decode(rec.payload);
       return { ...base, kind: 'aar', package: pkg, summary: `App: ${pkg}` };
+    }
+    if (typeStr === F532_CRYPTO_NDEF_TYPE) {
+      try {
+        const dec = decodeF532CryptoPayload(rec.payload);
+        const lockNote = dec.passwordProtected ? ' · PWD' : '';
+        const lblNote = dec.label ? ` · ${dec.label}` : '';
+        return {
+          ...base,
+          kind: 'f532_crypto',
+          card_type: dec.cardType,
+          card_type_label: dec.cardTypeLabel,
+          alg: dec.alg,
+          alg_label: dec.algLabel,
+          flags: dec.flags,
+          password_protected: dec.passwordProtected,
+          key_id: dec.keyIdHex,
+          label: dec.label,
+          data_hex: dec.dataHex,
+          data_len: dec.dataLen,
+          f532_crypto: dec,
+          summary: `${dec.cardTypeLabel} (${dec.algLabel}${lockNote}) · Key ${dec.keyIdHex.slice(0, 8)}${lblNote}`,
+        };
+      } catch {
+        // Fallback to generic external record if malformed
+      }
     }
     let val, asHex = false;
     try { val = textDecStrict.decode(rec.payload); } catch { val = fmtHex(rec.payload); asHex = true; }

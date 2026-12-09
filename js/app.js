@@ -40,6 +40,7 @@ import {
   packStegoVault, unpackStegoVault, writeStegoVaultToTag, readStegoVaultFromTag,
   scanSmartcardAppletsAndForensics, readFeliCaTransitHistory,
   checkDualLaunchKey, HARMONIC_FREQUENCIES, RHYTHM_PATTERNS, transmitRhythmBeacon,
+  normalizeHookUid, buildTagHookRequest, sortTagHooks, serializeHooksConfig, parseHooksConfig,
 } from './labs_strange.js';
 import { runDeepTagForensics, formatForensicsReport } from './forensics.js';
 import {
@@ -57,6 +58,16 @@ import {
 import {
   FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
 } from './labs_radio.js';
+import {
+  F532_CARD_TYPE_LABELS, F532_ALG_LABELS,
+  parseAnyKey, generateKeypair, formatPublicKeySsh,
+  buildPrivateKeyCardRecord, unlockPrivateKeyCardRecord,
+  buildPublicKeyCardRecord, parsePublicKeyCardRecord,
+  buildSignedDataCardRecord, verifySignedDataCardRecord,
+  buildKeySealedCardRecord, openKeySealedCardRecord,
+  buildEncryptedDataCardRecord, decryptEncryptedDataCardRecord,
+  verifyKeypairMatch, packHiddenF532Crypto, extractF532CryptoRecordsFromTag,
+} from './keypair_lab.js';
 
 const PROFILES_KEY = 'field532_profiles_v1';
 const WELCOME_KEY = 'field532_welcomed_v1';
@@ -317,6 +328,59 @@ window.pn532App = function () {
     launchKeyA: '',
     launchKeyB: '',
     launchResult: null,
+    launchWebhook: '',
+    launchArmed: false,
+    launchWatchState: 'idle', // 'idle' | 'running' | 'triggered'
+    launchLastTriggerTs: 0,
+    // Asymmetric Keypair, Signing & Encrypted Card Lab (field532:crypto)
+    kp: {
+      genAlg: 'ed25519',
+      label: '',
+      privInput: '',
+      pubInput: '',
+      privParsed: null,
+      pubParsed: null,
+      privError: '',
+      pubError: '',
+      privCardPassword: '',
+      rememberPrivPassword: false, // default OFF per user requirement
+      sessionPrivPassword: '',
+      promptPasswordOpen: false,
+      promptPasswordInput: '',
+      promptPasswordReason: '',
+      _pendingPwdResolve: null,
+      preserveNdef: true,
+      hideAfterFe: false,
+      messageText: '',
+      lastDetectedCard: null,
+      slotA: null,
+      slotB: null,
+      matchMode: 'keypair', // 'keypair' | 'signed_pub' | 'sealed_pub' | 'encrypted_priv'
+      requireSimultaneous: false,
+      scanning: false,
+      scanAbort: false,
+      scanStatus: 'Idle',
+      matchResult: null,
+      webhookUrl: '',
+      webhookArmed: false,
+      webhookState: 'idle', // 'idle' | 'running' | 'triggered'
+      webhookLastTriggerTs: 0,
+    },
+    // Tag UID Webhooks Page (Persisted in localStorage + JSON Export/Import)
+    hooks: {
+      entries: [],
+      active: false,
+      watchState: 'idle', // 'idle' | 'running' | 'triggered'
+      sortBy: 'url', // 'url' | 'uid' | 'method' | 'label'
+      sortDir: 'asc',
+      filterText: '',
+      draftUid: '',
+      draftLabel: '',
+      draftMethod: 'POST',
+      draftUrl: '',
+      readingTag: false,
+      recentLog: [],
+    },
     rhythmPatterns: RHYTHM_PATTERNS,
     rhythmSelected: 'heartbeat',
     rhythmRunning: false,
@@ -371,6 +435,7 @@ window.pn532App = function () {
       { kind: 'aar', icon: '📱', label: 'Launch App', hint: 'Android AAR' },
       { kind: 'mime', icon: '📄', label: 'MIME / File', hint: 'JSON, binary, file' },
       { kind: 'external', icon: '🧩', label: 'External', hint: 'domain:type' },
+      { kind: 'f532_crypto', icon: '🔐', label: 'Field532 Crypto', hint: 'Key / Signed / Enc' },
       { kind: 'absolute_uri', icon: '🌐', label: 'Absolute URI', hint: 'TNF 0x03 URI' },
       { kind: 'raw', icon: '🧱', label: 'Raw / Empty', hint: 'Any TNF & hex' },
     ],
@@ -383,6 +448,7 @@ window.pn532App = function () {
       honeypot.onUpdate = (st) => { this.honeypotState = st; };
       this.loadProfiles();
       this.loadCustomKeys();
+      this.loadHooks();
 
       // Propagate self-documenting label tooltips onto every associated input/select/textarea
       // so hovering either a field label or its control always explains the value and units.
@@ -616,7 +682,9 @@ window.pn532App = function () {
         this.rhythmRunning || this.fmRunning || this.fmRxRunning ||
         this.p2pRunning || this.dockingRunning || this.dockingBeaconRunning ||
         this.perimRunning || this.keyScanRunning || this.seqRunning ||
-        this.timingRunning || this.shmooRunning
+        this.timingRunning || this.shmooRunning ||
+        this.launchArmed || this.kp.scanning || this.kp.webhookArmed ||
+        this.hooks.active
       );
     },
 
@@ -628,6 +696,20 @@ window.pn532App = function () {
       this.ookRxRunning = false;
       this.presenceRunning = false;
       this.presenceState = 'idle';
+      this.launchArmed = false;
+      this.launchWatchState = 'idle';
+      this.kp.scanAbort = true;
+      this.kp.scanning = false;
+      this.kp.webhookArmed = false;
+      this.kp.webhookState = 'idle';
+      this.hooks.active = false;
+      this.hooks.watchState = 'idle';
+      this.kp.sessionPrivPassword = '';
+      if (this.kp._pendingPwdResolve) {
+        this.kp._pendingPwdResolve(null);
+        this.kp._pendingPwdResolve = null;
+        this.kp.promptPasswordOpen = false;
+      }
       this.cwBreathing = false;
       this.ecpLoopRunning = false;
       this.rhythmRunning = false;
@@ -769,6 +851,15 @@ window.pn532App = function () {
       else if (r.kind === 'aar') { add('Android Package', r.package); }
       else if (r.kind === 'mime') { add('MIME Type', r.mime_type); add('Payload', r.payload); }
       else if (r.kind === 'external') { add('External Type', r.ext_type); add('Payload', r.payload); }
+      else if (r.kind === 'f532_crypto') {
+        add('Card Type', r.card_type_label || r.card_type);
+        add('Algorithm', r.alg_label || r.alg);
+        add('Key ID', r.key_id);
+        add('Password Protected', r.password_protected ? 'Yes (PBKDF2 + AES-256-GCM)' : 'No');
+        add('Label', r.label);
+        add('Data Size', `${r.data_len ?? 0} bytes`);
+        add('Data Hex', r.data_hex);
+      }
       else { add('TNF', r.tnf_name || r.tnf); add('Type', r.type_str); add('Payload Hex', r.payload_hex); }
       if (r.id) add('Record ID', r.id);
       return rows;
@@ -970,6 +1061,7 @@ window.pn532App = function () {
       if (r.kind === 'aar') return r.package || '';
       if (r.kind === 'mime') return `${r.mime_type || ''}: ${(r.payload || '').slice(0, 60)}`;
       if (r.kind === 'external') return `${r.ext_type || ''}: ${(r.payload || '').slice(0, 60)}`;
+      if (r.kind === 'f532_crypto') return `${F532_CARD_TYPE_LABELS[r.card_type] || r.card_type || 'Crypto'} (${F532_ALG_LABELS[r.alg] || r.alg || ''}${r.password_protected ? ' · PWD' : ''}) · ${(r.key_id || '').slice(0, 8)}`;
       if (r.kind === 'absolute_uri') return r.uri || '';
       return `TNF=${r.tnf || 0} ${r.type_str || ''} ${r.payload_hex || ''}`;
     },
@@ -991,6 +1083,7 @@ window.pn532App = function () {
         aar: { kind: 'aar', package: '', id: '' },
         mime: { kind: 'mime', mime_type: 'application/json', payload: '', as_hex: false, id: '' },
         external: { kind: 'external', ext_type: 'example.com:custom', payload: '', as_hex: false, id: '' },
+        f532_crypto: { kind: 'f532_crypto', card_type: 'encrypted_data', alg: 'ed25519', password_protected: false, key_id: '', label: '', data_hex: '', id: '' },
         absolute_uri: { kind: 'absolute_uri', uri: 'https://example.com', payload_hex: '', id: '' },
         raw: { kind: 'raw', tnf: 5, type_str: '', payload_hex: '', id: '' },
       };
@@ -2496,7 +2589,7 @@ window.pn532App = function () {
       const ids = [
         'lab1', 'lab2', 'lab3', 'lab_watchdog', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8',
         'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17',
-        'p2p', 'lab_docking', 'lab19', 'lab_kdf', 'lab20', 'lab21', 'lab_shmoo', 'lab_perimeter',
+        'p2p', 'lab_docking', 'lab19', 'lab_kdf', 'lab20', 'lab21', 'lab_shmoo', 'lab_perimeter', 'lab27',
       ];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);
@@ -2871,11 +2964,12 @@ window.pn532App = function () {
         this.launchResult = await checkDualLaunchKey(driver, this.launchKeyA, this.launchKeyB);
         if (this.launchResult.unlocked) {
           if (this.presenceAudio) playTone(1180, 140, 0.12);
-          if (this.presenceWebhook.trim()) {
-            fetch(this.presenceWebhook.trim(), {
+          const hookUrl = (this.launchWebhook || this.presenceWebhook || '').trim();
+          if (hookUrl) {
+            fetch(hookUrl, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ event: 'dual_launch_unlock', uids: this.launchResult.presentUids, ts: new Date().toISOString() }),
+              body: JSON.stringify({ event: 'dual_launch_unlock', mode: 'simultaneous', uids: this.launchResult.presentUids, ts: new Date().toISOString() }),
             }).catch(() => {});
           }
           if (this.gpioRule.armed) await triggerGpioRule(driver, this.gpioRule).catch(() => {});
@@ -2885,6 +2979,910 @@ window.pn532App = function () {
         }
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    async toggleDualLaunchArm() {
+      if (this.launchArmed) {
+        this.launchArmed = false;
+        this.launchWatchState = 'idle';
+        this.notify('Dual-Card UID Lockout webhook disarmed', 'info');
+        return;
+      }
+      if (!this.connected) { this.notify('Connect PN532 first', 'err'); return; }
+      if (!this.launchKeyA.trim() || !this.launchKeyB.trim()) {
+        this.notify('Enter both Card A UID and Card B UID before arming', 'err');
+        return;
+      }
+      this.autoRead = false;
+      await this._stopAllBackgroundLoops();
+      this.launchArmed = true;
+      this.launchWatchState = 'running';
+      this.notify('Dual-Card UID Lockout ARMED — waiting for simultaneous stack', 'info');
+      let ticks = 0;
+      let wasUnlocked = false;
+      let lowered = false;
+      try {
+        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
+        while (this.launchArmed && this.connected) {
+          ticks++;
+          try {
+            if (ticks % 4 === 0) {
+              try { await driver.setRfField(false); await sleep(45); } catch {}
+              finally { await driver.setRfField(true).catch(() => {}); }
+              await sleep(15);
+            }
+            const res = await checkDualLaunchKey(driver, this.launchKeyA, this.launchKeyB);
+            this.launchResult = res;
+            if (res.unlocked) {
+              this.launchWatchState = 'triggered';
+              const now = Date.now();
+              if (!wasUnlocked && (now - this.launchLastTriggerTs > 3000)) {
+                this.launchLastTriggerTs = now;
+                if (this.presenceAudio) playTone(1180, 140, 0.12);
+                const hookUrl = (this.launchWebhook || this.presenceWebhook || '').trim();
+                if (hookUrl) {
+                  fetch(hookUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ event: 'dual_launch_unlock', mode: 'simultaneous', uids: res.presentUids, ts: new Date().toISOString() }),
+                  }).catch(() => {});
+                }
+                if (this.gpioRule.armed) await triggerGpioRule(driver, this.gpioRule).catch(() => {});
+                this.notify('ARMED DUAL-CARD LOCKOUT TRIGGERED! Both UIDs present simultaneously!');
+              }
+              wasUnlocked = true;
+            } else {
+              wasUnlocked = false;
+              if (this.launchArmed) this.launchWatchState = 'running';
+            }
+          } catch {}
+          await sleep(160);
+        }
+      } finally {
+        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        this.launchArmed = false;
+        this.launchWatchState = 'idle';
+      }
+    },
+
+    // =========================================================================
+    // ASYMMETRIC KEYPAIR, SIGNING & ENCRYPTED CARD LAB (field532:crypto)
+    // =========================================================================
+    async kpParsePrivateInput() {
+      this.kp.privError = '';
+      if (!this.kp.privInput.trim()) { this.kp.privParsed = null; return; }
+      try {
+        const parsed = await parseAnyKey(this.kp.privInput, { hintAlg: this.kp.genAlg, hintRole: 'private' });
+        if (parsed.role !== 'private') throw new Error('That looks like a Public Key. Paste a Private Key here.');
+        this.kp.privParsed = parsed;
+        if (parsed.label && !this.kp.label) this.kp.label = parsed.label;
+        if (!this.kp.pubInput.trim() && parsed.publicBytes) {
+          this.kp.pubParsed = {
+            role: 'public',
+            format: `Derived from ${parsed.format}`,
+            alg: parsed.alg,
+            algLabel: parsed.algLabel,
+            publicBytes: parsed.publicBytes,
+            keyIdHex: parsed.keyIdHex,
+            label: parsed.label || this.kp.label,
+          };
+          this.kp.pubInput = formatPublicKeySsh(parsed.alg, parsed.publicBytes, parsed.label || this.kp.label);
+        }
+      } catch (e) {
+        this.kp.privParsed = null;
+        this.kp.privError = e.message;
+      }
+    },
+    async kpParsePublicInput() {
+      this.kp.pubError = '';
+      if (!this.kp.pubInput.trim()) { this.kp.pubParsed = null; return; }
+      try {
+        const parsed = await parseAnyKey(this.kp.pubInput, { hintAlg: this.kp.genAlg, hintRole: 'public' });
+        if (parsed.role === 'private' && parsed.publicBytes) {
+          this.kp.pubParsed = {
+            role: 'public',
+            format: `Public part of ${parsed.format}`,
+            alg: parsed.alg,
+            algLabel: parsed.algLabel,
+            publicBytes: parsed.publicBytes,
+            keyIdHex: parsed.keyIdHex,
+            label: parsed.label || '',
+          };
+        } else {
+          this.kp.pubParsed = parsed;
+        }
+        if (parsed.label && !this.kp.label) this.kp.label = parsed.label;
+      } catch (e) {
+        this.kp.pubParsed = null;
+        this.kp.pubError = e.message;
+      }
+    },
+    async kpGeneratePair() {
+      try {
+        const pair = await generateKeypair(this.kp.genAlg, this.kp.label.trim());
+        this.kp.privInput = pair.privateText;
+        this.kp.pubInput = pair.publicText;
+        this.kp.privError = '';
+        this.kp.pubError = '';
+        this.kp.privParsed = {
+          role: 'private', format: `Generated ${pair.algLabel}`, alg: pair.alg, algLabel: pair.algLabel,
+          privateBytes: pair.privateBytes, publicBytes: pair.publicBytes, keyIdHex: pair.keyIdHex, label: pair.label,
+        };
+        this.kp.pubParsed = {
+          role: 'public', format: `Generated ${pair.algLabel}`, alg: pair.alg, algLabel: pair.algLabel,
+          publicBytes: pair.publicBytes, keyIdHex: pair.keyIdHex, label: pair.label,
+        };
+        this.notify(`Generated ${pair.algLabel} keypair (Key ID ${pair.keyIdHex.slice(0, 8)})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    kpImportKeyFile(role, ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = async () => {
+        const text = String(rd.result || '');
+        if (role === 'private') {
+          this.kp.privInput = text;
+          await this.kpParsePrivateInput();
+        } else {
+          this.kp.pubInput = text;
+          await this.kpParsePublicInput();
+        }
+      };
+      rd.readAsText(f);
+      ev.target.value = '';
+    },
+    kpClearKeys() {
+      this.kp.privInput = '';
+      this.kp.pubInput = '';
+      this.kp.privParsed = null;
+      this.kp.pubParsed = null;
+      this.kp.privError = '';
+      this.kp.pubError = '';
+      this.kp.privCardPassword = '';
+      this.kp.sessionPrivPassword = '';
+      this.kp.lastDetectedCard = null;
+      this.kp.slotA = null;
+      this.kp.slotB = null;
+      this.kp.matchResult = null;
+      this.notify('Cleared keypair lab state', 'info');
+    },
+    kpRequestPassword(reason = 'Enter password to unlock Private Key card') {
+      if (this.kp.rememberPrivPassword && this.kp.sessionPrivPassword) {
+        return Promise.resolve(this.kp.sessionPrivPassword);
+      }
+      return new Promise((resolve) => {
+        this.kp.promptPasswordReason = reason;
+        this.kp.promptPasswordInput = '';
+        this.kp._pendingPwdResolve = resolve;
+        this.kp.promptPasswordOpen = true;
+      });
+    },
+    kpSubmitPasswordPrompt() {
+      const pwd = this.kp.promptPasswordInput;
+      this.kp.promptPasswordOpen = false;
+      this.kp.promptPasswordInput = '';
+      if (this.kp.rememberPrivPassword && pwd) {
+        this.kp.sessionPrivPassword = pwd;
+      }
+      const res = this.kp._pendingPwdResolve;
+      this.kp._pendingPwdResolve = null;
+      if (res) res(pwd);
+    },
+    kpCancelPasswordPrompt() {
+      this.kp.promptPasswordOpen = false;
+      this.kp.promptPasswordInput = '';
+      const res = this.kp._pendingPwdResolve;
+      this.kp._pendingPwdResolve = null;
+      if (res) res(null);
+    },
+    async _kpUnlockIfNeeded(decoded, uid = '') {
+      if (!decoded.passwordProtected) {
+        return unlockPrivateKeyCardRecord(decoded, '');
+      }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const pwd = await this.kpRequestPassword(
+          attempt === 0
+            ? `Password required for Private Key card (${decoded.algLabel}, Key ${decoded.keyIdHex.slice(0, 8)}${uid ? `, UID ${uid}` : ''})`
+            : 'Incorrect password. Try again to unlock Private Key card:',
+        );
+        if (pwd === null) return null;
+        try {
+          return await unlockPrivateKeyCardRecord(decoded, pwd);
+        } catch (e) {
+          if (e.code === 'INVALID_PASSWORD') {
+            this.kp.sessionPrivPassword = '';
+            this.notify('Incorrect Private Key card password', 'err');
+            continue;
+          }
+          throw e;
+        }
+      }
+      return null;
+    },
+    async kpWriteRecordToTag(cryptoRec, description = 'Field532 Crypto Card') {
+      if (!this.connected) { this.notify('Connect PN532 first', 'err'); return; }
+      await this._stopAllBackgroundLoops();
+      this.busy = true;
+      try {
+        let existingOthers = [];
+        if (this.kp.preserveNdef) {
+          try {
+            const existing = await tags.readTag({ passwordHex: this.readPassword, timeoutMs: 2500 });
+            if (existing && Array.isArray(existing.records) && existing.records.length) {
+              existingOthers = existing.records.filter((r) => r.kind !== 'f532_crypto');
+            }
+          } catch {}
+        }
+        if (this.kp.hideAfterFe) {
+          const hiddenBlob = packHiddenF532Crypto(cryptoRec);
+          await tags.writeNdef(existingOthers, {
+            passwordHex: this.readPassword,
+            hiddenMode: 'raw',
+            hiddenText: fmtHex(hiddenBlob),
+            hiddenAsHex: true,
+          });
+          this.notify(`Wrote ${description} hidden after 0xFE (${hiddenBlob.length}B, invisible to phones${existingOthers.length ? `, preserved ${existingOthers.length} visible NDEF record(s)` : ''})`);
+        } else {
+          const recordsToWrite = [...existingOthers, cryptoRec];
+          const res = await tags.writeNdef(recordsToWrite, { passwordHex: this.readPassword });
+          this.notify(`Wrote ${description} (${res.ndef_bytes}B NDEF${recordsToWrite.length > 1 ? `, mixed with ${recordsToWrite.length - 1} other record(s)` : ''})`);
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+    kpSendRecordToWriteTab(cryptoRec) {
+      this.writeRecords = [...this.writeRecords, cryptoRec];
+      this.tab = 'write';
+      this.notify('Added Field532 Crypto record to Write tab — mix with other NDEF records and write!');
+    },
+    async kpWritePrivateCard(toWriteTab = false) {
+      if (!this.kp.privParsed) await this.kpParsePrivateInput();
+      if (!this.kp.privParsed) { this.notify('Paste or generate a Private Key first', 'err'); return; }
+      try {
+        const rec = await buildPrivateKeyCardRecord({
+          alg: this.kp.privParsed.alg,
+          publicBytes: this.kp.privParsed.publicBytes,
+          privateBytes: this.kp.privParsed.privateBytes,
+          label: this.kp.label.trim() || this.kp.privParsed.label || '',
+          password: this.kp.privCardPassword,
+        });
+        if (toWriteTab) { this.kpSendRecordToWriteTab(rec); return; }
+        await this.kpWriteRecordToTag(rec, `Private Key Card (${this.kp.privParsed.algLabel}${this.kp.privCardPassword ? ', Password Protected' : ''})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async kpWritePublicCard(toWriteTab = false) {
+      if (!this.kp.pubParsed) await this.kpParsePublicInput();
+      const pubObj = this.kp.pubParsed || (this.kp.privParsed ? { alg: this.kp.privParsed.alg, algLabel: this.kp.privParsed.algLabel, publicBytes: this.kp.privParsed.publicBytes, label: this.kp.privParsed.label } : null);
+      if (!pubObj) { this.notify('Paste or generate a Public Key first', 'err'); return; }
+      try {
+        const rec = buildPublicKeyCardRecord({
+          alg: pubObj.alg,
+          publicBytes: pubObj.publicBytes,
+          label: this.kp.label.trim() || pubObj.label || '',
+        });
+        if (toWriteTab) { this.kpSendRecordToWriteTab(rec); return; }
+        await this.kpWriteRecordToTag(rec, `Public Key Card (${pubObj.algLabel})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async kpWriteSignedCard(toWriteTab = false) {
+      if (!this.kp.privParsed) await this.kpParsePrivateInput();
+      if (!this.kp.privParsed) { this.notify('Load or read a Private Key first to sign', 'err'); return; }
+      if (!this.kp.messageText) { this.notify('Enter a message to sign', 'err'); return; }
+      try {
+        const rec = await buildSignedDataCardRecord({
+          alg: this.kp.privParsed.alg,
+          publicBytes: this.kp.privParsed.publicBytes,
+          privateBytes: this.kp.privParsed.privateBytes,
+          message: this.kp.messageText,
+          label: this.kp.label.trim() || this.kp.privParsed.label || '',
+        });
+        if (toWriteTab) { this.kpSendRecordToWriteTab(rec); return; }
+        await this.kpWriteRecordToTag(rec, `Signed Data Card (${this.kp.privParsed.algLabel})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async kpWriteKeySealedCard(toWriteTab = false) {
+      if (!this.kp.privParsed) await this.kpParsePrivateInput();
+      if (!this.kp.privParsed) { this.notify('Load or read a Private Key first to seal & sign', 'err'); return; }
+      if (!this.kp.messageText) { this.notify('Enter a message to seal for Public Key cardholders', 'err'); return; }
+      try {
+        const rec = await buildKeySealedCardRecord({
+          alg: this.kp.privParsed.alg,
+          publicBytes: this.kp.privParsed.publicBytes,
+          privateBytes: this.kp.privParsed.privateBytes,
+          message: this.kp.messageText,
+          label: this.kp.label.trim() || this.kp.privParsed.label || '',
+        });
+        if (toWriteTab) { this.kpSendRecordToWriteTab(rec); return; }
+        await this.kpWriteRecordToTag(rec, `Key-Sealed Data Card (Priv -> Pub, ${this.kp.privParsed.algLabel})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async kpWriteEncryptedCard(toWriteTab = false) {
+      if (!this.kp.pubParsed) await this.kpParsePublicInput();
+      const pubObj = this.kp.pubParsed || (this.kp.privParsed ? { alg: this.kp.privParsed.alg, algLabel: this.kp.privParsed.algLabel, publicBytes: this.kp.privParsed.publicBytes, label: this.kp.privParsed.label } : null);
+      if (!pubObj) { this.notify('Load or read a Public Key first to encrypt', 'err'); return; }
+      if (!this.kp.messageText) { this.notify('Enter a message to encrypt', 'err'); return; }
+      try {
+        const rec = await buildEncryptedDataCardRecord({
+          alg: pubObj.alg,
+          publicBytes: pubObj.publicBytes,
+          message: this.kp.messageText,
+          label: this.kp.label.trim() || pubObj.label || '',
+        });
+        if (toWriteTab) { this.kpSendRecordToWriteTab(rec); return; }
+        await this.kpWriteRecordToTag(rec, `Encrypted Data Card (Pub -> Priv, ${pubObj.algLabel})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async kpOpenFromReadRecord(r) {
+      const dec = r && (r.f532_crypto || r.cryptoCardDecoded);
+      if (!dec) return;
+      this.tab = 'labs';
+      this.labsOpen['lab27'] = true;
+      await this._kpIngestDetectedCard(dec, this.lastTag ? this.lastTag.uid : '');
+    },
+    async _kpIngestDetectedCard(decoded, uid = '') {
+      const cardInfo = {
+        uid,
+        cardType: decoded.cardType,
+        cardTypeLabel: decoded.cardTypeLabel,
+        alg: decoded.alg,
+        algLabel: decoded.algLabel,
+        keyIdHex: decoded.keyIdHex,
+        passwordProtected: decoded.passwordProtected,
+        label: decoded.label,
+        decoded,
+      };
+      this.kp.lastDetectedCard = cardInfo;
+
+      if (decoded.cardType === 'private_key') {
+        const unlocked = await this._kpUnlockIfNeeded(decoded, uid);
+        if (!unlocked) {
+          this.notify('Private Key card detected (locked — password cancelled)', 'info');
+          return null;
+        }
+        this.kp.privParsed = unlocked;
+        this.kp.slotA = { ...cardInfo, keyObj: unlocked };
+        this.notify(`Detected Private Key Card (${unlocked.algLabel}, Key ${unlocked.keyIdHex.slice(0, 8)})`);
+        // Auto-resolve if counterpart already in slotB or pubParsed
+        if (this.kp.slotB && this.kp.slotB.cardType === 'encrypted_data') {
+          const dec = await decryptEncryptedDataCardRecord(this.kp.slotB.decoded, unlocked);
+          if (dec.decrypted) this.kp.messageText = dec.message;
+          this.kp.matchResult = { ok: dec.decrypted, title: dec.decrypted ? 'ENCRYPTED CARD DECRYPTED' : 'DECRYPTION FAILED', detail: dec.reason, message: dec.message, mode: 'sequential', keyIdHex: dec.keyIdHex, algLabel: unlocked.algLabel, uids: [uid, this.kp.slotB.uid].filter(Boolean), ts: new Date().toISOString() };
+        } else if (this.kp.slotB && this.kp.slotB.cardType === 'public_key') {
+          const m = await verifyKeypairMatch(unlocked, this.kp.slotB.keyObj);
+          this.kp.matchResult = { ok: m.matched, title: m.matched ? 'MATCHING KEYPAIR VERIFIED' : 'KEYPAIR MISMATCH', detail: `${m.reason} (${m.proofMethod || ''})`, message: '', mode: 'sequential', keyIdHex: m.keyIdHex, algLabel: m.algLabel, uids: [uid, this.kp.slotB.uid].filter(Boolean), ts: new Date().toISOString() };
+        }
+        return { ...cardInfo, keyObj: unlocked };
+      }
+
+      if (decoded.cardType === 'public_key') {
+        const pubObj = parsePublicKeyCardRecord(decoded);
+        this.kp.pubParsed = pubObj;
+        this.kp.pubInput = formatPublicKeySsh(pubObj.alg, pubObj.publicBytes, pubObj.label);
+        this.kp.slotB = { ...cardInfo, keyObj: pubObj };
+        this.notify(`Detected Public Key Card (${pubObj.algLabel}, Key ${pubObj.keyIdHex.slice(0, 8)})`);
+        if (this.kp.slotA && this.kp.slotA.cardType === 'signed_data') {
+          const v = await verifySignedDataCardRecord(this.kp.slotA.decoded, pubObj);
+          this.kp.messageText = v.message;
+          this.kp.matchResult = { ok: v.valid, title: v.valid ? 'SIGNED DATA VERIFIED' : 'SIGNATURE INVALID', detail: v.reason, message: v.message, mode: 'sequential', keyIdHex: v.keyIdHex, algLabel: pubObj.algLabel, uids: [this.kp.slotA.uid, uid].filter(Boolean), ts: new Date().toISOString() };
+        } else if (this.kp.slotA && this.kp.slotA.cardType === 'key_sealed_data') {
+          const o = await openKeySealedCardRecord(this.kp.slotA.decoded, pubObj);
+          if (o.decrypted) this.kp.messageText = o.message;
+          this.kp.matchResult = { ok: o.valid && o.decrypted, title: (o.valid && o.decrypted) ? 'KEY-SEALED CARD DECODED & VERIFIED' : 'SEAL VERIFICATION FAILED', detail: o.reason, message: o.message, mode: 'sequential', keyIdHex: o.keyIdHex, algLabel: pubObj.algLabel, uids: [this.kp.slotA.uid, uid].filter(Boolean), ts: new Date().toISOString() };
+        } else if (this.kp.slotA && this.kp.slotA.cardType === 'private_key' && this.kp.slotA.keyObj) {
+          const m = await verifyKeypairMatch(this.kp.slotA.keyObj, pubObj);
+          this.kp.matchResult = { ok: m.matched, title: m.matched ? 'MATCHING KEYPAIR VERIFIED' : 'KEYPAIR MISMATCH', detail: `${m.reason} (${m.proofMethod || ''})`, message: '', mode: 'sequential', keyIdHex: m.keyIdHex, algLabel: m.algLabel, uids: [this.kp.slotA.uid, uid].filter(Boolean), ts: new Date().toISOString() };
+        }
+        return { ...cardInfo, keyObj: pubObj };
+      }
+
+      if (decoded.cardType === 'signed_data') {
+        this.kp.slotA = cardInfo;
+        const pubObj = (this.kp.slotB && this.kp.slotB.keyObj) || this.kp.pubParsed;
+        if (pubObj) {
+          const v = await verifySignedDataCardRecord(decoded, pubObj);
+          this.kp.messageText = v.message;
+          this.kp.matchResult = { ok: v.valid, title: v.valid ? 'SIGNED DATA VERIFIED' : 'SIGNATURE INVALID', detail: v.reason, message: v.message, mode: 'sequential', keyIdHex: v.keyIdHex, algLabel: decoded.algLabel, uids: [uid, this.kp.slotB ? this.kp.slotB.uid : ''].filter(Boolean), ts: new Date().toISOString() };
+          this.notify(v.valid ? 'Signed Data Card VERIFIED!' : `Signed Data Card: ${v.reason}`, v.valid ? 'ok' : 'err');
+        } else {
+          const sigLen = ((decoded.data[0] << 8) | decoded.data[1]) >>> 0;
+          this.kp.messageText = new TextDecoder().decode(decoded.data.slice(2 + sigLen));
+          this.notify(`Detected Signed Data Card (Key ${decoded.keyIdHex.slice(0, 8)}) — scan matching Public Key card to verify`, 'info');
+        }
+        return cardInfo;
+      }
+
+      if (decoded.cardType === 'key_sealed_data') {
+        this.kp.slotA = cardInfo;
+        const pubObj = (this.kp.slotB && this.kp.slotB.keyObj) || this.kp.pubParsed;
+        if (pubObj) {
+          const o = await openKeySealedCardRecord(decoded, pubObj);
+          if (o.decrypted) this.kp.messageText = o.message;
+          this.kp.matchResult = { ok: o.valid && o.decrypted, title: (o.valid && o.decrypted) ? 'KEY-SEALED CARD DECODED & VERIFIED' : 'SEAL VERIFICATION FAILED', detail: o.reason, message: o.message, mode: 'sequential', keyIdHex: o.keyIdHex, algLabel: decoded.algLabel, uids: [uid, this.kp.slotB ? this.kp.slotB.uid : ''].filter(Boolean), ts: new Date().toISOString() };
+          this.notify(o.valid && o.decrypted ? 'Key-Sealed Card decoded & verified!' : o.reason, o.valid && o.decrypted ? 'ok' : 'err');
+        } else {
+          this.notify(`Detected Key-Sealed Data Card (Key ${decoded.keyIdHex.slice(0, 8)}) — scan matching Public Key card to decode`, 'info');
+        }
+        return cardInfo;
+      }
+
+      if (decoded.cardType === 'encrypted_data') {
+        this.kp.slotB = cardInfo;
+        const privObj = (this.kp.slotA && this.kp.slotA.keyObj) || this.kp.privParsed;
+        if (privObj) {
+          const dec = await decryptEncryptedDataCardRecord(decoded, privObj);
+          if (dec.decrypted) this.kp.messageText = dec.message;
+          this.kp.matchResult = { ok: dec.decrypted, title: dec.decrypted ? 'ENCRYPTED CARD DECRYPTED' : 'DECRYPTION FAILED', detail: dec.reason, message: dec.message, mode: 'sequential', keyIdHex: dec.keyIdHex, algLabel: decoded.algLabel, uids: [this.kp.slotA ? this.kp.slotA.uid : '', uid].filter(Boolean), ts: new Date().toISOString() };
+          this.notify(dec.decrypted ? 'Encrypted Card decrypted with Private Key!' : dec.reason, dec.decrypted ? 'ok' : 'err');
+        } else {
+          this.notify(`Detected Encrypted Data Card (Key ${decoded.keyIdHex.slice(0, 8)}) — scan matching Private Key card to decrypt`, 'info');
+        }
+        return cardInfo;
+      }
+      return cardInfo;
+    },
+    async kpReadCryptoCard() {
+      if (!this.connected) { this.notify('Connect PN532 first', 'err'); return; }
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const tag = await tags.readTag({ passwordHex: this.readPassword, timeoutMs: 5000, resetRf: true });
+        const found = extractF532CryptoRecordsFromTag(tag);
+        if (!found.length) {
+          this.notify(`Tag ${tag.uid} has no Field532 Crypto (field532:crypto) record`, 'info');
+          return;
+        }
+        await this._kpIngestDetectedCard(found[0].decoded, tag.uid);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    kpResetSlots() {
+      this.kp.slotA = null;
+      this.kp.slotB = null;
+      this.kp.matchResult = null;
+      this.kp.scanStatus = this.kp.webhookArmed ? 'Armed · Waiting' : 'Idle';
+    },
+    async _kpEvaluatePair(itemA, itemB, mode) {
+      const pair = [itemA, itemB].filter(Boolean);
+      if (pair.length < 2) return null;
+      const byType = (t) => pair.find((x) => x.cardType === t);
+      const uids = pair.map((x) => x.uid).filter(Boolean);
+
+      if (this.kp.matchMode === 'keypair') {
+        const priv = byType('private_key');
+        const pub = byType('public_key');
+        if (!priv || !pub) return null;
+        const privObj = priv.keyObj || await this._kpUnlockIfNeeded(priv.decoded, priv.uid);
+        if (!privObj) return { ok: false, title: 'LOCKED PRIVATE KEY', detail: 'Password required to prove cryptographic match', event: 'keypair_match', mode, keyIdHex: priv.keyIdHex, algLabel: priv.algLabel, uids, ts: new Date().toISOString() };
+        const pubObj = pub.keyObj || parsePublicKeyCardRecord(pub.decoded);
+        const m = await verifyKeypairMatch(privObj, pubObj);
+        return { ok: m.matched, title: m.matched ? 'MATCHING KEYPAIR VERIFIED' : 'KEYPAIR MISMATCH', detail: `${m.reason} (${m.proofMethod || ''})`, message: '', event: 'keypair_match', mode, keyIdHex: m.keyIdHex, algLabel: m.algLabel, uids, ts: new Date().toISOString() };
+      }
+      if (this.kp.matchMode === 'signed_pub') {
+        const sig = byType('signed_data');
+        const pub = byType('public_key');
+        if (!sig || !pub) return null;
+        const pubObj = pub.keyObj || parsePublicKeyCardRecord(pub.decoded);
+        const v = await verifySignedDataCardRecord(sig.decoded, pubObj);
+        if (v.message) this.kp.messageText = v.message;
+        return { ok: v.valid, title: v.valid ? 'SIGNED CARD VERIFIED' : 'SIGNATURE INVALID', detail: v.reason, message: v.message, event: 'signature_verified', mode, keyIdHex: v.keyIdHex, algLabel: sig.algLabel, uids, ts: new Date().toISOString() };
+      }
+      if (this.kp.matchMode === 'sealed_pub') {
+        const sealed = byType('key_sealed_data');
+        const pub = byType('public_key');
+        if (!sealed || !pub) return null;
+        const pubObj = pub.keyObj || parsePublicKeyCardRecord(pub.decoded);
+        const o = await openKeySealedCardRecord(sealed.decoded, pubObj);
+        if (o.decrypted) this.kp.messageText = o.message;
+        return { ok: o.valid && o.decrypted, title: (o.valid && o.decrypted) ? 'PRIVATE-SEALED CARD VERIFIED & DECODED' : 'SEAL VERIFICATION FAILED', detail: o.reason, message: o.message, event: 'private_sig_match', mode, keyIdHex: o.keyIdHex, algLabel: sealed.algLabel, uids, ts: new Date().toISOString() };
+      }
+      if (this.kp.matchMode === 'encrypted_priv') {
+        const enc = byType('encrypted_data');
+        const priv = byType('private_key');
+        if (!enc || !priv) return null;
+        const privObj = priv.keyObj || await this._kpUnlockIfNeeded(priv.decoded, priv.uid);
+        if (!privObj) return { ok: false, title: 'LOCKED PRIVATE KEY', detail: 'Password required to decrypt', event: 'encrypted_decrypt', mode, keyIdHex: enc.keyIdHex, algLabel: enc.algLabel, uids, ts: new Date().toISOString() };
+        const dec = await decryptEncryptedDataCardRecord(enc.decoded, privObj);
+        if (dec.decrypted) this.kp.messageText = dec.message;
+        return { ok: dec.decrypted, title: dec.decrypted ? 'ENCRYPTED CARD DECRYPTED' : 'DECRYPTION FAILED', detail: dec.reason, message: dec.message, event: 'encrypted_decrypt', mode, keyIdHex: dec.keyIdHex, algLabel: enc.algLabel, uids, ts: new Date().toISOString() };
+      }
+      return null;
+    },
+    _kpFireWebhook(res) {
+      const url = (this.kp.webhookUrl || this.presenceWebhook || '').trim();
+      if (!url) return;
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          event: res.event || 'keypair_match',
+          mode: res.mode,
+          verified: res.ok,
+          key_id: res.keyIdHex,
+          algorithm: res.algLabel,
+          uids: res.uids,
+          ts: res.ts,
+        }),
+      }).catch(() => {});
+    },
+    async _kpRunScanLoop({ continuousArmed = false } = {}) {
+      if (!this.connected) { this.notify('Connect PN532 first', 'err'); return; }
+      this.autoRead = false;
+      await this._stopAllBackgroundLoops();
+      this.kp.scanAbort = false;
+      this.kp.scanning = !continuousArmed;
+      this.kp.webhookArmed = continuousArmed;
+      this.kp.webhookState = continuousArmed ? 'running' : 'idle';
+      this.kp.scanStatus = continuousArmed ? 'Armed · Watching coil...' : 'Scanning for matching cards...';
+      let lowered = false;
+      let ticks = 0;
+      let lastSeenKey = '';
+      const readCryptoOnTarget = async (t) => {
+        const uidCompact = fmtHex(t.uid).replace(/\s+/g, '');
+        const tag = await tags.readTag({
+          passwordHex: this.readPassword,
+          timeoutMs: 1200,
+          resetRf: true,
+          targetUidCompact: uidCompact,
+        });
+        const recs = extractF532CryptoRecordsFromTag(tag);
+        if (!recs.length) return null;
+        const d = recs[0].decoded;
+        return {
+          uid: tag.uid,
+          uidCompact,
+          cardType: d.cardType,
+          cardTypeLabel: d.cardTypeLabel,
+          alg: d.alg,
+          algLabel: d.algLabel,
+          keyIdHex: d.keyIdHex,
+          passwordProtected: d.passwordProtected,
+          label: d.label,
+          decoded: d,
+        };
+      };
+      try {
+        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
+        while (!this.kp.scanAbort && this.connected && (this.kp.scanning || this.kp.webhookArmed)) {
+          ticks++;
+          try {
+            if (ticks % 4 === 0) {
+              try { await driver.setRfField(false); await sleep(45); } catch {}
+              finally { await driver.setRfField(true).catch(() => {}); }
+              await sleep(15);
+            }
+            const targets = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+            if (!targets.length) {
+              lastSeenKey = '';
+              if (continuousArmed && this.kp.webhookArmed) this.kp.webhookState = 'running';
+            } else {
+              const curKey = targets.map((x) => fmtHex(x.uid).replace(/\s+/g, '')).sort().join(',');
+              if (curKey !== lastSeenKey) {
+                lastSeenKey = curKey;
+                if (targets.length >= 2) {
+                  // Simultaneous 2-card stack! Read both cards via UID-targeted selection
+                  this.kp.scanStatus = '2 cards detected — reading both...';
+                  const c1 = await readCryptoOnTarget(targets[0]).catch(() => null);
+                  const c2 = await readCryptoOnTarget(targets[1]).catch(() => null);
+                  if (c1) this.kp.slotA = c1;
+                  if (c2) this.kp.slotB = c2;
+                  if (c1 && c2) {
+                    const res = await this._kpEvaluatePair(c1, c2, 'simultaneous');
+                    if (res) {
+                      this.kp.matchResult = res;
+                      if (res.ok) {
+                        if (this.presenceAudio) playTone(1180, 140, 0.12);
+                        const now = Date.now();
+                        if (continuousArmed && (now - this.kp.webhookLastTriggerTs > 3000)) {
+                          this.kp.webhookLastTriggerTs = now;
+                          this.kp.webhookState = 'triggered';
+                          this._kpFireWebhook(res);
+                        }
+                        this.notify(`${res.title} (Simultaneous 2-Card Stack)`);
+                        if (!continuousArmed) break;
+                      } else {
+                        this.notify(`${res.title}: ${res.detail}`, 'err');
+                      }
+                    }
+                  }
+                } else if (!this.kp.requireSimultaneous) {
+                  // Single card tapped — ingest sequentially into Slot A or Slot B
+                  const c = await readCryptoOnTarget(targets[0]).catch(() => null);
+                  if (c) {
+                    const roleA = ['private_key', 'signed_data', 'key_sealed_data'].includes(c.cardType);
+                    if (roleA) this.kp.slotA = c;
+                    else this.kp.slotB = c;
+                    this.kp.lastDetectedCard = c;
+                    this.kp.scanStatus = `Captured ${c.cardTypeLabel} (${c.keyIdHex.slice(0, 8)}) — waiting for counterpart...`;
+                    if (this.kp.slotA && this.kp.slotB) {
+                      const res = await this._kpEvaluatePair(this.kp.slotA, this.kp.slotB, 'sequential');
+                      if (res) {
+                        this.kp.matchResult = res;
+                        if (res.ok) {
+                          if (this.presenceAudio) playTone(1180, 140, 0.12);
+                          const now = Date.now();
+                          if (continuousArmed && (now - this.kp.webhookLastTriggerTs > 3000)) {
+                            this.kp.webhookLastTriggerTs = now;
+                            this.kp.webhookState = 'triggered';
+                            this._kpFireWebhook(res);
+                          }
+                          this.notify(`${res.title} (Sequential 2-Card Match)`);
+                          if (!continuousArmed) break;
+                          // Reset slots after armed sequential fire so next pair starts fresh
+                          this.kp.slotA = null;
+                          this.kp.slotB = null;
+                        } else {
+                          this.notify(`${res.title}: ${res.detail}`, 'err');
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          } catch {}
+          await sleep(160);
+        }
+      } finally {
+        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        this.kp.scanning = false;
+        this.kp.webhookArmed = false;
+        this.kp.webhookState = 'idle';
+        this.kp.scanStatus = this.kp.matchResult && this.kp.matchResult.ok ? this.kp.matchResult.title : 'Idle';
+      }
+    },
+    async kpStartMatchScan() {
+      if (this.kp.scanning) { this.kpCancelMatchScan(); return; }
+      await this._kpRunScanLoop({ continuousArmed: false });
+    },
+    kpCancelMatchScan() {
+      this.kp.scanAbort = true;
+      this.kp.scanning = false;
+      this.kp.scanStatus = 'Idle';
+    },
+    async kpToggleWebhookArm() {
+      if (this.kp.webhookArmed) {
+        this.kp.scanAbort = true;
+        this.kp.webhookArmed = false;
+        this.kp.webhookState = 'idle';
+        this.kp.scanStatus = 'Idle';
+        this.notify('Keypair Lab webhook disarmed', 'info');
+        return;
+      }
+      await this._kpRunScanLoop({ continuousArmed: true });
+    },
+
+    // =========================================================================
+    // HOOKS PAGE (TAG UID -> GET {tag_data} / POST FULL TAG JSON WEBHOOKS)
+    // =========================================================================
+    loadHooks() {
+      try {
+        const raw = localStorage.getItem('field532_tag_hooks_v1');
+        if (raw) {
+          this.hooks.entries = parseHooksConfig(raw);
+        }
+      } catch {
+        this.hooks.entries = [];
+      }
+    },
+    saveHooks() {
+      try {
+        localStorage.setItem('field532_tag_hooks_v1', serializeHooksConfig(this.hooks.entries));
+      } catch {}
+    },
+    sortedHooks() {
+      const q = (this.hooks.filterText || '').trim().toLowerCase();
+      const filtered = q
+        ? this.hooks.entries.filter((h) =>
+          (h.url || '').toLowerCase().includes(q) ||
+          (h.uid || '').toLowerCase().includes(q) ||
+          (h.label || '').toLowerCase().includes(q) ||
+          (h.method || '').toLowerCase().includes(q))
+        : this.hooks.entries;
+      return sortTagHooks(filtered, this.hooks.sortBy, this.hooks.sortDir);
+    },
+    setHookSort(col) {
+      if (this.hooks.sortBy === col) {
+        this.hooks.sortDir = this.hooks.sortDir === 'asc' ? 'desc' : 'asc';
+      } else {
+        this.hooks.sortBy = col;
+        this.hooks.sortDir = 'asc';
+      }
+    },
+    addHook() {
+      const uid = normalizeHookUid(this.hooks.draftUid);
+      const url = (this.hooks.draftUrl || '').trim();
+      if (!uid) { this.notify('Enter a Tag UID (or tap a tag, or use * for any tag)', 'err'); return; }
+      if (!url) { this.notify('Enter a Webhook URL', 'err'); return; }
+      const entry = {
+        id: `hk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        uid,
+        label: (this.hooks.draftLabel || '').trim(),
+        method: this.hooks.draftMethod === 'GET' ? 'GET' : 'POST',
+        url,
+        enabled: true,
+        lastFiredAt: '',
+        lastStatus: '',
+      };
+      this.hooks.entries = [...this.hooks.entries, entry];
+      this.saveHooks();
+      this.hooks.draftUid = '';
+      this.hooks.draftLabel = '';
+      this.hooks.draftUrl = '';
+      this.notify(`Added ${entry.method} hook for UID ${entry.uid}`);
+    },
+    removeHook(id) {
+      this.hooks.entries = this.hooks.entries.filter((h) => h.id !== id);
+      this.saveHooks();
+    },
+    toggleHookRow(h) {
+      h.enabled = !h.enabled;
+      this.saveHooks();
+    },
+    clearAllHooks() {
+      if (!this.hooks.entries.length) return;
+      this.hooks.entries = [];
+      this.saveHooks();
+      this.notify('Cleared all hooks', 'info');
+    },
+    exportHooksFile() {
+      const json = serializeHooksConfig(this.hooks.entries);
+      this.downloadText(json, 'field532-hooks.json', 'application/json');
+      this.notify(`Exported ${this.hooks.entries.length} hook(s) to field532-hooks.json`);
+    },
+    importHooksFile(ev) {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const imported = parseHooksConfig(String(rd.result || ''));
+          this.hooks.entries = imported;
+          this.saveHooks();
+          this.notify(`Loaded ${imported.length} hook(s) from ${f.name}`);
+        } catch (e) {
+          this.notify(e.message, 'err');
+        }
+      };
+      rd.readAsText(f);
+      ev.target.value = '';
+    },
+    async readTagForNewHook() {
+      if (!this.connected) { this.notify('Connect PN532 first', 'err'); return; }
+      if (this.hooks.readingTag) return;
+      const wasActive = this.hooks.active;
+      if (wasActive) {
+        this.hooks.active = false;
+        this.hooks.watchState = 'idle';
+        await sleep(200);
+      }
+      this.hooks.readingTag = true;
+      this.busy = true;
+      try {
+        const targets = await tags.pollForTarget(6000, { multiProtocol: true, maxTg: 1 });
+        if (!targets.length) {
+          this.notify('Timed out waiting for tag (6s) — place tag on reader and try again', 'info');
+          return;
+        }
+        const uidCompact = fmtHex(targets[0].uid).replace(/\s+/g, '');
+        this.hooks.draftUid = uidCompact;
+        this.notify(`Captured UID ${uidCompact} for new hook`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.hooks.readingTag = false;
+        this.busy = false;
+      }
+    },
+    async fireSingleHook(hook, tagData) {
+      const ts = new Date().toLocaleTimeString();
+      try {
+        const req = buildTagHookRequest(hook, tagData);
+        const resp = await fetch(req.url, req.options);
+        hook.lastFiredAt = ts;
+        hook.lastStatus = `HTTP ${resp.status}`;
+        this.hooks.recentLog = [
+          { ts, method: hook.method, uid: tagData.uid_compact || tagData.uid || hook.uid, url: hook.url, status: `HTTP ${resp.status}`, ok: resp.ok },
+          ...this.hooks.recentLog.slice(0, 19),
+        ];
+        return resp.ok;
+      } catch (e) {
+        hook.lastFiredAt = ts;
+        hook.lastStatus = 'Sent / CORS';
+        this.hooks.recentLog = [
+          { ts, method: hook.method, uid: tagData.uid_compact || tagData.uid || hook.uid, url: hook.url, status: e.message || 'Network/CORS', ok: false },
+          ...this.hooks.recentLog.slice(0, 19),
+        ];
+        return false;
+      }
+    },
+    async testHook(hook) {
+      const sampleTag = this.lastTag || {
+        uid: hook.uid === '*' ? '04 11 22 33 44 55 66' : hook.uid,
+        uid_compact: hook.uid === '*' ? '04112233445566' : hook.uid,
+        chip: 'NTAG215',
+        protocol: 'ISO14443-A',
+        records: [],
+        test: true,
+        ts: new Date().toISOString(),
+      };
+      await this.fireSingleHook(hook, sampleTag);
+      this.notify(`Test-fired ${hook.method} hook -> ${hook.url} (${hook.lastStatus})`, 'info');
+    },
+    async toggleHooksActive() {
+      if (this.hooks.active) {
+        this.hooks.active = false;
+        this.hooks.watchState = 'idle';
+        this.notify('All Tag Webhooks deactivated', 'info');
+        return;
+      }
+      if (!this.connected) { this.notify('Connect PN532 first', 'err'); return; }
+      const enabledCount = this.hooks.entries.filter((h) => h.enabled !== false).length;
+      if (!enabledCount) { this.notify('Add or enable at least one hook before activating', 'err'); return; }
+
+      this.autoRead = false;
+      await this._stopAllBackgroundLoops();
+      this.hooks.active = true;
+      this.hooks.watchState = 'running';
+      this.notify(`Activated ${enabledCount} Tag Webhook(s) — listening for taps`, 'info');
+
+      let lowered = false;
+      let ticks = 0;
+      let lastPresentUid = '';
+      const lastFiredByUid = new Map();
+      try {
+        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
+        while (this.hooks.active && this.connected) {
+          ticks++;
+          try {
+            if (ticks % 4 === 0) {
+              try { await driver.setRfField(false); await sleep(45); } catch {}
+              finally { await driver.setRfField(true).catch(() => {}); }
+              await sleep(15);
+            }
+            const targets = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+            if (!targets.length) {
+              lastPresentUid = '';
+              if (this.hooks.active) this.hooks.watchState = 'running';
+            } else {
+              for (const t of targets) {
+                const uidCompact = fmtHex(t.uid).replace(/\s+/g, '').toUpperCase();
+                const matches = this.hooks.entries.filter((h) => h.enabled !== false && (h.uid === '*' || h.uid === uidCompact));
+                if (!matches.length) continue;
+                const now = Date.now();
+                const prevTs = lastFiredByUid.get(uidCompact) || 0;
+                if (uidCompact === lastPresentUid || (now - prevTs) < 3000) continue;
+
+                // Read complete tag JSON for matching UID!
+                const fullTag = await tags.readTag({
+                  passwordHex: this.readPassword,
+                  ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+                  customKeys: this.customKeys,
+                  preselectedTargets: [t],
+                });
+                if (fullTag) {
+                  this.lastTag = fullTag;
+                  lastPresentUid = uidCompact;
+                  lastFiredByUid.set(uidCompact, Date.now());
+                  this.hooks.watchState = 'triggered';
+                  if (this.presenceAudio) playTone(1040, 110, 0.1);
+                  for (const h of matches) {
+                    this.fireSingleHook(h, fullTag);
+                  }
+                  this.notify(`Triggered ${matches.length} hook(s) for ${fullTag.chip} (${uidCompact})`);
+                }
+              }
+            }
+          } catch {}
+          await sleep(140);
+        }
+      } finally {
+        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        this.hooks.active = false;
+        this.hooks.watchState = 'idle';
+      }
     },
     async runRhythmBeacon() {
       if (this.rhythmRunning) { this.rhythmRunning = false; return; }

@@ -60,7 +60,8 @@
   <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 16 NFC Forum NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
   <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
-  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="21 RF, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
+  <button class="tab" :class="tab==='hooks' && 'active'" @click="tab='hooks'" title="Map NFC Tag UIDs to GET or POST webhooks with full tag JSON payload, sorting, and Save/Load config.">Hooks <span class="pill" :class="hooks.active ? 'pill-green' : 'pill-gray'" x-show="hooks.active || hooks.entries.length" x-text="hooks.active ? 'ON' : hooks.entries.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="27 RF, Crypto Keypair, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'" title="Send manual PN532 commands, ISO 7816-4 APDUs, raw CIU ISO 14443-A frames, multi-step protocol sequences with assertions, and NDEF boundary QA vectors.">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'" title="Live human-readable interaction log with raw TX/RX hex bytes, latency, JSON export, and binary Wireshark .pcap capture export.">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px;min-width:28px;justify-content:center;font-variant-numeric:tabular-nums"></span></button>
@@ -120,7 +121,7 @@
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
             <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
             <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
-            <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)')" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
+            <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard ? '🔐 Hidden Field532 Crypto Card (Post-0xFE)' : (lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)'))" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
             <span class="pill pill-amber" x-show="multiTargets.length > 1" x-text="'⚠ ' + multiTargets.length + ' Tags Detected'" title="Multiple contactless tags were detected on the antenna coil at the same time. Details for Tg #1 are shown below."></span>
             <span style="flex:1"></span>
             <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
@@ -311,9 +312,18 @@
     <div class="card" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected" style="border-color:var(--purple)">
       <h3>
         <span>Hidden Post-<code>0xFE</code> Trailing Data Detected</span>
-        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? 'Field532 AES-128 Vault (0xF532)' : 'Field532 Post-0xFE Vault (Unencrypted 0xF533)') : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes')) : ''"></span>
+        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasCryptoCard ? 'Field532 Hidden Crypto Card (0xF534)' : (lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? 'Field532 AES-128 Vault (0xF532)' : 'Field532 Post-0xFE Vault (Unencrypted 0xF533)') : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes'))) : ''"></span>
       </h3>
       <p class="muted" style="margin-top:0;font-size:12px">Phones stop reading Type 2 NFC tags at the <code>0xFE</code> terminator byte. Field532 found non-zero hidden data starting at user-memory byte offset <b x-text="lastTag && lastTag.hidden_data ? lastTag.hidden_data.startByte : 0"></b>.</p>
+      <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--blue)" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard">
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div>
+            <div class="kv-label">Hidden Field532 Crypto Card (Post-0xFE 0xF534)</div>
+            <div class="kv-val mono" x-text="lastTag && lastTag.hidden_data ? lastTag.hidden_data.cryptoCardSummary : ''"></div>
+          </div>
+          <button class="btn-sm btn-blue" @click="kpOpenFromReadRecord(lastTag.hidden_data)">Open in Keypair Lab</button>
+        </div>
+      </div>
       <div class="row" style="gap:8px;margin-bottom:8px" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasStegoVault && lastTag.hidden_data.vaultEncrypted">
         <input type="password" x-model="readStegoPass" style="flex:1" placeholder="Enter vault passphrase to decrypt…" title="Passphrase used to derive the AES-128-CBC + CMAC key for this encrypted post-0xFE vault.">
         <button class="btn-sm btn-primary" @click="decryptReadStegoVault()">Decrypt Hidden Vault</button>
@@ -492,6 +502,7 @@
               </div>
               <div class="rec-sub" x-text="r.summary"></div>
             </div>
+            <button class="btn-sm btn-blue" x-show="r.kind === 'f532_crypto'" @click.stop="kpOpenFromReadRecord(r)" title="Inspect, verify, or decrypt this Field532 Crypto Card record in the Keypair Lab.">Open in Keypair Lab</button>
             <button class="btn-sm" @click.stop="copyText(r.full_uri || r.raw_text || r.summary)">Copy</button>
             <span class="muted" style="font-size:13px" x-text="expandedRecords[idx] ? '▾' : '▸'"></span>
           </div>
@@ -1708,6 +1719,130 @@
     </div>
   </div>
 
+  <!-- ==================== HOOKS TAB ==================== -->
+  <section x-show="tab==='hooks'">
+    <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" @keydown.enter="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" title="Open Hooks &amp; Automation documentation in README" style="margin-bottom:12px;font-size:12.5px">
+      <b>Tag UID Webhooks:</b> Bind NFC Tag UIDs (or <code>*</code> for any tag) to HTTP <code>POST</code> or <code>GET</code> webhooks. For <code>POST</code>, the complete tag JSON is sent as the request body. For <code>GET</code>, any <code>{tag_data}</code> placeholder in the URL is replaced with URL-encoded complete tag JSON (and <code>{uid}</code> with the tag UID). Hooks persist automatically in browser storage and can be exported/imported as JSON.
+    </div>
+
+    <!-- Master Enable / Disable & Config Save/Load -->
+    <div class="card">
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn-sm" :class="hooks.active ? 'btn-red' : 'btn-green'" @click="toggleHooksActive()" :disabled="!connected || (busy && !hooks.active)" x-text="hooks.active ? 'Disable Hooks' : 'Enable Hooks'" style="padding:8px 14px;font-size:13px"></button>
+          <span class="pill" :class="hooks.watchState === 'triggered' ? 'pill-green' : (hooks.watchState === 'running' ? 'pill-amber' : 'pill-gray')" x-text="hooks.watchState === 'triggered' ? 'TRIGGERED' : (hooks.watchState === 'running' ? 'ACTIVE · LISTENING' : 'IDLE')"></span>
+          <span class="muted" style="font-size:12px" x-text="hooks.entries.filter(h => h.enabled !== false).length + ' / ' + hooks.entries.length + ' enabled'"></span>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button class="btn-sm" @click="exportHooksFile()" :disabled="!hooks.entries.length" title="Download all configured hooks as a JSON file.">Save Config (.json)</button>
+          <label class="btn btn-sm" style="margin:0" title="Load a previously saved Field532 hooks JSON config file.">Load Config (.json)<input type="file" accept=".json,application/json" @change="importHooksFile($event)" style="display:none"></label>
+          <button class="btn-sm" @click="clearAllHooks()" :disabled="!hooks.entries.length || hooks.active">Clear All</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Add New Hook -->
+    <div class="card">
+      <h3 style="margin-bottom:10px">Add Tag Webhook</h3>
+      <div class="grid2" style="gap:10px;margin-bottom:10px">
+        <div class="field" style="margin:0">
+          <label class="tip-label" title="Hex UID of the tag to match (spaces optional), or * to match any tag. Click Tap Tag to read a tag in hand.">Tag UID (or <code>*</code> for any)</label>
+          <div class="row" style="gap:6px;flex-wrap:nowrap">
+            <input type="text" x-model="hooks.draftUid" class="mono" placeholder="045122CC320389 or *" style="flex:1">
+            <button class="btn-sm btn-blue" @click="readTagForNewHook()" :disabled="!connected || hooks.readingTag || (busy && !hooks.readingTag)" x-text="hooks.readingTag ? 'Waiting (6s)...' : 'Tap Tag'" title="Wait up to 6 seconds for a tag on the PN532 and fill its UID automatically."></button>
+          </div>
+        </div>
+        <div class="field" style="margin:0">
+          <label class="tip-label" title="Optional friendly name for this tag hook.">Label (optional)</label>
+          <input type="text" x-model="hooks.draftLabel" placeholder="e.g. Lab Door Badge">
+        </div>
+      </div>
+      <div class="row" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
+        <div class="field" style="margin:0;width:110px">
+          <label class="tip-label" title="POST sends full tag JSON as request body. GET replaces {tag_data} in the URL with URL-encoded full tag JSON.">Method</label>
+          <select x-model="hooks.draftMethod">
+            <option value="POST">POST</option>
+            <option value="GET">GET</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0;flex:1;min-width:260px">
+          <label class="tip-label" title="Target webhook URL. For GET, include {tag_data} where URL-encoded complete tag JSON should be inserted.">Webhook URL <span class="muted" style="font-weight:400" x-text="hooks.draftMethod === 'GET' ? '(replaces {tag_data} with URL-encoded tag JSON)' : '(POST body = complete tag JSON)'"></span></label>
+          <input type="text" x-model="hooks.draftUrl" @keydown.enter.prevent="addHook()" class="mono" :placeholder="hooks.draftMethod === 'GET' ? 'https://example.local/hook?tag={tag_data}' : 'https://example.local/api/nfc-hook'">
+        </div>
+        <button class="btn-primary" @click="addHook()" style="height:36px">+ Add Hook</button>
+      </div>
+    </div>
+
+    <!-- Configured Hooks Table -->
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;flex-wrap:wrap;gap:8px">
+        <h3 style="margin:0">Configured Hooks (<span x-text="sortedHooks().length"></span>)</h3>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <input type="text" x-model="hooks.filterText" placeholder="Filter by URL, UID, or label..." style="width:220px;padding:5px 9px;font-size:12px">
+          <button class="btn-sm" @click="setHookSort('url')" x-text="'Sort: URL ' + (hooks.sortBy==='url' ? (hooks.sortDir==='asc' ? '▲' : '▼') : '')"></button>
+          <button class="btn-sm" @click="setHookSort('uid')" x-text="'UID ' + (hooks.sortBy==='uid' ? (hooks.sortDir==='asc' ? '▲' : '▼') : '')"></button>
+          <button class="btn-sm" @click="setHookSort('method')" x-text="'Method ' + (hooks.sortBy==='method' ? (hooks.sortDir==='asc' ? '▲' : '▼') : '')"></button>
+          <button class="btn-sm" @click="setHookSort('label')" x-text="'Label ' + (hooks.sortBy==='label' ? (hooks.sortDir==='asc' ? '▲' : '▼') : '')"></button>
+        </div>
+      </div>
+
+      <template x-if="!hooks.entries.length">
+        <div class="muted" style="padding:18px 0;text-align:center;font-size:13px">No webhooks configured yet. Tap a tag or enter a UID above to add your first hook.</div>
+      </template>
+
+      <div style="overflow-x:auto" x-show="hooks.entries.length">
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px">
+          <thead>
+            <tr style="border-bottom:1px solid var(--border);text-align:left;color:var(--muted);font-size:11px;text-transform:uppercase">
+              <th style="padding:7px 6px;width:64px">State</th>
+              <th style="padding:7px 8px;cursor:pointer" @click="setHookSort('uid')">Tag UID <span x-show="hooks.sortBy==='uid'" x-text="hooks.sortDir==='asc' ? '▲' : '▼'"></span></th>
+              <th style="padding:7px 8px;cursor:pointer" @click="setHookSort('method')">Method <span x-show="hooks.sortBy==='method'" x-text="hooks.sortDir==='asc' ? '▲' : '▼'"></span></th>
+              <th style="padding:7px 8px;cursor:pointer" @click="setHookSort('url')">Webhook URL <span x-show="hooks.sortBy==='url'" x-text="hooks.sortDir==='asc' ? '▲' : '▼'"></span></th>
+              <th style="padding:7px 8px;cursor:pointer" @click="setHookSort('label')">Label <span x-show="hooks.sortBy==='label'" x-text="hooks.sortDir==='asc' ? '▲' : '▼'"></span></th>
+              <th style="padding:7px 8px">Last Status</th>
+              <th style="padding:7px 6px;text-align:right">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="h in sortedHooks()" :key="h.id">
+              <tr style="border-bottom:1px solid var(--border)" :style="h.enabled === false ? 'opacity:0.55' : ''">
+                <td style="padding:8px 6px"><button class="btn-sm" :class="h.enabled !== false ? 'btn-green' : ''" @click="toggleHookRow(h)" x-text="h.enabled !== false ? 'ON' : 'OFF'" style="min-width:44px;justify-content:center;padding:3px 7px;font-size:11px" title="Toggle this individual hook ON or OFF."></button></td>
+                <td style="padding:8px 8px;font-family:var(--mono);font-weight:600;white-space:nowrap" x-text="h.uid"></td>
+                <td style="padding:8px 8px"><span class="pill" :class="h.method === 'GET' ? 'pill-green' : 'pill-blue'" x-text="h.method"></span></td>
+                <td style="padding:8px 8px;font-family:var(--mono);word-break:break-all;max-width:360px" x-text="h.url"></td>
+                <td style="padding:8px 8px;color:var(--muted)" x-text="h.label || '-'"></td>
+                <td style="padding:8px 8px;font-size:11.5px;white-space:nowrap" x-text="h.lastStatus ? (h.lastStatus + ' @ ' + h.lastFiredAt) : '-'"></td>
+                <td style="padding:8px 6px;text-align:right;white-space:nowrap">
+                  <button class="btn-sm" @click="testHook(h)" title="Test-fire this hook now with the last read tag JSON (or sample JSON).">Test</button>
+                  <button class="btn-sm" @click="removeHook(h.id)" style="color:var(--red);margin-left:4px">Remove</button>
+                </td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Recent Executions -->
+    <div class="card" x-show="hooks.recentLog.length">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <h3 style="margin:0">Recent Hook Executions</h3>
+        <button class="btn-sm" @click="hooks.recentLog = []">Clear Log</button>
+      </div>
+      <div style="font-family:var(--mono);font-size:11.5px;max-height:180px;overflow-y:auto">
+        <template x-for="(ev, idx) in hooks.recentLog" :key="idx">
+          <div style="padding:4px 0;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="muted" x-text="ev.ts"></span>
+            <span class="pill" :class="ev.method === 'GET' ? 'pill-green' : 'pill-blue'" x-text="ev.method" style="font-size:10px"></span>
+            <span x-text="ev.uid"></span>
+            <span class="muted" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" x-text="ev.url"></span>
+            <span class="pill" :class="ev.ok ? 'pill-green' : 'pill-amber'" x-text="ev.status" style="font-size:10px"></span>
+          </div>
+        </template>
+      </div>
+    </div>
+  </section>
+
   <!-- ==================== LABS TAB ==================== -->
   <div x-show="tab==='labs'">
     <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" @keydown.enter="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" title="Open Labs Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
@@ -2386,18 +2521,189 @@
           <div class="field" style="margin:0"><label class="tip-label" title="First required tag UID (hex, spaces optional).">Card A UID</label><input type="text" x-model="launchKeyA" class="mono" placeholder="04112233445566"></div>
           <div class="field" style="margin:0"><label class="tip-label" title="Second required tag UID (hex, spaces optional) that must be stacked simultaneously with Card A.">Card B UID</label><input type="text" x-model="launchKeyB" class="mono" placeholder="04AABBCCDDEEFF"></div>
         </div>
-        <div class="row">
-          <button class="btn-sm btn-primary" @click="runDualLaunchCheck()" :disabled="!connected || busy" title="Poll MaxTg=2 anti-collision and verify both Card A and Card B are present at the same time.">Verify Dual-Card Stack</button>
+        <div class="row" style="margin-bottom:8px">
+          <button class="btn-sm btn-primary" @click="runDualLaunchCheck()" :disabled="!connected || busy || launchArmed" title="One-shot MaxTg=2 anti-collision check to verify both Card A and Card B are present at the same time.">Verify Dual-Card Stack</button>
+          <button class="btn-sm" :class="launchArmed ? 'btn-red' : 'btn-green'" @click="toggleDualLaunchArm()" :disabled="!connected || (busy && !launchArmed)" x-text="launchArmed ? 'Disarm Webhook' : 'Arm Webhook'" title="Continuously watch for both UIDs stacked simultaneously and fire the webhook when matched."></button>
+          <span class="pill" :class="launchWatchState === 'triggered' ? 'pill-green' : (launchWatchState === 'running' ? 'pill-amber' : 'pill-gray')" x-text="launchWatchState === 'triggered' ? 'TRIGGERED' : (launchWatchState === 'running' ? 'ARMED · RUNNING' : 'IDLE')"></span>
           <span class="pill" x-show="launchResult" :class="launchResult && launchResult.unlocked ? 'pill-green' : 'pill-red'" x-text="launchResult ? (launchResult.unlocked ? 'VERIFIED (BOTH PRESENT)' : 'NOT MATCHED') : ''"></span>
+        </div>
+        <div class="field" style="margin:0">
+          <label class="tip-label" title="Optional HTTP POST webhook URL fired with JSON payload when both Card A and Card B UIDs are present simultaneously.">Lockout Webhook URL (POST JSON on match)</label>
+          <input type="text" x-model="launchWebhook" class="mono" placeholder="https://example.local/hooks/dual-lockout">
         </div>
       </div>
     </div>
 
-      <!-- 20. PN532 GPIO Automation Rules -->
+      <!-- 20. Asymmetric Keypair, Signing & Encrypted Card Lab (field532:crypto) -->
+      <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab27')" :aria-expanded="Boolean(labsOpen['lab27'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">20. Asymmetric Keypair, Signing &amp; Encrypted Card Lab (<code>field532:crypto</code>)</span>
+          <span class="lab-head-sub">SSH / PEM / JWK keypair cards, Private-key password wrap, Signed / Sealed / Encrypted NDEF cards, Dual &amp; Sequential verification + Armed Webhook</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab27'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab27']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Stores compact binary keys, signatures, and encrypted messages inside standard NFC Forum External Type records (<code>field532:crypto</code>) so they mix cleanly alongside URLs, Text, or vCards on the same tag. Auto-recognizes OpenSSH (<code>ssh-ed25519</code>, <code>ecdsa-sha2-*</code>, <code>ssh-rsa</code>, <code>OPENSSH PRIVATE KEY</code>), PEM (PKCS#8/SPKI/SEC1/PKCS#1), JWK, and raw hex.</p>
+
+        <!-- Section 1: Keypair Input & Provisioning -->
+        <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <strong style="font-size:12.5px">1. Keypair &amp; Card Provisioning</strong>
+              <select x-model="kp.genAlg" style="width:auto;padding:4px 8px;font-size:12px" title="Algorithm for 1-click keypair generation or raw hex hint.">
+                <option value="ed25519">Ed25519 (32B · fits NTAG213+)</option>
+                <option value="p256">ECDSA/ECDH P-256 (fits NTAG213+)</option>
+                <option value="p384">ECDSA/ECDH P-384 (fits NTAG215+)</option>
+                <option value="x25519">X25519 ECDH (32B · fits NTAG213+)</option>
+                <option value="rsa2048">RSA-2048 (Pub NTAG215+ / Priv Type 4)</option>
+              </select>
+              <input type="text" x-model="kp.label" placeholder="Optional label (e.g. adam@host)" style="width:170px;padding:4px 8px;font-size:12px">
+              <button class="btn-sm btn-primary" @click="kpGeneratePair()" title="Generate a fresh local keypair using WebCrypto.">Generate Keypair</button>
+              <button class="btn-sm" @click="kpClearKeys()">Clear</button>
+            </div>
+            <div class="row" style="gap:12px;flex-wrap:wrap">
+              <label class="row" style="font-size:12px;cursor:pointer" title="Read existing NDEF records on the tag and preserve non-crypto records when writing.">
+                <input type="checkbox" x-model="kp.preserveNdef"> Mix with existing NDEF records
+              </label>
+              <label class="row" style="font-size:12px;cursor:pointer" title="Store the field532:crypto record in Type 2 user memory AFTER the 0xFE NDEF terminator (0xF534) so phones only see normal NDEF records while Field532 reads it transparently.">
+                <input type="checkbox" x-model="kp.hideAfterFe"> Hide after <code>0xFE</code> (invisible to phones)
+              </label>
+            </div>
+          </div>
+
+          <div class="grid2" style="gap:10px;margin-bottom:8px">
+            <!-- Private Key Column -->
+            <div style="background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:10px">
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <strong style="font-size:12px">Private Key</strong>
+                <div class="row" style="gap:4px">
+                  <span class="pill pill-green" x-show="kp.privParsed" x-text="kp.privParsed ? (kp.privParsed.algLabel + ' · ' + kp.privParsed.keyIdHex.slice(0,8)) : ''" style="font-size:10.5px"></span>
+                  <label class="btn btn-sm" style="margin:0;padding:3px 7px;font-size:11px">Import File<input type="file" @change="kpImportKeyFile('private', $event)" style="display:none"></label>
+                </div>
+              </div>
+              <textarea rows="3" x-model="kp.privInput" @input.debounce.250ms="kpParsePrivateInput()" class="mono" style="font-size:11px;margin-bottom:6px" placeholder="Paste OPENSSH PRIVATE KEY, PEM PRIVATE KEY, SEC1 EC, JWK, or raw hex..."></textarea>
+              <div x-show="kp.privError" style="color:var(--red);font-size:11px;margin-bottom:6px" x-text="kp.privError"></div>
+              <div class="field" style="margin:0 0 6px">
+                <input type="password" x-model="kp.privCardPassword" autocomplete="new-password" style="font-size:12px;padding:5px 8px" placeholder="Optional password to lock Private Key card (PBKDF2 + AES-GCM)">
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn-sm btn-primary" @click="kpWritePrivateCard(false)" :disabled="!connected || busy || !kp.privParsed">Write Private Key Card</button>
+                <button class="btn-sm" @click="kpWritePrivateCard(true)" :disabled="!kp.privParsed" title="Add this Private Key record to the Write tab to combine with other NDEF records.">+ Write Tab</button>
+              </div>
+            </div>
+
+            <!-- Public Key Column -->
+            <div style="background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:10px">
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <strong style="font-size:12px">Public Key</strong>
+                <div class="row" style="gap:4px">
+                  <span class="pill pill-blue" x-show="kp.pubParsed" x-text="kp.pubParsed ? (kp.pubParsed.algLabel + ' · ' + kp.pubParsed.keyIdHex.slice(0,8)) : ''" style="font-size:10.5px"></span>
+                  <label class="btn btn-sm" style="margin:0;padding:3px 7px;font-size:11px">Import File<input type="file" @change="kpImportKeyFile('public', $event)" style="display:none"></label>
+                </div>
+              </div>
+              <textarea rows="3" x-model="kp.pubInput" @input.debounce.250ms="kpParsePublicInput()" class="mono" style="font-size:11px;margin-bottom:6px" placeholder="Paste ssh-ed25519, ecdsa-sha2-nistp256, ssh-rsa, PEM PUBLIC KEY, JWK, or raw hex..."></textarea>
+              <div x-show="kp.pubError" style="color:var(--red);font-size:11px;margin-bottom:6px" x-text="kp.pubError"></div>
+              <label class="row" style="font-size:11.5px;margin-bottom:8px;cursor:pointer;color:var(--muted)" title="When OFF (default), Field532 asks for the Private Key card password every time it is needed. Check to cache it in memory until Disconnect/Clear.">
+                <input type="checkbox" x-model="kp.rememberPrivPassword" @change="if (!kp.rememberPrivPassword) kp.sessionPrivPassword = ''"> Remember private key password for this session
+              </label>
+              <div class="row" style="gap:6px">
+                <button class="btn-sm btn-blue" @click="kpWritePublicCard(false)" :disabled="!connected || busy || (!kp.pubParsed && !kp.privParsed)">Write Public Key Card</button>
+                <button class="btn-sm" @click="kpWritePublicCard(true)" :disabled="!kp.pubParsed && !kp.privParsed" title="Add this Public Key record to the Write tab to combine with other NDEF records.">+ Write Tab</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inline Password Prompt for Protected Private Key Cards -->
+        <div x-show="kp.promptPasswordOpen" style="background:rgba(249,115,22,.12);border:1px solid var(--accent);border-radius:8px;padding:10px;margin:8px 0">
+          <div style="font-weight:700;font-size:12.5px;margin-bottom:6px" x-text="kp.promptPasswordReason || 'Enter Private Key card password'"></div>
+          <div class="row" style="gap:6px">
+            <input type="password" x-model="kp.promptPasswordInput" @keydown.enter.prevent="kpSubmitPasswordPrompt()" placeholder="Private Key card password..." style="max-width:280px;padding:5px 8px;font-size:12.5px">
+            <button class="btn-sm btn-primary" @click="kpSubmitPasswordPrompt()">Unlock</button>
+            <button class="btn-sm" @click="kpCancelPasswordPrompt()">Cancel</button>
+          </div>
+        </div>
+
+        <!-- Section 2: Message Data & Crypto Card Operations -->
+        <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px">
+            <strong style="font-size:12.5px">2. Message / Data (Plaintext, Signed, Sealed, or Decoded Output)</strong>
+            <span class="mono muted" style="font-size:11px" x-text="(new TextEncoder().encode(kp.messageText || '').length) + ' UTF-8 bytes'"></span>
+          </div>
+          <textarea rows="4" x-model="kp.messageText" class="mono" style="font-size:12px;margin-bottom:8px" placeholder="Enter message to sign or encrypt onto a card — or scan a Signed / Sealed / Encrypted card to display decoded data here..."></textarea>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn-sm btn-blue" @click="kpReadCryptoCard()" :disabled="!connected || busy || kp.scanning || kp.webhookArmed" title="Read a single card and auto-detect whether it is a Private Key, Public Key, Signed Data, Key-Sealed Data, or Encrypted Data card.">Read / Detect Crypto Card</button>
+            <button class="btn-sm btn-primary" @click="kpWriteSignedCard(false)" :disabled="!connected || busy || !kp.privParsed || !kp.messageText" title="Sign message with Private Key so scanning the Public Key card verifies authenticity.">Write Signed Data Card</button>
+            <button class="btn-sm btn-primary" @click="kpWriteKeySealedCard(false)" :disabled="!connected || busy || !kp.privParsed || !kp.messageText" title="Encrypt + sign message with Private Key so scanning the matching Public Key card decodes and verifies it.">Write Key-Sealed Card (Priv -> Pub)</button>
+            <button class="btn-sm" @click="kpWriteEncryptedCard(false)" :disabled="!connected || busy || (!kp.pubParsed && !kp.privParsed) || !kp.messageText" title="Encrypt message with Public Key (ECIES / RSA-OAEP) so only the matching Private Key card can decrypt it.">Write Encrypted Card (Pub -> Priv)</button>
+          </div>
+          <div x-show="kp.lastDetectedCard" style="background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:12px;margin-bottom:8px">
+            <span class="muted">Last Detected Card:</span>
+            <strong x-text="kp.lastDetectedCard ? kp.lastDetectedCard.cardTypeLabel : ''"></strong>
+            <span class="pill pill-blue" style="margin-left:4px;font-size:10.5px" x-text="kp.lastDetectedCard ? kp.lastDetectedCard.algLabel : ''"></span>
+            <span class="pill pill-amber" style="margin-left:4px;font-size:10.5px" x-show="kp.lastDetectedCard && kp.lastDetectedCard.passwordProtected">Password Protected</span>
+            <span class="mono muted" style="margin-left:6px;font-size:11px" x-text="kp.lastDetectedCard ? ('Key ' + kp.lastDetectedCard.keyIdHex.slice(0,8) + (kp.lastDetectedCard.uid ? ' · UID ' + kp.lastDetectedCard.uid : '')) : ''"></span>
+          </div>
+        </div>
+
+        <!-- Section 3: Dual-Card & Sequential Matching + Armed Webhook -->
+        <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:8px">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:6px">
+            <strong style="font-size:12.5px">3. Dual-Card / Sequential Verification &amp; Armed Webhook</strong>
+            <label class="row" style="font-size:12px;cursor:pointer" title="Unchecked (default): works both when both cards are stacked simultaneously AND when tapped one-then-the-other. Checked: requires both cards on the coil at the same time.">
+              <input type="checkbox" x-model="kp.requireSimultaneous"> Require simultaneous 2-card stack only
+            </label>
+          </div>
+
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
+            <select x-model="kp.matchMode" style="width:auto;padding:5px 8px;font-size:12px">
+              <option value="keypair">Matching Keypair (Private Key + Public Key)</option>
+              <option value="signed_pub">Verify Signed Card (Signed Data + Public Key)</option>
+              <option value="sealed_pub">Decode Key-Sealed Card (Priv-Sealed Data + Public Key)</option>
+              <option value="encrypted_priv">Decrypt Confidential Card (Encrypted Data + Private Key)</option>
+            </select>
+            <button class="btn-sm" :class="kp.scanning ? 'btn-red' : 'btn-primary'" @click="kpStartMatchScan()" :disabled="!connected || (busy && !kp.scanning) || kp.webhookArmed" x-text="kp.scanning ? 'Cancel Scan' : 'Wait for Match (Scan)'"></button>
+            <button class="btn-sm" @click="kpResetSlots()">Reset Slots</button>
+            <span class="pill" :class="kp.scanning ? 'pill-amber' : 'pill-gray'" x-text="kp.scanStatus"></span>
+          </div>
+
+          <div class="grid2" style="gap:8px;margin-bottom:8px">
+            <div style="background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:11.5px">
+              <div class="muted" style="font-size:10.5px;text-transform:uppercase">Slot A (Private / Signed / Sealed)</div>
+              <div class="mono" x-text="kp.slotA ? (kp.slotA.cardTypeLabel + ' · ' + kp.slotA.algLabel + ' · ' + kp.slotA.keyIdHex.slice(0,8)) : 'Waiting for card...'"></div>
+            </div>
+            <div style="background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:7px 10px;font-size:11.5px">
+              <div class="muted" style="font-size:10.5px;text-transform:uppercase">Slot B (Public / Encrypted)</div>
+              <div class="mono" x-text="kp.slotB ? (kp.slotB.cardTypeLabel + ' · ' + kp.slotB.algLabel + ' · ' + kp.slotB.keyIdHex.slice(0,8)) : 'Waiting for card...'"></div>
+            </div>
+          </div>
+
+          <div x-show="kp.matchResult" class="kp-res-box" :class="kp.matchResult && kp.matchResult.ok ? 'kp-res-ok' : 'kp-res-err'">
+            <div class="row" style="justify-content:space-between">
+              <strong x-text="kp.matchResult ? kp.matchResult.title : ''"></strong>
+              <span class="mono muted" style="font-size:11px" x-text="kp.matchResult ? (kp.matchResult.mode + ' · Key ' + (kp.matchResult.keyIdHex || '').slice(0,8)) : ''"></span>
+            </div>
+            <div style="margin-top:3px" x-text="kp.matchResult ? kp.matchResult.detail : ''"></div>
+          </div>
+
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="margin:0;flex:1;min-width:240px">
+              <label class="tip-label" title="HTTP POST webhook URL fired when the selected crypto match mode succeeds (matching keypair, verified signed card, or verified private-sealed card).">Crypto Match Webhook URL (POST JSON on verified match)</label>
+              <input type="text" x-model="kp.webhookUrl" class="mono" placeholder="https://example.local/hooks/crypto-match">
+            </div>
+            <button class="btn-sm" :class="kp.webhookArmed ? 'btn-red' : 'btn-green'" @click="kpToggleWebhookArm()" :disabled="!connected || (busy && !kp.webhookArmed) || kp.scanning" x-text="kp.webhookArmed ? 'Disarm Webhook' : 'Arm Webhook'"></button>
+            <span class="pill" :class="kp.webhookState === 'triggered' ? 'pill-green' : (kp.webhookState === 'running' ? 'pill-amber' : 'pill-gray')" x-text="kp.webhookState === 'triggered' ? 'TRIGGERED' : (kp.webhookState === 'running' ? 'ARMED · RUNNING' : 'IDLE')"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+      <!-- 21. PN532 GPIO Automation Rules -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab6')" :aria-expanded="Boolean(labsOpen['lab6'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">20. PN532 GPIO Automation Rules (<code>P30-P35</code>)</span>
+          <span class="lab-head-title">21. PN532 GPIO Automation Rules (<code>P30-P35</code>)</span>
           <span class="lab-head-sub">Tag-triggered 3.3V CMOS P30-P35 GPIO rules (electrical safety guarded)</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
@@ -2420,11 +2726,11 @@
       </div>
     </div>
 
-      <!-- 21. Wireless Power & NFC LED Dimmer -->
+      <!-- 22. Wireless Power & NFC LED Dimmer -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab4')" :aria-expanded="Boolean(labsOpen['lab4'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">21. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</span>
+          <span class="lab-head-title">22. Wireless Power &amp; NFC LED Dimmer (<code>CIU_CWGsP 0x6318</code>)</span>
           <span class="lab-head-sub">64-step RF carrier power dimmer & NFC LED breathing wave</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab4'] ? '−' : '+'"></span>
@@ -2446,11 +2752,11 @@
       </div>
     </div>
 
-      <!-- 22. 2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat -->
+      <!-- 23. 2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('p2p')" :aria-expanded="Boolean(labsOpen['p2p'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">22. 2-Unit Air-Gapped NFC-DEP File Transfer &amp; Encrypted Chat</span>
+          <span class="lab-head-title">23. 2-Unit Air-Gapped NFC-DEP File Transfer &amp; Encrypted Chat</span>
           <span class="lab-head-sub">ISO 18092 NFC-DEP · 106-424 kbps · Ephemeral ECDH P-256 + 6-Word SAS, Multi-File SHA-256 Bundles &amp; Encrypted Chat</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['p2p'] ? '−' : '+'"></span>
@@ -2519,11 +2825,11 @@
       </div>
     </div>
 
-      <!-- 23. 2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark -->
+      <!-- 24. 2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab_docking')" :aria-expanded="Boolean(labsOpen['lab_docking'])">
         <div class="lab-head-main">
-          <span class="lab-head-title"><span>23. 2-Unit NFC-DEP Docking Alignment Sensor &amp; Ping Benchmark</span>
+          <span class="lab-head-title"><span>24. 2-Unit NFC-DEP Docking Alignment Sensor &amp; Ping Benchmark</span>
           <span class="pill" x-show="dockingRunning || dockingBeaconRunning" :class="(dockingQuality >= 75 || dockingBeaconRunning) ? 'pill-green' : 'pill-amber'" x-text="dockingBeaconRunning ? ('◎ Beacon (' + dockingBeaconCount + ')') : (dockingState + ' (' + dockingQuality + '%)')"></span></span>
           <span class="lab-head-sub">Live 2-PN532 coil-alignment quality meter, audio pitch indicator &amp; 8-packet DEP PING/PONG RTT benchmark</span>
         </div>
@@ -2561,11 +2867,11 @@
       </div>
     </div>
 
-      <!-- 24. 13.56 MHz OOK Radio Terminal & Morse Beacon -->
+      <!-- 25. 13.56 MHz OOK Radio Terminal & Morse Beacon -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab2')" :aria-expanded="Boolean(labsOpen['lab2'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">24. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</span>
+          <span class="lab-head-title">25. 13.56 MHz OOK Radio Terminal &amp; Morse Beacon</span>
           <span class="lab-head-sub">13.56 MHz OOK Morse/Data TX + 2-PN532 live RX decoder</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab2'] ? '−' : '+'"></span>
@@ -2589,11 +2895,11 @@
       </div>
     </div>
 
-      <!-- 25. Harmonic FM / AM Transmitter (Morse & CRC-8 Framed Data Packets) -->
+      <!-- 26. Harmonic FM / AM Transmitter (Morse & CRC-8 Framed Data Packets) -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab16')" :aria-expanded="Boolean(labsOpen['lab16'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">25. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</span>
+          <span class="lab-head-title">26. Harmonic FM / AM Transmitter (Morse &amp; Framed Data Packets)</span>
           <span class="lab-head-sub">94.92 MHz FM / 13.56 MHz AM Morse & CRC-8 framed data TX + beacons</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab16'] ? '−' : '+'"></span>
@@ -2642,11 +2948,11 @@
       </div>
     </div>
 
-      <!-- 26. Harmonic Radio Receiver & Packet / Morse Decoder -->
+      <!-- 27. Harmonic Radio Receiver & Packet / Morse Decoder -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab17')" :aria-expanded="Boolean(labsOpen['lab17'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">26. Harmonic Radio Receiver &amp; Packet / Morse Decoder</span>
+          <span class="lab-head-title">27. Harmonic Radio Receiver &amp; Packet / Morse Decoder</span>
           <span class="lab-head-sub">Passive 13.56 MHz receiver & CRC-8 packet / Morse timing decoder</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab17'] ? '−' : '+'"></span>
@@ -2859,6 +3165,40 @@
         <div class="field"><label class="tip-label" :title="fieldTip('external','ext_type')">External Type (domain:type)</label><input type="text" x-model="draft.ext_type" :title="fieldTip('external','ext_type')" class="mono"></div>
         <div class="field"><label class="tip-label" :title="fieldTip('external','payload')">Payload</label><textarea rows="3" x-model="draft.payload" :title="fieldTip('external','payload')" class="mono"></textarea></div>
         <label class="row tip-label" :title="fieldTip('external','as_hex')"><input type="checkbox" x-model="draft.as_hex"> Interpret as hex bytes</label>
+      </div>
+    </template>
+
+    <template x-if="draft.kind === 'f532_crypto'">
+      <div>
+        <div class="grid2" style="gap:8px">
+          <div class="field">
+            <label class="tip-label" :title="fieldTip('f532_crypto','card_type')">Encrypted Card Type</label>
+            <select x-model="draft.card_type">
+              <option value="private_key">Private Key</option>
+              <option value="public_key">Public Key</option>
+              <option value="encrypted_data">Encrypted Data (Pub -> Priv)</option>
+              <option value="signed_data">Signed Data</option>
+              <option value="key_sealed_data">Key-Sealed Data (Priv -> Pub)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="tip-label" :title="fieldTip('f532_crypto','alg')">Encryption / Key Type</label>
+            <select x-model="draft.alg">
+              <option value="ed25519">Ed25519</option>
+              <option value="p256">ECDSA/ECDH P-256</option>
+              <option value="p384">ECDSA/ECDH P-384</option>
+              <option value="x25519">X25519</option>
+              <option value="rsa2048">RSA-2048</option>
+              <option value="aes256gcm">AES-256-GCM</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid2" style="gap:8px">
+          <div class="field"><label class="tip-label" :title="fieldTip('f532_crypto','key_id')">Key ID (16 hex chars)</label><input type="text" x-model="draft.key_id" class="mono" placeholder="0123456789ABCDEF"></div>
+          <div class="field"><label class="tip-label" :title="fieldTip('f532_crypto','label')">Optional Label / Comment</label><input type="text" x-model="draft.label" placeholder="adam@workstation"></div>
+        </div>
+        <div class="field"><label class="tip-label" :title="fieldTip('f532_crypto','data_hex')">Variable Data Payload (Hex)</label><textarea rows="3" x-model="draft.data_hex" class="mono" placeholder="Hex payload bytes (or generate in Labs -> 20. Keypair Lab)"></textarea></div>
+        <label class="row" style="font-size:12px"><input type="checkbox" x-model="draft.password_protected"> Password-Protected flag (PBKDF2 + AES-256-GCM)</label>
       </div>
     </template>
 

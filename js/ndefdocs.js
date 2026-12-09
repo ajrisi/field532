@@ -132,6 +132,16 @@ export const RECORD_DOCS = {
       payload_hex: 'Optional raw hex payload bytes associated with this Absolute URI record (leave empty if the URI itself is the entire record).',
     },
   },
+  f532_crypto: {
+    summary: 'Field532 Crypto Card record (NFC Forum External Type "field532:crypto"). Cleanly stores a Private Key, Public Key, Encrypted Data, Signed Data, or Key-Sealed Data payload alongside any other NDEF records on the same tag.',
+    fields: {
+      card_type: 'Role of this Field532 crypto record: Private Key, Public Key, Encrypted Data (Pub -> Priv), Signed Data, or Key-Sealed Data (Priv -> Pub).',
+      alg: 'Cryptographic algorithm: Ed25519, ECDSA/ECDH P-256, ECDSA/ECDH P-384, X25519, RSA-2048, or AES-256-GCM.',
+      key_id: '8-byte (16 hex char) key fingerprint (first 8 bytes of SHA-256 of canonical public key) used to match keypairs and signatures across cards.',
+      label: 'Optional UTF-8 label or SSH comment (e.g. "adam@workstation").',
+      data_hex: 'Variable-length binary payload in hexadecimal (managed automatically by the Keypair Lab, or editable manually here).',
+    },
+  },
   raw: {
     summary: 'Low-level NDEF record builder for arbitrary TNF values (0x00 Empty through 0x06 Unchanged), custom Type bytes, and raw hex payloads. Use for protocol testing or non-standard records.',
     fields: {

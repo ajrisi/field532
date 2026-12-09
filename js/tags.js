@@ -16,6 +16,7 @@ import { verifyNxpOriginalitySignature } from './crypto_extra.js';
 import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } from './mifare_tools.js';
 import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
+import { unpackHiddenF532Crypto } from './keypair_lab.js';
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
 export const MIFARE_CMD_INCREMENT = 0xC1;
@@ -60,6 +61,9 @@ export function detectHiddenTrailingData(userBytes) {
   let hasStegoVault = false;
   let vaultEncrypted = false;
   let vaultPlaintext = '';
+  let hasCryptoCard = false;
+  let cryptoCardDecoded = null;
+  let cryptoCardSummary = '';
   for (let k = 0; k + 8 <= after.length; k++) {
     if (after[k] === 0xF5 && after[k + 1] === 0x32 && k + 26 <= after.length) {
       hasStegoVault = true;
@@ -76,11 +80,21 @@ export function detectHiddenTrailingData(userBytes) {
       } catch {}
     }
   }
+  const hiddenCrypto = unpackHiddenF532Crypto(after);
+  if (hiddenCrypto && hiddenCrypto.decoded) {
+    const d = hiddenCrypto.decoded;
+    hasCryptoCard = true;
+    cryptoCardDecoded = d;
+    cryptoCardSummary = `${d.cardTypeLabel} (${d.algLabel}${d.passwordProtected ? ' · PWD' : ''}) · Key ${d.keyIdHex.slice(0, 8)}${d.label ? ' · ' + d.label : ''}`;
+  }
   return {
     detected: true,
     hasStegoVault,
     vaultEncrypted,
     vaultPlaintext,
+    hasCryptoCard,
+    cryptoCardDecoded,
+    cryptoCardSummary,
     terminatorOffset: termOff,
     startByte: termOff + 1 + firstNz,
     totalBytes: hiddenSlice.length,

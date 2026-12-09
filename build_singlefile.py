@@ -16,12 +16,13 @@ TIER4_JS_PATH = os.path.join(ROOT, "js", "mifare_tier4.js")
 
 MODULES = [
     "js/constants.js",
+    "js/crypto_extra.js",
+    "js/keypair_lab.js",
     "js/logger.js",
     "js/pn532.js",
     "js/transports.js",
     "js/ndef.js",
     "js/des3.js",
-    "js/crypto_extra.js",
     "js/mifare_tier4.js",
     "js/mifare_tools.js",
     "js/desfire.js",
