@@ -304,7 +304,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (72 tests across 26 suites):
+Run the automated JavaScript test suite (78 tests across 28 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -331,6 +331,7 @@ field532/
 │   ├── keypair_lab.js           # Asymmetric keypair parser/generator (SSH/PEM/JWK), field532:crypto & post-0xFE 0xF534 codec
 │   ├── des3.js                  # Pure-JS 2-key 3DES-CBC & ISO 9797-1 Alg 3 Retail MAC
 │   ├── crypto_extra.js          # Pure-JS AES-128, RFC 4493 AES-CMAC, AN10922 KDF, SHA-1/SHA-256, HMAC-SHA256, ECDSA secp128r1
+│   ├── amiibo_crypto.js         # Air-gapped NTAG215 Amiibo AES-128-CTR + HMAC-SHA256 verification, decryption & re-keying (zero embedded keys)
 │   ├── mifare_tier4.js          # Baked offline Tier 4 dictionary (generated from key_dicts/merged_all.dic)
 │   ├── mifare_tools.js          # Sector Trailer C1/C2/C3 builder/decoder, MAD1/2 parser, Block 0 fingerprint, .dic parser
 │   ├── desfire.js               # DESFire EV1/2/3 inspector, KeySettings/KeyVersion/Value, AES/DES/3DES auth, NTAG 424 SUN & SDM 0x5F
@@ -343,6 +344,7 @@ field532/
 │   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
 │   ├── gaming_forensics.js      # Air-gapped Gaming & Proprietary Tag classifier (Amiibo NTAG215 & NTAG I2C Plus 2K, LEGO Dimensions, Disney Infinity, Skylanders, Topaz 512, binary entropy)
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd (incl. 532B/572B NTAG215 & 512B Topaz)
+│   ├── key_vault.js             # Extensible browser-persisted (localStorage) Decryption Key Vault & automatic tag decryption framework
 │   ├── forensics.js             # Peak read-only multi-layer silicon/timing/applet forensics engine
 │   ├── forensics_lab.js         # Wireshark .pcap export, SHA-256 Sealed Evidence Bundles, Badge Fleet auditor, Air-Gap check
 │   ├── sequencer.js             # Multi-step APDU/PN532 Protocol Sequencer & 7-vector NDEF/TLV boundary QA
@@ -358,7 +360,7 @@ field532/
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Generates js/mifare_tier4.js & bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (72 tests across 26 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (78 tests across 28 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

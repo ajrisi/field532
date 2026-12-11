@@ -10,7 +10,10 @@ import { InteractionLog } from './logger.js';
 import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
 import { PN532Driver, buildPn532Frame } from './pn532.js';
 import { encodeRecords, wrapNdefTlv } from './ndef.js';
-import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags } from './tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile } from './tags.js';
+import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
+
+const keyVault = createKeyVault();
 import { CardEmulator } from './emulator.js';
 import { ReaderHoneypot, formatHoneypotReport } from './reader_honeypot.js';
 import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
@@ -101,6 +104,9 @@ window.pn532App = function () {
 
     // Read tab
     lastTag: null,
+    keyVaultEntries: [],
+    showKeyVaultPanel: false,
+    showDecryptedPages: false,
     readStegoPass: '',
     readStegoDecrypted: '',
     multiTargets: [],
@@ -587,6 +593,10 @@ window.pn532App = function () {
         } catch {}
       }
 
+      // 2b. Restore persisted decryption Key Vault entries from browser localStorage
+      keyVault.load();
+      this.keyVaultEntries = keyVault.listEntries();
+
       // 3. First-time welcome modal (shows once; once dismissed, never re-appears automatically)
       const welcomed = localStorage.getItem(WELCOME_KEY) === '1';
       if (!welcomed) {
@@ -797,6 +807,8 @@ window.pn532App = function () {
         this.keyScanProgress = null;
         this.keyScanResult = null;
       }
+      this.showKeyVaultPanel = false;
+      this.showDecryptedPages = false;
       tags.lastReadTag = null;
       this.notify('Read page cleared - ready to scan a fresh card', 'info');
     },
@@ -813,7 +825,9 @@ window.pn532App = function () {
           timeoutMs: silent ? 1500 : 8000,
           resetRf: !silent,
         });
+        this._applyKeyVaultToTag(tag);
         this.lastTag = tag;
+        this.showDecryptedPages = false;
         this.multiTargets = (tag.co_detected_targets && tag.co_detected_targets.length > 1) ? tag.co_detected_targets : [];
         this.readStegoDecrypted = '';
         this.emvPublicResult = null;
@@ -994,7 +1008,9 @@ window.pn532App = function () {
                   });
                   if (t) {
                     failedPresentKey = '';
+                    this._applyKeyVaultToTag(t);
                     this.lastTag = t;
+                    this.showDecryptedPages = false;
                     this.multiTargets = coTargets.length > 1 ? coTargets : [];
                     this.inspectPinned = false;
                     this._initDefaultInspector(t);
@@ -2005,7 +2021,10 @@ window.pn532App = function () {
     loadFleetItemToRead(idx) {
       const item = this.caseFleet[idx];
       if (!item || !item.tag) return;
-      this.lastTag = JSON.parse(JSON.stringify(item.tag));
+      const cloned = JSON.parse(JSON.stringify(item.tag));
+      this._applyKeyVaultToTag(cloned);
+      this.lastTag = cloned;
+      this.showDecryptedPages = false;
       this.inspectPinned = false;
       this._initDefaultInspector(this.lastTag);
       this.tab = 'read';
@@ -2049,9 +2068,13 @@ window.pn532App = function () {
       if (!window.confirm('ZEROIZE LAB SESSION?\n\nThis permanently wipes all locally saved custom MIFARE keys, NDEF profiles, Case Fleet dumps, Activity Logs, Forensics reports, Honeypot sessions, and Terminal history from this browser. Continue?')) return;
       this.autoRead = false;
       await this._stopAllBackgroundLoops();
-      for (const k of [PROFILES_KEY, WELCOME_KEY, CUSTOM_KEYS_STORAGE]) {
+      for (const k of [PROFILES_KEY, WELCOME_KEY, CUSTOM_KEYS_STORAGE, KEY_VAULT_STORAGE_KEY]) {
         try { localStorage.removeItem(k); } catch {}
       }
+      keyVault.clear();
+      this.keyVaultEntries = [];
+      this.showKeyVaultPanel = false;
+      this.showDecryptedPages = false;
       this.customKeys = [];
       this.profiles = [];
       this.keyScanCustomKeys = [];
@@ -2342,7 +2365,9 @@ window.pn532App = function () {
         if (this.autoRead) this.autoRead = false;
         this.multiTargets = [];
         this.tagDiff = null;
+        this._applyKeyVaultToTag(tag);
         this.lastTag = tag;
+        this.showDecryptedPages = false;
         this.readStegoDecrypted = '';
         this.emvPublicResult = null;
         this.felicaServiceResult = null;
@@ -2351,11 +2376,26 @@ window.pn532App = function () {
         this._initDefaultInspector(tag);
         if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
         const propNote = tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '';
-        this.notify(`Imported ${f.name} (${tag.chip}${propNote}, ${tag.records.length} record(s))`);
+        const decNote = tag.decrypted_data && tag.decrypted_data.verified === true ? ' · Decrypted' : '';
+        this.notify(`Imported ${f.name} (${tag.chip}${propNote}${decNote}, ${tag.records.length} record(s))`);
       };
       if (name.endsWith('.bin') || name.endsWith('.mfd') || name.endsWith('.dmp') || name.endsWith('.dump') || name.endsWith('.ndef')) {
         rd.onload = () => {
-          try { finish(importRawBinary(new Uint8Array(rd.result), f.name)); }
+          try {
+            const rawBytes = new Uint8Array(rd.result);
+            // If user selected a key file (e.g. key_retail.bin / unfixed-info.bin / locked-secret.bin) in Import Tag, route directly to Key Vault
+            if (detectAmiiboKeyFile(rawBytes)) {
+              const entry = keyVault.importKeyFile(rawBytes, f.name);
+              this.keyVaultEntries = keyVault.listEntries();
+              this.showKeyVaultPanel = true;
+              if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+              this.notify(entry.complete
+                ? `Loaded key file ${f.name} into browser Key Vault (auto-applied to matching tags)`
+                : (entry.warnings[0] || `Loaded partial key file ${f.name} into Key Vault`), entry.complete ? 'ok' : 'info');
+              return;
+            }
+            finish(importRawBinary(rawBytes, f.name));
+          }
           catch (e) { this.notify(e.message, 'err'); }
         };
         rd.readAsArrayBuffer(f);
@@ -2373,6 +2413,67 @@ window.pn532App = function () {
         rd.readAsText(f);
       }
       ev.target.value = '';
+    },
+    _applyKeyVaultToTag(tag, { autoReveal = true } = {}) {
+      if (!tag) {
+        if (autoReveal) this.showKeyVaultPanel = false;
+        return null;
+      }
+      const res = keyVault.applyToTag(tag);
+      if (autoReveal) {
+        this.showKeyVaultPanel = Boolean(res);
+      }
+      return res;
+    },
+    async importKeyVaultFiles(ev) {
+      const files = Array.from(ev.target.files || []);
+      if (!files.length) return;
+      let loadedCount = 0;
+      let lastEntry = null;
+      for (const f of files) {
+        try {
+          const buf = await f.arrayBuffer();
+          lastEntry = keyVault.importKeyFile(new Uint8Array(buf), f.name);
+          loadedCount++;
+        } catch (e) {
+          this.notify(e.message, 'err');
+        }
+      }
+      ev.target.value = '';
+      this.keyVaultEntries = keyVault.listEntries();
+      if (loadedCount > 0) {
+        if (this.lastTag) {
+          this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+        }
+        if (lastEntry && !lastEntry.complete && lastEntry.warnings.length) {
+          this.notify(lastEntry.warnings[0], 'info');
+        } else {
+          const decMsg = this.lastTag && this.lastTag.decrypted_data && this.lastTag.decrypted_data.verified === true
+            ? ' and decrypted current tag'
+            : '';
+          this.notify(`Saved ${loadedCount} key file(s) to browser Key Vault${decMsg}`);
+        }
+      }
+    },
+    removeKeyVaultEntry(id) {
+      if (keyVault.removeEntry(id)) {
+        this.keyVaultEntries = keyVault.listEntries();
+        if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+        this.showDecryptedPages = false;
+        this.notify('Removed key from browser Key Vault', 'info');
+      }
+    },
+    clearKeyVault() {
+      keyVault.clear();
+      this.keyVaultEntries = [];
+      if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+      this.showDecryptedPages = false;
+      this.notify('Cleared all keys from browser Key Vault', 'info');
+    },
+    downloadDecryptedBinary() {
+      if (!this.lastTag || !this.lastTag.decrypted_data || !this.lastTag.decrypted_data.plain_ntag_hex) return;
+      const bytes = parseHex(this.lastTag.decrypted_data.plain_ntag_hex);
+      this.downloadBlob(bytes, `tag-${this.lastTag.uid_compact || 'amiibo'}-decrypted.bin`, 'application/octet-stream');
     },
     saveTemplate() { this.downloadBlob(JSON.stringify(this.writeRecords, null, 2), 'ndef-layout.json', 'application/json'); },
     loadTemplate(ev) {

@@ -10,6 +10,7 @@ import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
 import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiiboUid, deriveNtag215Password, computeBcc, parseDecryptedAmiibo, AMIIBO_APP_NAMES } from '../js/amiibo_crypto.js';
+import { createKeyVault, registerKeyProvider, getKeyProviders, KEY_VAULT_STORAGE_KEY } from '../js/key_vault.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
@@ -3012,8 +3013,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.6, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.6');
+  it('enforces version 1.3.7, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.7');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 
@@ -4035,5 +4036,186 @@ describe('Suite 23: Amiibo Forensics Fixes, NT3H I2C Headers, Bundles, Credentia
     const tampered = rekeyed.tag540.slice();
     tampered[0x0B0] ^= 0x01;
     assert.equal(verifyAmiibo(tampered, keys).verified, false);
+  });
+});
+
+describe('Suite 24: Extensible Key Vault, Browser Persistence & Automatic Tag Decryption Framework', () => {
+  const makeMockStorage = () => {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => { map.set(k, String(v)); },
+      removeItem: (k) => { map.delete(k); },
+    };
+  };
+
+  const makeSyntheticRetailKey160 = () => {
+    const key160 = new Uint8Array(160);
+    for (let i = 0; i < 16; i++) { key160[i] = 0x21 + i; key160[80 + i] = 0xA1 + i; }
+    key160.set(new TextEncoder().encode('unfixed infos'), 0x10);
+    key160[0x1F] = 14;
+    key160.set(new TextEncoder().encode('locked secret'), 80 + 0x10);
+    key160[80 + 0x1F] = 16;
+    for (let i = 0; i < 32; i++) { key160[0x30 + i] = (i * 5 + 9) & 0xFF; key160[80 + 0x30 + i] = (i * 13 + 7) & 0xFF; }
+    return key160;
+  };
+
+  it('persists uploaded Amiibo keys in browser storage, merges split 80B halves, and auto-decrypts loaded tags across sessions', () => {
+    const storage = makeMockStorage();
+    const key160 = makeSyntheticRetailKey160();
+    const unfixed80 = key160.slice(0, 80);
+    const locked80 = key160.slice(80, 160);
+
+    // 1. Two-step split key upload (locked-secret first, then unfixed-info)
+    const vault1 = createKeyVault({ storage });
+    const partial = vault1.importKeyFile(locked80, 'locked-secret.bin');
+    assert.equal(partial.complete, false);
+    assert.equal(vault1.listEntries().length, 1);
+
+    const completed = vault1.importKeyFile(unfixed80, 'unfixed-info.bin');
+    assert.equal(completed.complete, true);
+    assert.equal(completed.filenames.length, 2);
+    assert.ok(storage.getItem(KEY_VAULT_STORAGE_KEY));
+
+    // 2. Simulate a brand-new browser session loading from the same localStorage
+    const vault2 = createKeyVault({ storage });
+    const restored = vault2.listEntries();
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].complete, true);
+    assert.equal(restored[0].fingerprintSha256, completed.fingerprintSha256);
+
+    // 3. Build an encrypted active-save Amiibo dump (flags=0x30, writeCounter=4, App 0x00188B00, Nickname="Mario")
+    const uid = parseHex('04 33 44 55 66 77 88');
+    const { bcc0, bcc1 } = computeBcc(uid);
+    const plain = new Uint8Array(540);
+    plain[0x000] = bcc1;
+    plain.set([0x48, 0x0F, 0xE0, 0xF1, 0x10, 0xFF, 0xEE], 0x001);
+    plain[0x028] = 0xA5;
+    plain[0x02A] = 4; // writeCounter = 4
+    plain[0x02C] = 0x30; // isInitialized | hasAppData
+    // UTF-16BE nickname "Mario" at 0x038
+    const nick = 'Mario';
+    for (let i = 0; i < nick.length; i++) {
+      plain[0x038 + i * 2] = 0x00;
+      plain[0x038 + i * 2 + 1] = nick.charCodeAt(i);
+    }
+    // UTF-16LE Mii name "Adam" at 0x066
+    const mii = 'Adam';
+    for (let i = 0; i < mii.length; i++) {
+      plain[0x066 + i * 2] = mii.charCodeAt(i);
+      plain[0x066 + i * 2 + 1] = 0x00;
+    }
+    plain.set(parseHex('00 18 8B 00'), 0x0B6); // Mario Sports Superstars
+    plain[0x0DC] = 0x42; // non-zero app save byte
+    plain.set([uid[0], uid[1], uid[2], bcc0, uid[3], uid[4], uid[5], uid[6]], 0x1D4);
+    plain.set(parseHex('00 00 00 00 00 01 01 02'), 0x1DC);
+
+    const enc = encryptAmiibo(plain, key160);
+    const tag = importRawBinary(enc.tag540, 'mario_save.bin');
+    const dec = vault2.applyToTag(tag);
+    assert.ok(dec);
+    assert.equal(dec.status, 'verified');
+    assert.equal(dec.verified, true);
+    assert.equal(dec.parsed.usageState, 'active_game_save');
+    assert.equal(dec.parsed.nickname, 'Mario');
+    assert.equal(dec.parsed.miiName, 'Adam');
+    assert.equal(dec.parsed.appName, 'Mario Sports Superstars');
+    assert.equal(dec.plain_pages.length, 135);
+    assert.ok(dec.plain_ntag_hex.length > 0);
+    assert.equal(tag.decrypted_data.status, 'verified');
+
+    // 4. Clearing vault removes persistence and clears decrypted_data on re-apply
+    vault2.clear();
+    assert.equal(vault2.listEntries().length, 0);
+    assert.equal(storage.getItem(KEY_VAULT_STORAGE_KEY), null);
+    vault2.applyToTag(tag);
+    assert.equal(tag.decrypted_data, null);
+  });
+
+  it('supports registering custom key providers via registerKeyProvider()', () => {
+    const storage = makeMockStorage();
+    const initialCount = getKeyProviders().length;
+    registerKeyProvider({
+      id: 'test_custom_provider',
+      label: 'Test Custom Key Provider',
+      acceptHint: 'TESTKEY header',
+      canParse: (b) => b.length === 16 && b[0] === 0x54 && b[1] === 0x4B, // 'TK'
+      importFile: (b, filename) => ({
+        id: 'test_custom_provider',
+        provider: 'test_custom_provider',
+        label: 'Test Custom Key Provider',
+        complete: true,
+        filenames: [filename],
+        fingerprintSha256: 'deadbeef',
+        warnings: [],
+        loadedAt: new Date().toISOString(),
+      }),
+      canApply: (tag) => tag.chip === 'CustomTestChip',
+      applyToTag: (_tag, entry) => ({
+        provider: entry.provider,
+        provider_label: entry.label,
+        status: 'verified',
+        verified: true,
+        summary: 'Custom provider applied',
+        details: [['Mode', 'Custom']],
+        plain_pages: [],
+        plain_ntag_hex: '',
+      }),
+    });
+    assert.equal(getKeyProviders().length, initialCount + 1);
+    const vault = createKeyVault({ storage });
+    const k = new Uint8Array(16);
+    k[0] = 0x54; k[1] = 0x4B;
+    vault.importKeyFile(k, 'custom.key');
+    const fakeTag = { chip: 'CustomTestChip' };
+    const out = vault.applyToTag(fakeTag);
+    assert.equal(out.provider, 'test_custom_provider');
+    assert.equal(out.verified, true);
+  });
+
+  it('Multi-key-per-provider: stores distinct keysets side-by-side and auto-selects HMAC-verified match', () => {
+    const storage = makeMockStorage();
+    const rightKey = makeSyntheticRetailKey160();
+    const wrongKey = new Uint8Array(rightKey);
+    wrongKey[0] ^= 0xFF;
+    wrongKey[80] ^= 0xFF;
+
+    // Build a synthetic encrypted Amiibo tag (internal plaintext layout) encrypted with rightKey
+    const plain = new Uint8Array(540);
+    const uid = parseHex('04 33 44 55 66 77 80');
+    const { bcc0, bcc1 } = computeBcc(uid);
+    plain[0x000] = bcc1;
+    plain.set([0x48, 0x0F, 0xE0, 0xF1, 0x10, 0xFF, 0xEE], 0x001);
+    plain[0x028] = 0xA5;
+    plain[0x02A] = 3;
+    plain[0x02C] = 0x10;
+    plain.set([uid[0], uid[1], uid[2], bcc0, uid[3], uid[4], uid[5], uid[6]], 0x1D4);
+    plain.set(parseHex('01 00 00 00 00 00 00 02'), 0x1DC);
+    const enc = encryptAmiibo(plain, rightKey);
+    const tag = importRawBinary(enc.tag540, 'multi_key_test.bin');
+
+    const vault = createKeyVault({ storage });
+    const entryWrong = vault.importKeyFile(wrongKey, 'key_dev.bin');
+    const entryRight = vault.importKeyFile(rightKey, 'key_retail.bin');
+    assert.notEqual(entryWrong.id, entryRight.id);
+    assert.equal(vault.listEntries().length, 2);
+
+    // Re-uploading the exact same keyset deduplicates rather than creating a 3rd entry
+    vault.importKeyFile(rightKey, 'key_retail.bin');
+    assert.equal(vault.listEntries().length, 2);
+
+    // Reload from persisted localStorage and auto-apply: skips wrongKey, verifies with rightKey
+    const vault2 = createKeyVault({ storage });
+    assert.equal(vault2.listEntries().length, 2);
+    const applied = vault2.applyToTag(tag);
+    assert.ok(applied);
+    assert.equal(applied.verified, true);
+    assert.equal(applied.matched_key_id, entryRight.id);
+    assert.equal(applied.attempted_keys, 2);
+
+    // Non-Amiibo tag is pre-filtered out and never triggers decryption
+    const plainNdefTag = { chip: 'NTAG215', proprietary_tag: null };
+    assert.equal(vault2.applyToTag(plainNdefTag), null);
+    assert.equal(plainNdefTag.decrypted_data, null);
   });
 });

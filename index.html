@@ -95,6 +95,7 @@
           <label class="row" style="font-size:12.5px" title="Continuously poll every 500ms and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password for reading password-protected Type 2 tags.">
           <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd/.dmp/.dump binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
+          <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Key Vault panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || tagDiff" :disabled="busy" title="Clear the current tag scan and reset the Read page back to empty for a fresh card.">Clear</button>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
@@ -117,6 +118,7 @@
           <div class="row" style="margin-bottom:12px">
             <span class="pill pill-blue" x-text="lastTag.chip" :title="chipDoc(lastTag)" style="cursor:help"></span>
             <span class="pill pill-purple" x-show="lastTag.proprietary_tag" x-text="lastTag.proprietary_tag ? lastTag.proprietary_tag.platform : ''" title="Air-gapped structural & entropy classification of non-NDEF / gaming tag data."></span>
+            <span class="pill" :class="lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag.decrypted_data" x-text="lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'Decrypted (HMAC Verified)' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'Decryption HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'v3 / 2K Crypto Unsupported' : 'Key Pending'))) : ''" title="Automatic local decryption using key file(s) saved in your browser Key Vault."></span>
             <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
             <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
@@ -496,6 +498,62 @@
             <div class="rec-detail-val mono" x-text="v"></div>
           </div>
         </template>
+      </div>
+    </div>
+
+    <!-- Key Vault & Decrypted Tag Payload Inspector (Browser-Persisted Keys, Auto-Applied) -->
+    <div class="card" x-show="showKeyVaultPanel" style="display:none;border-color:var(--green)">
+      <h3>
+        <span>Decryption Key Vault &amp; Decrypted Payload</span>
+        <div class="row">
+          <span class="pill" :class="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag && lastTag.decrypted_data" x-text="lastTag && lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'HMAC Verified' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'Unsupported v3 / 2K' : (lastTag.decrypted_data.status === 'incomplete_key' ? 'Incomplete Key' : 'Error')))) : ''"></span>
+          <label class="btn btn-sm btn-primary" style="margin:0" title="Upload key_retail.bin (160B) or unfixed-info.bin + locked-secret.bin (80B each). Saved in browser localStorage for future sessions.">Upload Key File(s)<input type="file" multiple accept=".bin,.key,.keys,.dic,.txt" @change="importKeyVaultFiles($event)" style="display:none"></label>
+          <button class="btn-sm" x-show="keyVaultEntries.length" @click="clearKeyVault()" title="Remove all saved key files from this browser.">Clear Vault</button>
+        </div>
+      </h3>
+
+      <!-- Loaded Key Files List -->
+      <div x-show="keyVaultEntries.length" style="margin-bottom:10px">
+        <template x-for="entry in keyVaultEntries" :key="entry.id">
+          <div class="kv" style="margin-bottom:6px;border-left:3px solid var(--blue)">
+            <div class="row" style="justify-content:space-between;align-items:center">
+              <div>
+                <b x-text="entry.label"></b>
+                <span class="pill" :class="entry.complete ? 'pill-green' : 'pill-amber'" style="margin-left:6px" x-text="entry.complete ? 'Saved in browser · Auto-Apply' : 'Incomplete (upload 2nd half)'"></span>
+                <span class="pill pill-blue" style="margin-left:4px" x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.verified === true && lastTag.decrypted_data.matched_key_id === entry.id">Matched Active Tag</span>
+                <div class="muted mono" style="font-size:11.5px;margin-top:2px" x-text="entry.filenames.join(' + ') + (entry.fingerprintSha256 ? (' · SHA-256 ' + entry.fingerprintSha256.slice(0, 16) + '…') : '')"></div>
+                <div class="muted" style="font-size:11.5px;color:var(--amber)" x-show="entry.warnings && entry.warnings.length" x-text="entry.warnings.join(' · ')"></div>
+              </div>
+              <button class="btn-sm" @click="removeKeyVaultEntry(entry.id)" title="Remove this key from browser storage.">Remove</button>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <div class="muted" style="font-size:12.5px;margin-bottom:8px" x-show="!keyVaultEntries.length">
+        No decryption key loaded in this browser yet. Upload <code>key_retail.bin</code> (160B) or <code>unfixed-info.bin</code> + <code>locked-secret.bin</code> (80B each) to verify HMACs and inspect decrypted Amiibo save data automatically across sessions. Keys stay 100% local in your browser and are wiped by <b>Zeroize Lab Session</b>.
+      </div>
+
+      <!-- Automatically Applied Decrypted Payload -->
+      <div x-show="lastTag && lastTag.decrypted_data">
+        <p style="margin-top:6px;margin-bottom:10px;font-size:12.5px;font-weight:500" x-text="lastTag && lastTag.decrypted_data ? lastTag.decrypted_data.summary : ''"></p>
+        <div class="rec-detail-grid" style="grid-template-columns:165px 1fr;margin-bottom:10px">
+          <template x-for="[k, v] in (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.details ? lastTag.decrypted_data.details : [])" :key="k">
+            <div style="display:contents">
+              <div class="rec-detail-key" x-text="k"></div>
+              <div class="rec-detail-val mono" x-text="v"></div>
+            </div>
+          </template>
+        </div>
+        <div class="row" style="gap:8px" x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages && lastTag.decrypted_data.plain_pages.length">
+          <button class="btn-sm btn-blue" @click="showDecryptedPages = !showDecryptedPages" x-text="showDecryptedPages ? 'Hide Decrypted Pages' : ('Show Decrypted Pages (' + (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages ? lastTag.decrypted_data.plain_pages.length : 0) + ')')"></button>
+          <button class="btn-sm" @click="downloadDecryptedBinary()" title="Download the decrypted 540-byte NTAG215 plaintext image.">Download Decrypted .bin</button>
+        </div>
+        <div class="kv mono" style="margin-top:8px;max-height:260px;overflow:auto;font-size:11.5px;line-height:1.45" x-show="showDecryptedPages && lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages && lastTag.decrypted_data.plain_pages.length">
+          <template x-for="pg in (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages ? lastTag.decrypted_data.plain_pages : [])" :key="pg.page">
+            <div x-text="'Page ' + String(pg.page).padStart(3, '0') + ' [' + pg.region.padEnd(6, ' ') + ']: ' + pg.hex + '  |' + pg.ascii + '|'"></div>
+          </template>
+        </div>
       </div>
     </div>
 
