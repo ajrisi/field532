@@ -2337,6 +2337,11 @@ window.pn532App = function () {
       const name = f.name.toLowerCase();
       const rd = new FileReader();
       const finish = (tag) => {
+        // Pause Auto-Scan so a virtual Simulator tag or tag resting on the coil
+        // does not immediately overwrite the imported dump 120ms later!
+        if (this.autoRead) this.autoRead = false;
+        this.multiTargets = [];
+        this.tagDiff = null;
         this.lastTag = tag;
         this.readStegoDecrypted = '';
         this.emvPublicResult = null;
@@ -2345,9 +2350,10 @@ window.pn532App = function () {
         this.inspectPinned = false;
         this._initDefaultInspector(tag);
         if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
-        this.notify(`Imported ${f.name} (${tag.chip}, ${tag.records.length} record(s))`);
+        const propNote = tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '';
+        this.notify(`Imported ${f.name} (${tag.chip}${propNote}, ${tag.records.length} record(s))`);
       };
-      if (name.endsWith('.bin') || name.endsWith('.mfd') || name.endsWith('.ndef')) {
+      if (name.endsWith('.bin') || name.endsWith('.mfd') || name.endsWith('.dmp') || name.endsWith('.dump') || name.endsWith('.ndef')) {
         rd.onload = () => {
           try { finish(importRawBinary(new Uint8Array(rd.result), f.name)); }
           catch (e) { this.notify(e.message, 'err'); }

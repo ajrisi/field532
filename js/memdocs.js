@@ -132,7 +132,10 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
     pageDesc = 'NFC Forum Type 2 Tag Capability Container (OTP OR-only). Tells phones this tag is NDEF-formatted, its capacity, and read/write permissions.';
     if (byteIdx === 0) {
       byteName = 'CC0 - NDEF Magic Number';
-      byteDesc = b === 0xE1 ? '0xE1 = Valid NFC Forum Type 2 NDEF tag.' : 'Not 0xE1 - tag is unformatted or non-NDEF.';
+      const isAmiiboCc = bytes && bytes[0] === 0xF1 && bytes[1] === 0x10 && bytes[2] === 0xFF && bytes[3] === 0xEE;
+      byteDesc = b === 0xE1
+        ? '0xE1 = Valid NFC Forum Type 2 NDEF tag.'
+        : (isAmiiboCc ? '0xF1 = Nintendo Amiibo signature CC (F1 10 FF EE, proprietary non-NDEF NTAG215).' : 'Not 0xE1 - tag is unformatted or non-NDEF.');
     } else if (byteIdx === 1) {
       byteName = 'CC1 - Mapping Version';
       byteDesc = b !== null ? `NFC Forum Type 2 Mapping Version ${(b >> 4) & 0x0F}.${b & 0x0F} (0x10 = v1.0).` : 'Mapping version nibble.';
@@ -268,18 +271,122 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
     pageTitle += ' - Ultralight C 3DES Key (Write-Only)';
     pageDesc = '16-byte 2-key 3DES authentication key across pages 44-47 (hardware always blocks reads).';
     if (byteIdx !== null) { byteName = `3DES Key Byte ${(pageNum - 44) * 4 + byteIdx}`; byteDesc = 'Write-only secret 3DES key byte.'; }
+  } else if (profile.isI2c && pageNum === 231) {
+    pageTitle += ' - PT_I2C (NTAG I2C Plus Pass-Through & I2C Lock)';
+    pageDesc = 'Controls I2C interface write/read protection and pass-through authentication on NT3H2111 / NT3H2211.';
+    if (byteIdx === 0) { byteName = 'PT_I2C'; byteDesc = `Pass-through / I2C access control byte (0x${(b ?? 0).toString(16).toUpperCase().padStart(2, '0')}).`; }
+    else if (byteIdx !== null) { byteName = 'RFUI'; byteDesc = 'Reserved byte (keep 0x00).'; }
+  } else if (profile.isI2c && (pageNum === 232 || pageNum === 233)) {
+    pageTitle += pageNum === 232 ? ' - NTAG I2C Plus Config Regs (0xE8)' : ' - NTAG I2C Plus Config Regs (0xE9)';
+    pageDesc = 'Non-volatile NT3H2111 / NT3H2211 I2C configuration registers loaded at Power-On Reset.';
+    const namesE8 = ['NC_REG (I2C/RF Control)', 'LAST_NDEF_BLOCK', 'SRAM_MIRROR_BLOCK (0xF8)', 'WDT_LS (Watchdog Timer LSB)'];
+    const namesE9 = ['WDT_MS (Watchdog Timer MSB)', 'I2C_CLOCK_STR (Clock Stretching)', 'REG_LOCK (Register Lock)', 'RFU'];
+    if (byteIdx !== null) {
+      byteName = pageNum === 232 ? namesE8[byteIdx] : namesE9[byteIdx];
+      byteDesc = pageNum === 232
+        ? 'Factory NT3H2211 defaults include SRAM_MIRROR_BLOCK=0xF8 and WDT_LS=0x48.'
+        : 'Factory NT3H2211 defaults include WDT_MS=0x08 and I2C_CLOCK_STR=0x01.';
+    }
+  } else if (profile.isI2c && (pageNum === 236 || pageNum === 237)) {
+    pageTitle += pageNum === 236 ? ' - NTAG I2C Plus Session Regs (0xEC)' : ' - NTAG I2C Plus Session Regs (0xED)';
+    pageDesc = 'Volatile NT3H2111 / NT3H2211 runtime session registers (RF field presence, SRAM ready flags, I2C busy).';
+    const namesEC = ['NC_REG (Session)', 'LAST_NDEF_BLOCK (Session)', 'SRAM_MIRROR_BLOCK (Session)', 'WDT_LS (Session)'];
+    const namesED = ['WDT_MS (Session)', 'I2C_CLOCK_STR (Session)', 'NS_REG (Status Flags)', 'RFU'];
+    if (byteIdx !== null) {
+      byteName = pageNum === 236 ? namesEC[byteIdx] : namesED[byteIdx];
+      byteDesc = 'Runtime NT3H2211 session register byte.';
+    }
+  } else if (profile.isI2c && pageNum >= 240 && pageNum <= 255) {
+    const prop = tag?.proprietary_tag;
+    if (pageNum === 240 && prop && prop.kind === 'gaming_amiibo' && prop.amiibo?.machine_id_hex) {
+      pageTitle += ` - NTAG I2C Plus SRAM (Kirby Air Riders Machine: ${prop.amiibo.machine_name})`;
+      pageDesc = `Start of 64-byte NT3H2211 SRAM buffer (0xF0-0xFF). Kirby Air Riders stores the active Machine / Vehicle ID here (${prop.amiibo.machine_name}).`;
+    } else {
+      pageTitle += ` - NTAG I2C Plus 64B SRAM Buffer (0x${pageNum.toString(16).toUpperCase()})`;
+      pageDesc = '64-byte volatile SRAM pass-through buffer (Pages 0xF0-0xFF) shared between RF and I2C interfaces.';
+    }
+    if (byteIdx !== null) {
+      byteName = `SRAM Byte +${(pageNum - 240) * 4 + byteIdx}`;
+      byteDesc = (pageNum === 240 && prop?.amiibo?.machine_name)
+        ? `Kirby Air Riders Machine ID byte (${prop.amiibo.machine_name}).`
+        : 'NTAG I2C Plus volatile SRAM byte.';
+    }
+  } else if (profile.isI2c && pageNum >= 256) {
+    pageTitle += ` - NTAG I2C Plus 2K Sector 1 (Page 0x${(pageNum - 256).toString(16).toUpperCase().padStart(2, '0')})`;
+    pageDesc = 'Extended 1 KB EEPROM in Sector 1 (accessible via SECTOR_SELECT 0xC2 0x01 on NT3H2211 2K silicon).';
+    if (byteIdx !== null) {
+      byteName = `Sector 1 Byte +${(pageNum - 256) * 4 + byteIdx}`;
+      byteDesc = 'Extended Sector 1 EEPROM byte on NTAG I2C Plus 2K.';
+    }
   } else if (pageNum >= profile.userStart && pageNum <= profile.userEnd) {
     const userOffset = (pageNum - profile.userStart) * 4 + (byteIdx || 0);
-    pageTitle += ` - User Memory (NDEF / Data)`;
-    pageDesc = `Writable user data page (user byte offset ${(pageNum - profile.userStart) * 4}..${(pageNum - profile.userStart) * 4 + 3}).`;
-    if (byteIdx !== null && b !== null) {
-      const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
-      byteName = `User Byte +${userOffset}`;
-      let hint = `ASCII: ${ch}.`;
-      if (userOffset === 0 && b === 0x03) hint = 'TLV Tag 0x03 = Start of NFC Forum NDEF Message TLV.';
-      else if (userOffset === 1 && bytes && bytes[0] === 0x03) hint = b === 0xFF ? '3-byte TLV length marker (next 2 bytes hold 16-bit length).' : `NDEF Message TLV length = ${b} bytes.`;
-      else if (b === 0xFE) hint += ' (0xFE is also the TLV Terminator marker if at end of NDEF.)';
-      byteDesc = hint;
+    const prop = tag?.proprietary_tag;
+    if (prop && prop.kind === 'gaming_amiibo') {
+      if (pageNum === 4) {
+        pageTitle += ' - Amiibo Flags & Write Counter';
+        pageDesc = 'Nintendo Amiibo header page (internal flags and write counter bytes).';
+        if (byteIdx !== null) {
+          byteName = byteIdx >= 2 ? `Write Counter[${byteIdx - 2}]` : `Amiibo Header Byte ${byteIdx}`;
+          byteDesc = byteIdx >= 2 ? 'Amiibo write counter / lock metadata byte.' : 'Amiibo header flag byte.';
+        }
+      } else if (pageNum === 21) {
+        pageTitle += ' - Amiibo Plaintext Character Head (ID Bytes 0-3)';
+        pageDesc = `Plaintext 4-byte Amiibo Head (${prop.amiibo?.head_hex || ''}) readable without keys: Game Series, Character ID, Variant, and Figure Type.`;
+        if (byteIdx === 0) { byteName = 'Game Series MSB'; byteDesc = `Game Series 0x${(prop.amiibo?.game_series ?? 0).toString(16).toUpperCase().padStart(3, '0')}.`; }
+        else if (byteIdx === 1) { byteName = 'Game Series LSB / Char MSB'; byteDesc = `Character ID 0x${(prop.amiibo?.character_id ?? 0).toString(16).toUpperCase().padStart(3, '0')}.`; }
+        else if (byteIdx === 2) { byteName = 'Character Variant'; byteDesc = `Variant code 0x${(b ?? 0).toString(16).toUpperCase().padStart(2, '0')}.`; }
+        else if (byteIdx === 3) { byteName = 'Figure Type'; byteDesc = `${prop.amiibo?.figure_type_name || 'Unknown'} (0x00=Figure, 0x01=Card, 0x02=Yarn, 0x03=Band).`; }
+      } else if (pageNum === 22) {
+        pageTitle += ' - Amiibo Plaintext Model & Series Tail (ID Bytes 4-7)';
+        pageDesc = `Plaintext 4-byte Amiibo Tail (${prop.amiibo?.tail_hex || ''}) readable without keys: Model Number, Series (${prop.amiibo?.series_name || ''}), and constant 0x02.`;
+        if (byteIdx === 0 || byteIdx === 1) { byteName = `Model Number[${byteIdx}] (BE uint16)`; byteDesc = `Amiibo Model #${prop.amiibo?.model_number ?? 0} (0x${(prop.amiibo?.model_number ?? 0).toString(16).toUpperCase().padStart(4, '0')}).`; }
+        else if (byteIdx === 2) { byteName = 'Amiibo Series ID'; byteDesc = `${prop.amiibo?.series_name || 'Unknown'} (0x${(b ?? 0).toString(16).toUpperCase().padStart(2, '0')}).`; }
+        else if (byteIdx === 3) { byteName = 'Amiibo Format Constant'; byteDesc = b === 0x02 ? '0x02 = Standard NTAG215 Amiibo v2 format.' : (b === 0x03 ? '0x03 = NTAG I2C Plus 2K Amiibo v3 format (e.g. Kirby Air Riders).' : `Unexpected constant 0x${(b ?? 0).toString(16).toUpperCase().padStart(2, '0')} (expected 0x02 or 0x03).`); }
+      } else {
+        pageTitle += pageNum < 21 ? ' - Amiibo Encrypted Data / HMAC Region 1' : ' - Amiibo Encrypted App Data / HMAC Region 2';
+        pageDesc = 'Encrypted Nintendo Amiibo save-game / Mii / HMAC region (AES-CTR + HMAC-SHA256).';
+        if (byteIdx !== null) { byteName = `Amiibo Encrypted Byte +${userOffset}`; byteDesc = 'Ciphertext / HMAC byte in Amiibo data region.'; }
+      }
+    } else if (prop && prop.kind === 'gaming_lego_dimensions' && pageNum >= 36 && pageNum <= 38) {
+      if (pageNum === 36 || pageNum === 37) {
+        pageTitle += ' - LEGO Dimensions Encrypted ID Block';
+        pageDesc = '8-byte TEA-encrypted Character or Vehicle/Gadget identifier block (Pages 36-37).';
+        if (byteIdx !== null) { byteName = `Encrypted ID Byte ${(pageNum - 36) * 4 + byteIdx}`; byteDesc = 'Encrypted LEGO Dimensions toy identifier byte.'; }
+      } else {
+        pageTitle += ' - LEGO Dimensions Toy Tag Role Marker';
+        pageDesc = 'Page 38 distinguishes rewritable Vehicle/Gadget tags (00 01 00 00) from fixed Character tags (00 00 00 00).';
+        if (byteIdx !== null) {
+          byteName = `Role Marker Byte ${byteIdx}`;
+          byteDesc = prop.lego_dimensions?.subtype === 'vehicle_gadget' ? 'Vehicle / Gadget Toy Tag marker (00 01 00 00).' : 'Character Toy Tag marker (00 00 00 00).';
+        }
+      }
+    } else {
+      const hiddenStart = tag?.hidden_data?.detected ? tag.hidden_data.startByte : null;
+      const inHidden = hiddenStart !== null && userOffset >= hiddenStart;
+      if (inHidden) {
+        const hdrTag = tag.hidden_data.hasCryptoCard
+          ? 'Hidden Field532 Crypto Card (0xF534)'
+          : (tag.hidden_data.hasStegoVault ? (tag.hidden_data.vaultEncrypted ? 'Hidden AES-128 Vault (0xF532)' : 'Hidden Plain Vault (0xF533)') : 'Hidden Post-0xFE Data');
+        pageTitle += ` - ${hdrTag}`;
+        pageDesc = `Trailing user memory after the 0xFE NDEF terminator (offset +${userOffset}). Ignored by standard phone readers.`;
+        if (byteIdx !== null && b !== null) {
+          const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
+          byteName = `Post-0xFE Byte +${userOffset}`;
+          byteDesc = `ASCII: ${ch}. Part of ${hdrTag}.`;
+        }
+      } else {
+        pageTitle += ` - User Memory (NDEF / Data)`;
+        pageDesc = `Writable user data page (user byte offset ${(pageNum - profile.userStart) * 4}..${(pageNum - profile.userStart) * 4 + 3}).`;
+        if (byteIdx !== null && b !== null) {
+          const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
+          byteName = `User Byte +${userOffset}`;
+          let hint = `ASCII: ${ch}.`;
+          if (userOffset === 0 && b === 0x03) hint = 'TLV Tag 0x03 = Start of NFC Forum NDEF Message TLV.';
+          else if (userOffset === 1 && bytes && bytes[0] === 0x03) hint = b === 0xFF ? '3-byte TLV length marker (next 2 bytes hold 16-bit length).' : `NDEF Message TLV length = ${b} bytes.`;
+          else if (b === 0xFE) hint += ' (0xFE is also the TLV Terminator marker if at end of NDEF.)';
+          byteDesc = hint;
+        }
+      }
     }
   }
 
@@ -421,12 +528,45 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
         else { byteName = `Backup Addr[${byteIdx - 12}]`; byteDesc = `Backup block pointer 0x${vb.addr.toString(16).toUpperCase()} (stored as A, ~A, A, ~A).`; }
       }
     } else {
-      title += ' - Data Block (16 bytes)';
-      pageDesc = sectorNum === 0 ? 'MAD (MIFARE Application Directory) or user data block.' : '16-byte user data / NDEF payload block.';
-      if (byteIdx !== null && b !== null) {
-        const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
-        byteName = `Data Byte ${byteIdx}`;
-        byteDesc = `ASCII: ${ch}.`;
+      const prop = tag?.proprietary_tag;
+      if (prop && prop.kind === 'gaming_skylanders') {
+        if (sectorNum === 0 && blockNum === 1) {
+          title += ' - Skylanders Figure Header';
+          pageDesc = 'Plaintext Skylanders Sector 0 Block 1: 2B Toy Type ID (LE), 8B Serial/Trading Card, 2B Variant ID (LE), and 2B CRC-16.';
+          if (byteIdx !== null) {
+            if (byteIdx <= 1) { byteName = `Toy Type ID[${byteIdx}] (LE uint16)`; byteDesc = `Skylanders Toy Type ID = ${prop.skylanders?.toy_type_id ?? 'N/A'}.`; }
+            else if (byteIdx >= 4 && byteIdx <= 11) { byteName = `Serial / Card ID[${byteIdx - 4}]`; byteDesc = 'Figure serial / trading card identifier byte.'; }
+            else if (byteIdx === 12 || byteIdx === 13) { byteName = `Variant ID[${byteIdx - 12}] (LE uint16)`; byteDesc = `Variant ID = ${prop.skylanders?.variant_hex || 'N/A'}.`; }
+            else if (byteIdx >= 14) { byteName = `Header CRC-16[${byteIdx - 14}]`; byteDesc = 'CRC-16 checksum over Block 0 + Block 1.'; }
+            else { byteName = `Header Byte ${byteIdx}`; byteDesc = 'Skylanders header reserved byte.'; }
+          }
+        } else if (sectorNum >= 1 && sectorNum <= 6) {
+          title += ' - Skylanders Save Area A (Encrypted)';
+          pageDesc = 'Primary alternating AES-ECB encrypted save-game area (Sectors 1-6).';
+          if (byteIdx !== null) { byteName = `Area A Ciphertext Byte ${byteIdx}`; byteDesc = 'AES-ECB encrypted Skylanders save data.'; }
+        } else if (sectorNum >= 8 && sectorNum <= 13) {
+          title += ' - Skylanders Save Area B (Encrypted)';
+          pageDesc = 'Redundant alternating AES-ECB encrypted save-game area (Sectors 8-13).';
+          if (byteIdx !== null) { byteName = `Area B Ciphertext Byte ${byteIdx}`; byteDesc = 'AES-ECB encrypted Skylanders backup save data.'; }
+        } else {
+          title += ' - Skylanders Data Block (16 bytes)';
+          pageDesc = '16-byte Skylanders metadata / sector block.';
+          if (byteIdx !== null && b !== null) { byteName = `Data Byte ${byteIdx}`; byteDesc = `Hex 0x${b.toString(16).toUpperCase().padStart(2, '0')}.`; }
+        }
+      } else if (prop && prop.kind === 'gaming_disney_infinity') {
+        title += (sectorNum === 0 && blockNum === 1) ? ' - Disney Infinity Figure Header' : ' - Disney Infinity Encrypted Save Block';
+        pageDesc = (sectorNum === 0 && blockNum === 1)
+          ? 'Disney Infinity MIFARE Mini (320B) figure / playset / power disc header block.'
+          : 'Disney Infinity 5-sector MIFARE Mini encrypted figure save / ownership block.';
+        if (byteIdx !== null && b !== null) { byteName = `Infinity Byte ${byteIdx}`; byteDesc = `Hex 0x${b.toString(16).toUpperCase().padStart(2, '0')}.`; }
+      } else {
+        title += ' - Data Block (16 bytes)';
+        pageDesc = sectorNum === 0 ? 'MAD (MIFARE Application Directory) or user data block.' : '16-byte user data / NDEF payload block.';
+        if (byteIdx !== null && b !== null) {
+          const ch = (b >= 32 && b < 127) ? `'${String.fromCharCode(b)}'` : 'non-printable';
+          byteName = `Data Byte ${byteIdx}`;
+          byteDesc = `ASCII: ${ch}.`;
+        }
       }
     }
   }

@@ -185,6 +185,16 @@ export const NTAG_PROFILES = {
     dynLockPage: 226, cfg0Page: 227, cfg1Page: 228, pwdPage: 229, packPage: 230,
     ccSize: 0x6D, supportsPwd: true,
   },
+  'NTAG I2C Plus 1K': {
+    totalPages: 256, userStart: 4, userEnd: 225, userBytes: 888,
+    dynLockPage: 226, cfg0Page: 227, cfg1Page: 228, pwdPage: 229, packPage: 230,
+    ccSize: 0x6D, supportsPwd: true, isI2c: true,
+  },
+  'NTAG I2C Plus 2K': {
+    totalPages: 512, userStart: 4, userEnd: 225, userBytes: 1912,
+    dynLockPage: 226, cfg0Page: 227, cfg1Page: 228, pwdPage: 229, packPage: 230,
+    ccSize: 0xEA, supportsPwd: true, isI2c: true,
+  },
   'MIFARE Ultralight': {
     totalPages: 16, userStart: 4, userEnd: 15, userBytes: 48,
     dynLockPage: null, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,

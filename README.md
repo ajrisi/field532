@@ -304,7 +304,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (68 tests across 25 suites):
+Run the automated JavaScript test suite (72 tests across 26 suites):
 ```bash
 node --test tests/test_web_core.mjs
 ```
@@ -341,7 +341,8 @@ field532/
 │   ├── labs.js                  # RF sniffer, OOK radio, radar, dimmer, SRAM, TRNG, benchmarker
 │   ├── labs_strange.js          # Apple ECP 1.0/2.0, post-0xFE vault, transit decoder, dual-card, beacons
 │   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
-│   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd
+│   ├── gaming_forensics.js      # Air-gapped Gaming & Proprietary Tag classifier (Amiibo NTAG215 & NTAG I2C Plus 2K, LEGO Dimensions, Disney Infinity, Skylanders, Topaz 512, binary entropy)
+│   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd (incl. 532B/572B NTAG215 & 512B Topaz)
 │   ├── forensics.js             # Peak read-only multi-layer silicon/timing/applet forensics engine
 │   ├── forensics_lab.js         # Wireshark .pcap export, SHA-256 Sealed Evidence Bundles, Badge Fleet auditor, Air-Gap check
 │   ├── sequencer.js             # Multi-step APDU/PN532 Protocol Sequencer & 7-vector NDEF/TLV boundary QA
@@ -357,7 +358,7 @@ field532/
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Generates js/mifare_tier4.js & bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (68 tests across 25 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (72 tests across 26 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

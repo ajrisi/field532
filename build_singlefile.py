@@ -33,6 +33,7 @@ MODULES = [
     "js/labs.js",
     "js/labs_strange.js",
     "js/labs_radio.js",
+    "js/gaming_forensics.js",
     "js/tags.js",
     "js/forensics.js",
     "js/forensics_lab.js",

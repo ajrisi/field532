@@ -3011,8 +3011,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.5, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.5');
+  it('enforces version 1.3.6, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.6');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 
@@ -3702,5 +3702,183 @@ describe('Suite 21: Asymmetric Keypair, Signing, Encrypted Card & field532:crypt
     const nfcRd = await nfcMgr.readTag();
     const nfcReimported = importFlipperNfc(exportFlipperNfc(nfcRd));
     assert.deepEqual(nfcReimported.records.map((r) => r.kind), ['ble_oob', 'social', 'search', 'matter', 'ndpp']);
+  });
+});
+
+describe('Suite 22: Air-Gapped Gaming & Proprietary Tag Classifier + 532B/572B/512B Dumps', () => {
+  it('classifies live PN532 Amiibo reads and 532B/572B NTAG215 binary dumps with 32B NXP signature extraction', async () => {
+    // 1. Live PN532 readTag() on MockNTAG215 formatted as a Legend of Zelda Amiibo Figure
+    const mockAmiibo = new MockNTAG215();
+    mockAmiibo.pages[2] = parseHex('00 00 0F E0'); // Static lock
+    mockAmiibo.pages[3] = parseHex('F1 10 FF EE'); // Amiibo CC
+    mockAmiibo.pages[21] = parseHex('01 00 00 00'); // Head: Zelda / Figure (0x00)
+    mockAmiibo.pages[22] = parseHex('00 04 09 02'); // Tail: Model 0x0004, Series 0x09 (The Legend of Zelda), 0x02
+    mockAmiibo.pages[130] = parseHex('01 00 0F BD'); // Dynamic lock
+    mockAmiibo.pages[131] = parseHex('00 00 00 04'); // AUTH0 = 4
+
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mockAmiibo));
+    const mgr = new TagManager(drv);
+    const liveRd = await mgr.readTag();
+    assert.equal(liveRd.chip, 'NTAG215');
+    assert.ok(liveRd.proprietary_tag);
+    assert.equal(liveRd.proprietary_tag.kind, 'gaming_amiibo');
+    assert.equal(liveRd.proprietary_tag.amiibo.id_hex, '0100000000040902');
+    assert.equal(liveRd.proprietary_tag.amiibo.series_name, 'The Legend of Zelda');
+    assert.equal(liveRd.proprietary_tag.amiibo.figure_type_name, 'Figure');
+    assert.equal(liveRd.proprietary_tag.amiibo.model_number, 4);
+
+    // 2. 532B truncated NTAG215 Amiibo dump
+    const dump532 = new Uint8Array(532);
+    dump532.set(parseHex('04 11 22 33 44 55 66 77'), 0);
+    dump532.set(parseHex('00 00 0F E0'), 2 * 4);
+    dump532.set(parseHex('F1 10 FF EE'), 3 * 4);
+    dump532.set(parseHex('00 00 00 01'), 21 * 4); // Card (0x01)
+    dump532.set(parseHex('00 01 05 02'), 22 * 4); // Series 0x05 (Animal Crossing)
+    const imp532 = importRawBinary(dump532, 'card_532.bin');
+    assert.equal(imp532.chip, 'NTAG215');
+    assert.equal(imp532.proprietary_tag.kind, 'gaming_amiibo');
+    assert.equal(imp532.proprietary_tag.amiibo.series_name, 'Animal Crossing');
+    assert.equal(imp532.proprietary_tag.amiibo.figure_type_name, 'Card');
+
+    // 3. 572B NTAG215 Amiibo dump (540B + 32B appended NXP originality signature)
+    const dump572 = new Uint8Array(572);
+    dump572.set(dump532, 0);
+    dump572.set(new Uint8Array(32).fill(0xAA), 540);
+    const imp572 = importRawBinary(dump572, 'figure_572.bin');
+    assert.equal(imp572.chip, 'NTAG215');
+    assert.equal(imp572.pages.length, 135);
+    assert.equal(imp572.signature.replace(/\s+/g, '').length, 64);
+    assert.equal(imp572.signature_verified, false); // synthetic 0xAA sig does not verify against NXP ECDSA key
+    assert.equal(imp572.proprietary_tag.kind, 'gaming_amiibo');
+  });
+
+  it('classifies LEGO Dimensions, Disney Infinity (320B), Skylanders (1024B), Topaz 512 (512B), and Generic Non-NDEF binary tags', async () => {
+    // 1. LEGO Dimensions Vehicle/Gadget (180B NTAG213, Page 38 = 00 01 00 00)
+    const legoVeh = new Uint8Array(180);
+    legoVeh.set(parseHex('04 AA BB CC DD EE FF 00'), 0);
+    legoVeh.set(parseHex('12 34 56 78'), 36 * 4);
+    legoVeh.set(parseHex('9A BC DE F0'), 37 * 4);
+    legoVeh.set(parseHex('00 01 00 00'), 38 * 4);
+    legoVeh.set(parseHex('00 00 00 2B'), 41 * 4);
+    const impLegoVeh = importRawBinary(legoVeh, 'batmobile.bin');
+    assert.equal(impLegoVeh.proprietary_tag.kind, 'gaming_lego_dimensions');
+    assert.equal(impLegoVeh.proprietary_tag.lego_dimensions.subtype, 'vehicle_gadget');
+
+    // 2. LEGO Dimensions Character (AUTH0=0x2B, Page 38 = 00 00 00 00)
+    const legoChar = new Uint8Array(legoVeh);
+    legoChar.set(parseHex('00 00 00 00'), 38 * 4);
+    const impLegoChar = importRawBinary(legoChar, 'batman.bin');
+    assert.equal(impLegoChar.proprietary_tag.kind, 'gaming_lego_dimensions');
+    assert.equal(impLegoChar.proprietary_tag.lego_dimensions.subtype, 'character');
+
+    // 3. Disney Infinity (320B MIFARE Classic Mini, SAK 0x09)
+    const diBuf = new Uint8Array(320);
+    diBuf.set(parseHex('11 22 33 44'), 0);
+    diBuf[4] = 0x11 ^ 0x22 ^ 0x33 ^ 0x44;
+    diBuf[5] = 0x09;
+    diBuf.set(parseHex('DE AD BE EF 01 02 03 04'), 16);
+    const impDi = importRawBinary(diBuf, 'infinity.mfd');
+    assert.equal(impDi.proprietary_tag.kind, 'gaming_disney_infinity');
+    assert.equal(impDi.proprietary_tag.confidence, 'High');
+
+    // 4. Skylanders (1024B MIFARE Classic 1K, Sector 0 Key A 4B0B20107CCB, Block 1 Toy Type 0x0004)
+    const skyBuf = new Uint8Array(1024);
+    skyBuf.set(parseHex('AA BB CC DD'), 0);
+    skyBuf[4] = 0xAA ^ 0xBB ^ 0xCC ^ 0xDD;
+    skyBuf[5] = 0x08;
+    skyBuf.set(parseHex('04 00 00 00 00 00 00 00 00 00 00 00 01 00 12 34'), 16); // Toy Type 0x0004 (Spyro)
+    skyBuf.set(parseHex('4B 0B 20 10 7C CB'), 48); // Sector 0 trailer Key A
+    const impSky = importRawBinary(skyBuf, 'spyro.dmp');
+    assert.equal(impSky.proprietary_tag.kind, 'gaming_skylanders');
+    assert.equal(impSky.proprietary_tag.skylanders.toy_type_id, 4);
+
+    // 5. Topaz 512 (512B raw dump)
+    const t512 = new Uint8Array(512);
+    t512.set(parseHex('12 00 11 22 33 44'), 0);
+    t512.set(parseHex('AA BB CC DD EE FF 11 22 33 44 55 66 77 88 99 01'), 16);
+    const impT512 = importRawBinary(t512, 'rumble_u.bin');
+    assert.equal(impT512.chip, 'Topaz 512');
+    assert.equal(impT512.proprietary_tag.kind, 'gaming_topaz512');
+
+    // 6. Generic Non-NDEF Proprietary Binary Tag with printable ASCII strings & entropy
+    const genBuf = new Uint8Array(540);
+    genBuf.set(parseHex('04 01 02 03 04 05 06 07'), 0);
+    genBuf.set(new TextEncoder().encode('CUSTOM_GAME_SAVE_V2'), 16);
+    const impGen = importRawBinary(genBuf, 'custom_raw.bin');
+    assert.equal(impGen.proprietary_tag.kind, 'proprietary_binary');
+    assert.ok(impGen.proprietary_tag.binary.nonZeroBytes > 0);
+    assert.ok(impGen.proprietary_tag.binary.asciiStrings.includes('CUSTOM_GAME_SAVE_V2'));
+
+    // 7. Memory Explorer (memdocs.js) byte-level documentation for Amiibo, LEGO Dimensions, Skylanders & Disney Infinity
+    const amiibo532 = new Uint8Array(532);
+    amiibo532.set(parseHex('04 11 22 33 44 55 66 77'), 0);
+    amiibo532.set(parseHex('00 00 0F E0'), 2 * 4);
+    amiibo532.set(parseHex('F1 10 FF EE'), 3 * 4);
+    amiibo532.set(parseHex('01 00 00 00'), 21 * 4);
+    amiibo532.set(parseHex('00 04 09 02'), 22 * 4);
+    const amiTag = importRawBinary(amiibo532, 'zelda.bin');
+    assert.ok(describeType2Byte(amiTag, 3, 0).byteDesc.includes('Nintendo Amiibo'));
+    assert.ok(describeType2Byte(amiTag, 21, 3).byteDesc.includes('Figure'));
+    assert.ok(describeType2Byte(amiTag, 22, 2).byteDesc.includes('The Legend of Zelda'));
+    assert.ok(describeType2Byte(impLegoVeh, 38, 1).byteDesc.includes('Vehicle / Gadget'));
+    assert.ok(describeMifareClassicByte(impSky, 0, 1, 0).title.includes('Skylanders Figure Header'));
+    assert.ok(describeMifareClassicByte(impDi, 0, 1, 0).title.includes('Disney Infinity Figure Header'));
+  });
+
+  it('runs and stops CardEmulator cleanly in Simulator Mode without spin-looping', async () => {
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(new MockNTAG215()));
+    const emu = new CardEmulator(drv);
+    await emu.start(parseHex('D1010B55046578616D706C652E636F6D'), { protocol: 'type4', uidHex: '112233' });
+    assert.equal(emu.running, true);
+    await new Promise((r) => setTimeout(r, 60));
+    // No external reader queued -> tapCount must remain 0 (no 0ms spin-loop)
+    assert.equal(emu.tapCount, 0);
+    const t0 = Date.now();
+    await emu.stop();
+    const stopMs = Date.now() - t0;
+    assert.equal(emu.running, false);
+    assert.ok(stopMs < 500, `Expected fast ACK-aborted stop, got ${stopMs}ms`);
+  });
+
+  it('never classifies blank/general NFC tags as gaming tags, and identifies 2048B Kirby Air Riders as NTAG I2C Plus 2K by data alone', async () => {
+    // 1. Blank simulator MockNTAG215 (empty NDEF TLV 03 00 FE 00) -> proprietary_tag MUST be null
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(new MockNTAG215()));
+    const mgr = new TagManager(drv);
+    const blankTag = await mgr.readTag();
+    assert.equal(blankTag.proprietary_tag, null);
+
+    // 2. General NDEF tag (URI record) -> proprietary_tag MUST be null
+    await mgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'example.com' }]);
+    const generalTag = await mgr.readTag();
+    assert.equal(generalTag.proprietary_tag, null);
+
+    // 3. Kirby Air Riders 2048B binary dump -> NTAG I2C Plus 2K (NT3H2211) + Amiibo v3 + Machine ID from data alone
+    const kar = new Uint8Array(2048);
+    kar.set(parseHex('04 2A 35 2A AB 1F 90 00 44 00 0F E0 F1 10 FF EE'), 0);
+    kar.set(parseHex('1F 00 00 00'), 21 * 4); // Kirby head
+    kar.set(parseHex('04 C4 1E 03'), 22 * 4); // Series 0x1E (Kirby Air Riders), Format 0x03 (v3/2K)
+    kar.set(parseHex('01 00 FF 00'), 226 * 4); // 0xE2 Dyn Lock
+    kar.set(parseHex('00 00 00 04'), 227 * 4); // 0xE3 CFG0 (AUTH0=4)
+    kar.set(parseHex('07 00 00 00'), 228 * 4); // 0xE4 CFG1
+    kar.set(parseHex('08 00 00 00'), 231 * 4); // 0xE7 PT_I2C
+    kar.set(parseHex('01 00 F8 48'), 232 * 4); // 0xE8 NT3H2211 Config Regs
+    kar.set(parseHex('08 01 00 00'), 233 * 4); // 0xE9 NT3H2211 Config Regs
+    kar.set(parseHex('02 00 4C 98'), 240 * 4); // 0xF0 SRAM Machine ID = Warp Star
+    const impKar = importRawBinary(kar, 'kirby_warp.bin');
+    assert.equal(impKar.chip, 'NTAG I2C Plus 2K');
+    assert.equal(impKar.pages.length, 512);
+    assert.equal(impKar.proprietary_tag.kind, 'gaming_amiibo');
+    assert.equal(impKar.proprietary_tag.is_gaming, true);
+    assert.equal(impKar.proprietary_tag.amiibo.is_i2c_2k, true);
+    assert.equal(impKar.proprietary_tag.amiibo.format_version, 0x03);
+    assert.equal(impKar.proprietary_tag.amiibo.series_name, 'Kirby Air Riders');
+    assert.equal(impKar.proprietary_tag.amiibo.machine_name, 'Warp Star');
+    assert.ok(describeType2Byte(impKar, 22, 3).byteDesc.includes('NTAG I2C Plus 2K'));
+    assert.ok(describeType2Byte(impKar, 232, 2).byteName.includes('SRAM_MIRROR_BLOCK'));
+    assert.ok(describeType2Byte(impKar, 240, 0).title.includes('Warp Star'));
+    assert.ok(describeType2Byte(impKar, 256, 0).title.includes('Sector 1'));
   });
 });

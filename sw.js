@@ -1,6 +1,6 @@
 // Field532 Service Worker - enables offline-capable installable PWA
 
-const CACHE_NAME = 'field532-v1.3.5';
+const CACHE_NAME = 'field532-v1.3.6';
 const APP_SHELL = [
   './',
   './index.html',
@@ -26,6 +26,7 @@ const APP_SHELL = [
   './js/labs.js',
   './js/labs_strange.js',
   './js/labs_radio.js',
+  './js/gaming_forensics.js',
   './js/tags.js',
   './js/forensics.js',
   './js/forensics_lab.js',

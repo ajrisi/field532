@@ -17,6 +17,7 @@ import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } fro
 import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
 import { unpackHiddenF532Crypto } from './keypair_lab.js';
+import { classifyProprietaryTag } from './gaming_forensics.js';
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
 export const MIFARE_CMD_INCREMENT = 0xC1;
@@ -145,7 +146,8 @@ export class TagManager {
         const storage = data[6];
         if (prod === 0x04) {
           if (data[3] === 0x05) {
-            return { chip: storage === 0x15 ? 'NTAG I2C Plus 2K' : 'NTAG I2C Plus 1K', profile: NTAG_PROFILES.NTAG216, versionBytes };
+            const chipName = storage === 0x15 ? 'NTAG I2C Plus 2K' : 'NTAG I2C Plus 1K';
+            return { chip: chipName, profile: NTAG_PROFILES[chipName], versionBytes };
           }
           if (storage === 0x0B) return { chip: 'NTAG210', profile: NTAG_PROFILES.NTAG210, versionBytes };
           if (storage === 0x0E) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
@@ -159,6 +161,9 @@ export class TagManager {
       }
     } catch {}
 
+    if (cc.length >= 4 && cc[0] === 0xF1 && cc[1] === 0x10 && cc[2] === 0xFF && cc[3] === 0xEE) {
+      return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
+    }
     if (cc.length >= 4 && cc[0] === 0xE1) {
       if (cc[2] === 0x10) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
       if (cc[2] === 0x12) return { chip: 'NTAG203', profile: NTAG_PROFILES.NTAG203, versionBytes };
@@ -576,6 +581,7 @@ export class TagManager {
       felica: null,
       ev1_counters: null,
       tamper_status: null,
+      proprietary_tag: null,
       timestamp: new Date().toISOString(),
     };
 
@@ -587,7 +593,7 @@ export class TagManager {
         result.chip = 'ISO 14443-4B (Type 4B Tag)';
       }
       await this._readType4Extras(t.tg, result);
-    } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88].includes(sak)) {
+    } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88, 0x81].includes(sak)) {
       await this._readMifareClassic(t.tg, uid, sak, result, customKeys);
     } else if (result.protocol === 'Jewel/Topaz') {
       await this._readType1Jewel(t.tg, uid, result);
@@ -597,9 +603,11 @@ export class TagManager {
       result.family = result.protocol;
     }
 
+    result.proprietary_tag = classifyProprietaryTag(result);
     this.lastReadTag = result;
+    const propNote = result.proprietary_tag ? ` · ${result.proprietary_tag.platform}` : '';
     this.drv.log.add(
-      `Read ${result.chip} (UID: ${result.uid}) - ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
+      `Read ${result.chip} (UID: ${result.uid}${propNote}) - ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
       { level: 'tag', category: 'tag', details: { uid: result.uid, chip: result.chip } },
     );
     return result;
@@ -1841,10 +1849,14 @@ export function importTagJson(text) {
     felica: obj.felica || null,
     ev1_counters: obj.ev1_counters || null,
     tamper_status: obj.tamper_status || null,
+    proprietary_tag: obj.proprietary_tag || null,
     timestamp: obj.timestamp || new Date().toISOString(),
   };
   if (!tagOut.mifare && tagOut.sectors.length) {
     tagOut.mifare = analyzeMifareClassic(tagOut);
+  }
+  if (!tagOut.proprietary_tag) {
+    tagOut.proprietary_tag = classifyProprietaryTag(tagOut);
   }
   return tagOut;
 }
@@ -1929,36 +1941,101 @@ export function importRawBinary(bytes, filename = '') {
       pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
+    mfcTag.proprietary_tag = classifyProprietaryTag(mfcTag);
     return mfcTag;
   }
-  // Type 2 (NTAG / Ultralight) binary dump (multiple of 4 bytes)
-  const totalPages = Math.floor(len / 4);
-  const chipByPages = { 16: 'MIFARE Ultralight', 20: 'NTAG210', 41: 'NTAG212', 42: 'NTAG203', 45: 'NTAG213', 48: 'MIFARE Ultralight C', 135: 'NTAG215', 231: 'NTAG216' };
-  const chip = chipByPages[totalPages] || 'NTAG215';
+  // Type 1 Topaz 512 raw binary dump (512 bytes)
+  if (len === 512) {
+    const uid = bytes.slice(2, 6);
+    const pages = [];
+    for (let p = 0; p < 128; p++) {
+      const d4 = bytes.slice(p * 4, (p + 1) * 4);
+      const region = p < 2 ? 'uid' : (p === 2 || p === 3 ? 'cc' : 'user');
+      pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''), region });
+    }
+    const userMem = bytes.slice(14);
+    const ndef = unwrapNdefTlv(userMem);
+    const t1Tag = {
+      protocol: 'Jewel/Topaz', chip: 'Topaz 512', family: 'type1',
+      uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '0C 00', sak: '0x00',
+      user_bytes: 480, used_bytes: ndef.length, writable: true, locked: false,
+      password_protected: false, cc_hex: fmtHex(bytes.slice(10, 14)), ndef_hex: fmtHex(ndef),
+      records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
+      security_card: null, hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
+      proprietary_tag: null, timestamp: new Date().toISOString(),
+    };
+    t1Tag.proprietary_tag = classifyProprietaryTag(t1Tag);
+    return t1Tag;
+  }
+  // Type 2 (NTAG / Ultralight / NTAG I2C Plus) binary dump
+  // Supports 532B truncated NTAG215, 572B NTAG215+32B NXP sig, 2048B NTAG I2C Plus 2K, 2080B NTAG I2C Plus 2K+32B sig
+  let sigBytes = null;
+  let dumpBytes = bytes;
+  if (len === 572) {
+    dumpBytes = bytes.slice(0, 540);
+    sigBytes = bytes.slice(540, 572);
+  } else if (len === 2080) {
+    dumpBytes = bytes.slice(0, 2048);
+    sigBytes = bytes.slice(2048, 2080);
+  }
+  const totalPages = Math.floor(dumpBytes.length / 4);
+  const chipByPages = {
+    16: 'MIFARE Ultralight', 20: 'NTAG210', 41: 'NTAG212', 42: 'NTAG203',
+    45: 'NTAG213', 48: 'MIFARE Ultralight C', 133: 'NTAG215', 135: 'NTAG215',
+    231: 'NTAG216', 256: 'NTAG I2C Plus 1K', 512: 'NTAG I2C Plus 2K',
+  };
+  let chip = chipByPages[totalPages] || 'NTAG215';
+  // Detect NTAG I2C Plus 2K (NT3H2211) from hardware config/session registers at Pages 0xE8-0xE9 if non-standard length
+  if (totalPages >= 234 && chip === 'NTAG215') {
+    const e8 = dumpBytes.slice(232 * 4, 233 * 4);
+    const e9 = dumpBytes.slice(233 * 4, 234 * 4);
+    if ((e8[2] === 0xF8 && e8[3] === 0x48) || (e9[0] === 0x08 && e9[1] === 0x01)) {
+      chip = totalPages > 256 ? 'NTAG I2C Plus 2K' : 'NTAG I2C Plus 1K';
+    }
+  }
   const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
   const pages = [];
   const userChunks = [];
   for (let p = 0; p < totalPages; p++) {
-    const d4 = bytes.slice(p * 4, (p + 1) * 4);
+    const d4 = dumpBytes.slice(p * 4, (p + 1) * 4);
     let region = 'config';
     if (p <= 1) region = 'uid';
     else if (p === 2 || p === profile.dynLockPage) region = 'lock';
     else if (p === 3) region = 'cc';
     else if (p >= profile.userStart && p <= profile.userEnd) { region = 'user'; userChunks.push(d4); }
-    pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join(''), region });
+    else if (profile.isI2c && p >= 256) { region = 'user'; userChunks.push(d4); }
+    pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''), region });
   }
-  const uid = len >= 8 ? concatBytes(bytes.slice(0, 3), bytes.slice(4, 8)) : new Uint8Array(0);
+  const uid = dumpBytes.length >= 8 ? concatBytes(dumpBytes.slice(0, 3), dumpBytes.slice(4, 8)) : new Uint8Array(0);
   const allUserBytes = concatBytes(...userChunks);
   const ndef = unwrapNdefTlv(allUserBytes);
-  return {
+  let signature = '';
+  let signature_verified = null;
+  let signature_key_name = '';
+  if (sigBytes && uid.length === 7) {
+    signature = fmtHex(sigBytes);
+    try {
+      const v = verifyNxpOriginalitySignature(uid, sigBytes);
+      signature_verified = v.verified;
+      signature_key_name = v.keyName || '';
+    } catch {}
+  }
+  const p2 = pages[2] ? parseHex(pages[2].hex) : new Uint8Array(4);
+  const cfg0 = profile.cfg0Page !== null && pages[profile.cfg0Page] ? parseHex(pages[profile.cfg0Page].hex) : null;
+  const auth0 = cfg0 && cfg0.length >= 4 ? cfg0[3] : null;
+  const t2Tag = {
     protocol: 'ISO14443-A', chip, family: 'type2',
     uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '00 44', sak: '0x00',
-    user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
-    password_protected: false, cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
+    user_bytes: profile.userBytes, used_bytes: ndef.length, writable: !(p2[2] || p2[3]), locked: Boolean(p2[2] || p2[3]),
+    password_protected: auth0 !== null && auth0 < profile.totalPages, auth0,
+    signature, signature_verified, signature_key_name,
+    cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
     records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
     security_card: null, hidden_data: detectHiddenTrailingData(allUserBytes), felica: null, ev1_counters: null, tamper_status: null,
-    timestamp: new Date().toISOString(),
+    proprietary_tag: null, timestamp: new Date().toISOString(),
   };
+  t2Tag.proprietary_tag = classifyProprietaryTag(t2Tag);
+  return t2Tag;
 }
 
 export function exportFlipperNfc(tag) {
@@ -2083,6 +2160,7 @@ export function importFlipperNfc(text) {
       pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
+    mfcTag.proprietary_tag = classifyProprietaryTag(mfcTag);
     return mfcTag;
   }
   const resolvedChip = ntagSubType || (chip === 'NTAG/Ultralight' ? 'NTAG215' : chip);
@@ -2101,15 +2179,17 @@ export function importFlipperNfc(text) {
     .map((p) => parseHex(p.hex));
   const allUserBytes = userChunks.length ? concatBytes(...userChunks) : new Uint8Array(0);
   const ndef = userChunks.length ? unwrapNdefTlv(allUserBytes) : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
-  return {
+  const flpTag = {
     protocol: 'ISO14443-A', chip: resolvedChip, family: pages.length ? 'type2' : 'type4',
     uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
     password_protected: false, cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',
     ndef_hex: fmtHex(ndef), records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
     security_card: null, hidden_data: userChunks.length ? detectHiddenTrailingData(allUserBytes) : null, felica: null, ev1_counters: null, tamper_status: null,
-    timestamp: new Date().toISOString(),
+    proprietary_tag: null, timestamp: new Date().toISOString(),
   };
+  flpTag.proprietary_tag = classifyProprietaryTag(flpTag);
+  return flpTag;
 }
 
 export function diffTags(tagA, tagB) {

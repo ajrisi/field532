@@ -94,7 +94,7 @@
         <div class="row">
           <label class="row" style="font-size:12.5px" title="Continuously poll every 500ms and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password for reading password-protected Type 2 tags.">
-          <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
+          <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd/.dmp/.dump binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || tagDiff" :disabled="busy" title="Clear the current tag scan and reset the Read page back to empty for a fresh card.">Clear</button>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
@@ -116,6 +116,7 @@
         <div>
           <div class="row" style="margin-bottom:12px">
             <span class="pill pill-blue" x-text="lastTag.chip" :title="chipDoc(lastTag)" style="cursor:help"></span>
+            <span class="pill pill-purple" x-show="lastTag.proprietary_tag" x-text="lastTag.proprietary_tag ? lastTag.proprietary_tag.platform : ''" title="Air-gapped structural & entropy classification of non-NDEF / gaming tag data."></span>
             <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
             <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
             <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
@@ -477,6 +478,23 @@
         <div class="kv-label" x-text="felicaServiceResult ? ('FeliCa IDm: ' + felicaServiceResult.idm + (felicaServiceResult.systemCodes ? (' · System Codes: ' + felicaServiceResult.systemCodes.join(', ')) : (' · Service ' + felicaServiceResult.service))) : ''"></div>
         <template x-for="b in (felicaServiceResult && felicaServiceResult.blocks ? felicaServiceResult.blocks : [])" :key="b.block">
           <div class="mono" style="font-size:11.5px" x-text="'Blk ' + b.block + ': ' + b.hex + '  |' + b.ascii + '|'"></div>
+        </template>
+      </div>
+    </div>
+
+    <!-- Gaming & Proprietary Binary Tag Inspector (Air-Gapped Structural & Entropy Analysis) -->
+    <div class="card" x-show="lastTag && lastTag.proprietary_tag" style="border-color:var(--purple)">
+      <h3>
+        <span x-text="lastTag && lastTag.proprietary_tag ? ((lastTag.proprietary_tag.is_gaming ? 'Gaming Tag Analysis: ' : 'Non-NDEF Binary Analysis: ') + lastTag.proprietary_tag.platform) : ''"></span>
+        <span class="pill pill-purple" x-text="lastTag && lastTag.proprietary_tag ? ('Confidence: ' + lastTag.proprietary_tag.confidence) : ''"></span>
+      </h3>
+      <p class="muted" style="margin-top:0;margin-bottom:10px;font-size:12.5px" x-text="lastTag && lastTag.proprietary_tag ? lastTag.proprietary_tag.summary : ''"></p>
+      <div class="rec-detail-grid" style="grid-template-columns:165px 1fr">
+        <template x-for="[k, v] in (lastTag && lastTag.proprietary_tag && lastTag.proprietary_tag.details ? lastTag.proprietary_tag.details : [])" :key="k">
+          <div style="display:contents">
+            <div class="rec-detail-key" x-text="k"></div>
+            <div class="rec-detail-val mono" x-text="v"></div>
+          </div>
         </template>
       </div>
     </div>

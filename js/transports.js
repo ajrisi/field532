@@ -35,6 +35,13 @@ class BufferedTransport {
     this._buf.length = 0;
   }
 
+  _cancelWaiters() {
+    while (this._waiters.length) {
+      const resolve = this._waiters.shift();
+      resolve();
+    }
+  }
+
   async readByte(deadline) {
     if (this._buf.length) return this._buf.shift();
     const waitMs = deadline - Date.now();
@@ -341,6 +348,7 @@ export class MockPN532Transport extends BufferedTransport {
 
   async close() {
     this.connected = false;
+    this._cancelWaiters();
   }
 
   _enqueue(cmd, data) {
@@ -349,7 +357,12 @@ export class MockPN532Transport extends BufferedTransport {
   }
 
   async write(bytes) {
-    if (equalBytes(bytes, WAKEUP_SEQUENCE) || equalBytes(bytes, ACK_FRAME)) return;
+    if (equalBytes(bytes, WAKEUP_SEQUENCE)) return;
+    if (equalBytes(bytes, ACK_FRAME)) {
+      // Host sends ACK to abort a blocking command (e.g., TgInitAsTarget on Stop Emulation)
+      this._cancelWaiters();
+      return;
+    }
     let parsed;
     try { parsed = parsePn532Frame(bytes); } catch { this._pushBytes(NACK_FRAME); return; }
     if (parsed.tfi !== TFI_HOST_TO_PN532 || !parsed.payload.length) {
@@ -418,7 +431,13 @@ export class MockPN532Transport extends BufferedTransport {
     } else if (cmd === CMD_IN_SELECT || cmd === CMD_IN_DESELECT || cmd === CMD_IN_RELEASE) {
       this._enqueue(cmd, new Uint8Array([0x00]));
     } else if (cmd === CMD_TG_INIT_AS_TARGET) {
-      this._enqueue(cmd, new Uint8Array([0x08, 0xE0, 0x80]));
+      if (this.tgApduQueue.length) {
+        this._enqueue(cmd, new Uint8Array([0x08, 0xE0, 0x80]));
+      } else {
+        // Match real PN532 Target Mode: ACK immediately and wait until an external reader taps
+        // or the host aborts via ACK / timeout. Prevents tight 0ms spin-loops in Simulator Mode.
+        this._pushBytes(ACK_FRAME);
+      }
     } else if (cmd === CMD_TG_GET_DATA) {
       if (this.tgApduQueue.length) {
         this._enqueue(cmd, concatBytes(new Uint8Array([0x00]), this.tgApduQueue.shift()));
