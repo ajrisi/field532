@@ -11,6 +11,7 @@ import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdef
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
 import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiiboUid, deriveNtag215Password, computeBcc, parseDecryptedAmiibo, AMIIBO_APP_NAMES } from '../js/amiibo_crypto.js';
 import { createKeyVault, registerKeyProvider, getKeyProviders, KEY_VAULT_STORAGE_KEY } from '../js/key_vault.js';
+import { deriveBambuKeys, encodeBambuTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, detectFilamentTag } from '../js/filament_tags.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
@@ -482,13 +483,33 @@ describe('Self-Documenting Memory Byte & Bit Inspector', () => {
     assert.equal(trailer.bits[3].val, '001');
   });
 
-  it('renders Markdown README cleanly for the in-app README tab', () => {
-    const html = renderMarkdown('# Field532\n\nCreated by **Adam Risi** with `PN532`.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```bash\necho hi\n```');
+  it('renders Markdown README cleanly for the in-app README tab (including Labs table pipes, nested lists, TOC slugs & mailto)', async () => {
+    const html = renderMarkdown('# Field532\n\nCreated by **Adam Risi** ([mail](mailto:ajrisi@gmail.com)) with `PN532`.\n\n| A | B |\n| --- | --- |\n| 1 | `0x01 \\|\\| UID` |\n\n1. First\n   * Sub A\n2. Second\n\n```bash\necho hi\n```');
     assert.ok(html.includes('<h1 id="field532"'));
     assert.ok(html.includes('<strong>Adam Risi</strong>'));
+    assert.ok(html.includes('href="mailto:ajrisi@gmail.com"'));
     assert.ok(html.includes('<code>PN532</code>'));
+    assert.ok(html.includes('<td><code>0x01 || UID</code></td>'));
+    assert.ok(html.includes('<ol class="md-list"><li>First<ul class="md-list"><li>Sub A</li></ul></li><li>Second</li></ol>'));
     assert.ok(html.includes('<table class="md-table">'));
     assert.ok(html.includes('<pre class="md-pre">'));
+
+    const fsMod = await import('node:fs');
+    const readmeMd = fsMod.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    const fullHtml = renderMarkdown(readmeMd);
+    const tables = [...fullHtml.matchAll(/<table class="md-table"><thead><tr>(.*?)<\/tr><\/thead><tbody>(.*?)<\/tbody><\/table>/gs)];
+    assert.equal(tables.length, 3);
+    for (const tbl of tables) {
+      const colCount = [...tbl[1].matchAll(/<th>/g)].length;
+      const rows = [...tbl[2].matchAll(/<tr>(.*?)<\/tr>/gs)];
+      for (const r of rows) {
+        assert.equal([...r[1].matchAll(/<td>/g)].length, colCount);
+      }
+    }
+    const ids = new Set([...fullHtml.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+    for (const link of fullHtml.matchAll(/<a href="#([^"]*)"/g)) {
+      assert.ok(ids.has(link[1]), `Missing README heading anchor #${link[1]}`);
+    }
   });
 
   it('provides complete modal descriptions and field tooltips for all 16 NDEF record types', () => {
@@ -3013,8 +3034,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.7, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.7');
+  it('enforces version 1.3.8, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.8');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 
@@ -4217,5 +4238,368 @@ describe('Suite 24: Extensible Key Vault, Browser Persistence & Automatic Tag De
     const plainNdefTag = { chip: 'NTAG215', proprietary_tag: null };
     assert.equal(vault2.applyToTag(plainNdefTag), null);
     assert.equal(plainNdefTag.decrypted_data, null);
+  });
+});
+
+// =============================================================================
+// Suite 25: 3D Printer Filament Spool NFC/RFID Support (Bambu Lab, OpenSpool,
+//           OpenTag3D, Anycubic ACE Pro, Creality CFS, OpenPrintTag)
+// =============================================================================
+describe('Suite 25: 3D Printer Filament Spool NFC/RFID Codec (Read & Write)', () => {
+  it('derives deterministic Bambu Lab HKDF-SHA256 Sector Keys and round-trips a 1024B MIFARE Classic 1K spool dump', () => {
+    const k1 = deriveBambuKeys('75066B1D');
+    assert.equal(k1.uidHex, '75066B1D');
+    assert.equal(k1.keysA.length, 16);
+    assert.equal(k1.keysB.length, 16);
+    assert.ok(k1.keysA.every((k) => /^[0-9A-F]{12}$/.test(k)));
+    assert.notEqual(k1.keysA[0], k1.keysA[1]);
+
+    const enc = encodeBambuTag({
+      material: 'PLA',
+      detailed_material: 'PLA Matte',
+      color_hex: '#1E88E5',
+      secondary_color_hex: '#FFCA28',
+      spool_weight_g: 1000,
+      diameter_mm: 1.75,
+      drying_temp_c: 45,
+      drying_time_h: 8,
+      bed_temp_c: 55,
+      min_temp_c: 190,
+      max_temp_c: 230,
+      nozzle_diameter_mm: 0.4,
+      spool_width_mm: 66.25,
+      filament_length_m: 330,
+      material_id: 'GFA01',
+      variant_id: 'A01-B0',
+    }, '75066B1D');
+    assert.equal(enc.bytes.length, 1024);
+
+    // Populate synthetic non-zero RSA signature bytes in Sector 10-15 to test detection
+    for (let i = 40 * 16; i < 42 * 16; i++) enc.bytes[i] = (i * 7 + 3) & 0xFF;
+    const tag = importRawBinary(enc.bytes, 'bambu_pla_matte.bin');
+    assert.ok(tag.filament_tag);
+    assert.equal(tag.filament_tag.format, 'bambu_lab');
+    assert.equal(tag.filament_tag.material, 'PLA');
+    assert.equal(tag.filament_tag.detailed_material, 'PLA Matte');
+    assert.equal(tag.filament_tag.color_hex, '#1E88E5');
+    assert.equal(tag.filament_tag.secondary_color_hex, '#FFCA28');
+    assert.equal(tag.filament_tag.spool_weight_g, 1000);
+    assert.equal(tag.filament_tag.diameter_mm, 1.75);
+    assert.equal(tag.filament_tag.min_temp_c, 190);
+    assert.equal(tag.filament_tag.max_temp_c, 230);
+    assert.equal(tag.filament_tag.bed_temp_c, 55);
+    assert.equal(tag.filament_tag.drying_temp_c, 45);
+    assert.equal(tag.filament_tag.drying_time_h, 8);
+    assert.equal(tag.filament_tag.filament_length_m, 330);
+    assert.equal(tag.filament_tag.spool_width_mm, 66.25);
+    assert.equal(tag.filament_tag.rsa_signature_present, true);
+    assert.equal(tag.proprietary_tag, null);
+  });
+
+  it('round-trips OpenSpool (NDEF JSON) and OpenTag3D (NDEF binary) and detects OpenPrintTag', () => {
+    const osRec = encodeOpenSpoolNdefRecord({
+      brand: 'Polymaker',
+      material: 'PETG',
+      detailed_material: 'PETG HF',
+      color_hex: '#00AA55',
+      min_temp_c: 230,
+      max_temp_c: 260,
+      bed_temp_c: 70,
+      spool_weight_g: 1000,
+    });
+    const osDecoded = decodeRecords(encodeRecords([osRec]));
+    const osTag = detectFilamentTag({ records: osDecoded });
+    assert.ok(osTag);
+    assert.equal(osTag.format, 'openspool');
+    assert.equal(osTag.brand, 'Polymaker');
+    assert.equal(osTag.material, 'PETG');
+    assert.equal(osTag.color_hex, '#00AA55');
+    assert.equal(osTag.min_temp_c, 230);
+    assert.equal(osTag.max_temp_c, 260);
+
+    const otRec = encodeOpenTag3DNdefRecord({
+      brand: 'Prusament',
+      material: 'ASA',
+      modifier: 'CF',
+      color_name: 'Galaxy Black',
+      color_hex: '#222226',
+      min_temp_c: 245,
+      max_temp_c: 270,
+      target_temp_c: 260,
+      bed_temp_c: 100,
+      drying_temp_c: 80,
+      drying_time_h: 8,
+      diameter_mm: 1.75,
+      nozzle_diameter_mm: 0.4,
+      density_g_cm3: 1.07,
+      spool_weight_g: 850,
+      filament_length_m: 310,
+      sku: 'PRU-ASA-01',
+    });
+    const otDecoded = decodeRecords(encodeRecords([otRec]));
+    const otTag = detectFilamentTag({ records: otDecoded });
+    assert.ok(otTag);
+    assert.equal(otTag.format, 'opentag3d');
+    assert.equal(otTag.brand, 'Prusament');
+    assert.equal(otTag.material, 'ASA');
+    assert.equal(otTag.color_name, 'Galaxy Black');
+    assert.equal(otTag.color_hex, '#222226');
+    assert.equal(otTag.min_temp_c, 245);
+    assert.equal(otTag.max_temp_c, 270);
+    assert.equal(otTag.bed_temp_c, 100);
+    assert.equal(otTag.spool_weight_g, 850);
+    assert.equal(otTag.sku, 'PRU-ASA-01');
+
+    const optTag = detectFilamentTag({
+      records: [{ kind: 'mime', mime: 'application/vnd.openprinttag', data_hex: 'A2 01 69 50 72 75 73 61 6D 65 6E 74 02 63 50 4C 41' }],
+    });
+    assert.ok(optTag);
+    assert.equal(optTag.format, 'openprinttag');
+  });
+
+  it('round-trips Anycubic ACE Pro (Type 2 Pages 4-31) and Creality CFS (MIFARE Classic Sector 1)', () => {
+    const ace = encodeAnycubicAcePages({
+      brand: 'AC',
+      material: 'PETG',
+      sku: 'AHPETG-202',
+      color_hex: '#D32F2F',
+      min_temp_c: 230,
+      max_temp_c: 255,
+      bed_min_temp_c: 70,
+      bed_max_temp_c: 80,
+      diameter_mm: 1.75,
+      filament_length_m: 330,
+      spool_weight_g: 1000,
+    });
+    assert.equal(ace.pages.length, 28);
+    const aceTag = importRawBinary(ace.bytes, 'anycubic_petg.bin');
+    assert.ok(aceTag.filament_tag);
+    assert.equal(aceTag.filament_tag.format, 'anycubic_ace');
+    assert.equal(aceTag.filament_tag.brand, 'AC');
+    assert.equal(aceTag.filament_tag.material, 'PETG');
+    assert.equal(aceTag.filament_tag.sku, 'AHPETG-202');
+    assert.equal(aceTag.filament_tag.color_hex, '#D32F2F');
+    assert.equal(aceTag.filament_tag.min_temp_c, 230);
+    assert.equal(aceTag.filament_tag.max_temp_c, 255);
+    assert.equal(aceTag.filament_tag.bed_min_temp_c, 70);
+    assert.equal(aceTag.filament_tag.bed_max_temp_c, 80);
+    assert.equal(aceTag.filament_tag.spool_weight_g, 1000);
+    assert.equal(aceTag.proprietary_tag, null);
+
+    const cfs = encodeCrealityCfsBlocks({
+      creality_code: '100001',
+      color_hex: '#0055FF',
+      filament_length_m: 330,
+      serial: '000042',
+    });
+    assert.equal(cfs.blocks.length, 3);
+    const cfsTag = importRawBinary(cfs.bytes, 'creality_cfs_pla.bin');
+    assert.ok(cfsTag.filament_tag);
+    assert.equal(cfsTag.proprietary_tag, null);
+    assert.equal(cfsTag.filament_tag.format, 'creality_cfs');
+    assert.equal(cfsTag.filament_tag.material, 'PLA');
+    assert.equal(cfsTag.filament_tag.detailed_material, 'Hyper PLA');
+    assert.equal(cfsTag.filament_tag.color_hex, '#0055FF');
+    assert.equal(cfsTag.filament_tag.filament_length_m, 330);
+    assert.equal(cfsTag.filament_tag.serial, '000042');
+  });
+
+  it('writes and reads back Anycubic ACE Pro pages live on MockPN532Transport NTAG215 and guards MIFARE-only writes cleanly', async () => {
+    const mock = new MockPN532Transport();
+    const drv = new PN532Driver();
+    await drv.connect(mock);
+    const tm = new TagManager(drv);
+
+    const ace = encodeAnycubicAcePages({
+      brand: 'AC',
+      material: 'PLA',
+      sku: 'AHPLA-101',
+      color_hex: '#FF5500',
+      min_temp_c: 190,
+      max_temp_c: 230,
+      bed_min_temp_c: 55,
+      bed_max_temp_c: 65,
+      diameter_mm: 1.75,
+      filament_length_m: 330,
+      spool_weight_g: 1000,
+    });
+    const wRes = await tm.writeRawType2Pages(ace.pages, { verify: true });
+    assert.equal(wRes.verified, true);
+    assert.equal(wRes.pages_written, 28);
+
+    const readBack = await tm.readTag({ timeoutMs: 2000 });
+    assert.ok(readBack.filament_tag);
+    assert.equal(readBack.filament_tag.format, 'anycubic_ace');
+    assert.equal(readBack.filament_tag.color_hex, '#FF5500');
+    assert.equal(readBack.filament_tag.material, 'PLA');
+
+    // MIFARE-only write against simulated NTAG215 fails cleanly with descriptive SAK message (no TypeError)
+    const cfs = encodeCrealityCfsBlocks({ creality_code: '100001', color_hex: '#0055FF', filament_length_m: 330 });
+    await assert.rejects(
+      () => tm.writeMifareBlocks(cfs.blocks, { keyHex: 'FFFFFFFFFFFF', useBambuDerivedFallback: false }),
+      /Expected MIFARE Classic 1K\/4K tag \(got SAK=0x00\)/
+    );
+  });
+
+  it('provides complete RECORD_DOCS (all 32 types) and Memory Explorer byte docs for filament tags', async () => {
+    const { RECORD_DOCS } = await import('../js/ndefdocs.js');
+    const { describeType2Byte, describeMifareClassicByte } = await import('../js/memdocs.js');
+    assert.equal(Object.keys(RECORD_DOCS).length, 32);
+    for (const [kind, doc] of Object.entries(RECORD_DOCS)) {
+      assert.ok(doc && typeof doc.summary === 'string' && doc.summary.length > 25, `Missing summary for ${kind}`);
+      assert.ok(doc.fields && Object.keys(doc.fields).length >= 1, `Missing fields for ${kind}`);
+      for (const [fKey, fTip] of Object.entries(doc.fields)) {
+        assert.ok(typeof fTip === 'string' && fTip.length > 15, `Short field tip for ${kind}.${fKey}`);
+      }
+    }
+    const requiredFields = [
+      'format', 'preset', 'brand', 'material', 'detailed_material', 'color_hex',
+      'min_temp_c', 'max_temp_c', 'bed_temp_c', 'drying_temp_c', 'drying_time_h',
+      'spool_weight_g', 'filament_length_m', 'diameter_mm', 'nozzle_diameter_mm',
+      'color_name', 'sku', 'material_id', 'variant_id', 'creality_code', 'mifare_key_hex',
+    ];
+    for (const field of requiredFields) {
+      assert.ok(RECORD_DOCS.filament.fields[field], `Missing RECORD_DOCS.filament.fields.${field}`);
+    }
+
+    // Memory Explorer byte-level inspection for Anycubic ACE Pro, Bambu Lab RFID, and Creality CFS
+    const ace = encodeAnycubicAcePages({ brand: 'Anycubic', material: 'PLA', sku: 'AHPLA-101', color_hex: '#FF5500', min_temp_c: 190, max_temp_c: 230, spool_weight_g: 1000 });
+    const aceTag = importRawBinary(ace.bytes, 'ace.bin');
+    const aceP20 = describeType2Byte(aceTag, 20, 3);
+    assert.ok(aceP20.title.includes('Anycubic ACE Pro Filament Color'));
+    assert.ok(aceP20.byteDesc.includes('#FF5500'));
+
+    const bambu = encodeBambuTag({ material: 'PLA', detailed_material: 'PLA Basic', color_hex: '#00AE42', spool_weight_g: 1000, min_temp_c: 190, max_temp_c: 230 }, '11223344');
+    const bambuTag = importRawBinary(bambu.bytes, 'bambu.mfd');
+    const bambuB5 = describeMifareClassicByte(bambuTag, 1, 5, 4);
+    assert.ok(bambuB5.title.includes('Bambu Lab RGBA Color'));
+    assert.ok(bambuB5.byteDesc.includes('1000 g'));
+
+    const cfs = encodeCrealityCfsBlocks({ creality_code: '100001', color_hex: '#0055FF', filament_length_m: 330 });
+    const cfsTag = importRawBinary(cfs.bytes, 'cfs.mfd');
+    const cfsB5 = describeMifareClassicByte(cfsTag, 1, 5, 2);
+    assert.ok(cfsB5.title.includes('Creality CFS 48-Byte ASCII'));
+    assert.ok(cfsB5.byteDesc.includes('#0055FF'));
+  });
+
+  it('inspects OpenTag3D, OpenSpool, OpenPrintTag, Amiibo (with Key Vault decryption), Topaz 512, LEGO, Skylanders & Infinity in Memory Explorer', async () => {
+    const { describeType2Byte, describeMifareClassicByte, describeType2PageRole, describeMifareBlockRole } = await import('../js/memdocs.js');
+    const { createKeyVault } = await import('../js/key_vault.js');
+    const { encryptAmiibo } = await import('../js/amiibo_crypto.js');
+
+    // 1. OpenTag3D binary NDEF on NTAG215: verify TLV, NDEF header bits, and exact binary offsets (+0x00, +0x3C, +0x90)
+    const otRec = encodeOpenTag3DNdefRecord({
+      brand: 'Prusament', material: 'ASA', modifier: 'CF', color_name: 'Galaxy Black',
+      color_hex: '#123456', min_temp_c: 245, max_temp_c: 270, target_temp_c: 260,
+      bed_temp_c: 105, spool_weight_g: 850, diameter_mm: 1.75,
+    });
+    const otTlv = wrapNdefTlv(encodeRecords([otRec]));
+    const otNtag = new Uint8Array(540);
+    otNtag.set([0x04, 0x11, 0x22, 0x88 ^ 0x04 ^ 0x11 ^ 0x22, 0x33, 0x44, 0x55, 0x66, 0x33 ^ 0x44 ^ 0x55 ^ 0x66, 0x48, 0x00, 0x00, 0xE1, 0x10, 0x3E, 0x00], 0);
+    otNtag.set(otTlv, 16);
+    const otTag = importRawBinary(otNtag, 'opentag3d_asa.bin');
+    assert.equal(otTag.filament_tag.format, 'opentag3d');
+    assert.equal(describeType2PageRole(otTag, 10, 'user'), 'user · OpenTag3D');
+    // Page 4 byte 0 = TLV 0x03; Page 4 byte 2 = NDEF Record Header (8 bit rows)
+    assert.ok(describeType2Byte(otTag, 4, 0).title.includes('NDEF Message TLV'));
+    const otHdr = describeType2Byte(otTag, 4, 2);
+    assert.equal(otHdr.bits.length, 6); // MB, ME, CF, SR, IL, TNF
+    // Locate payload start (TLV 2B + NDEF hdr 3B + 'application/opentag3d' 21B = userOffset 26 -> Page 10 byte 2 = +0x00)
+    const otVer = describeType2Byte(otTag, 10, 2);
+    assert.ok(otVer.byteName.includes('+0x00'));
+    assert.ok(otVer.byteDesc.includes('v1.000'));
+    // Target print temp at payload +0x90 -> userOffset 26 + 144 = 170 -> Page 4 + 42 = Page 46, byte 2
+    const otTemp = describeType2Byte(otTag, 46, 2);
+    assert.ok(otTemp.byteName.includes('+0x90'));
+    assert.ok(otTemp.byteDesc.includes('260 C'));
+
+    // 2. OpenSpool JSON NDEF on NTAG215: resolves exact JSON field key at byte offset
+    const osRec = encodeOpenSpoolNdefRecord({ brand: 'Polymaker', material: 'PETG', color_hex: '#00AA55', min_temp_c: 230, max_temp_c: 255 });
+    const osNtag = new Uint8Array(540);
+    osNtag.set([0x04, 0x11, 0x22, 0x88 ^ 0x04 ^ 0x11 ^ 0x22, 0x33, 0x44, 0x55, 0x66, 0x33 ^ 0x44 ^ 0x55 ^ 0x66, 0x48, 0x00, 0x00, 0xE1, 0x10, 0x3E, 0x00], 0);
+    osNtag.set(wrapNdefTlv(encodeRecords([osRec])), 16);
+    const osTag = importRawBinary(osNtag, 'openspool.bin');
+    assert.equal(describeType2PageRole(osTag, 10, 'user'), 'user · OpenSpool');
+    const osByte = describeType2Byte(osTag, 12, 0);
+    assert.ok(osByte.title.includes('OpenSpool NDEF JSON Payload'));
+
+    // 3. OpenPrintTag CBOR NDEF on NTAG215
+    const optRec = { kind: 'mime', mime_type: 'application/vnd.openprinttag', payload: 'A2 01 69 50 72 75 73 61 6D 65 6E 74 02 63 50 4C 41', as_hex: true };
+    const optNtag = new Uint8Array(540);
+    optNtag.set([0x04, 0x11, 0x22, 0x88 ^ 0x04 ^ 0x11 ^ 0x22, 0x33, 0x44, 0x55, 0x66, 0x33 ^ 0x44 ^ 0x55 ^ 0x66, 0x48, 0x00, 0x00, 0xE1, 0x10, 0x3E, 0x00], 0);
+    optNtag.set(wrapNdefTlv(encodeRecords([optRec])), 16);
+    const optTag = importRawBinary(optNtag, 'openprinttag.bin');
+    assert.equal(describeType2PageRole(optTag, 13, 'user'), 'user · OpenPrintTag');
+    // TLV (2B) + NDEF hdr (3B) + 'application/vnd.openprinttag' (28B) = userOffset 33 -> Page 4 + 8 = Page 12 byte 1
+    const optCbor = describeType2Byte(optTag, 12, 1);
+    assert.ok(optCbor.title.includes('OpenPrintTag CBOR Payload'));
+    assert.ok(optCbor.byteDesc.includes('Root CBOR Map'));
+
+    // 4. Amiibo full page map + live Key Vault decrypted plaintext overlay & viewPlaintext toggle
+    const synthKey = new Uint8Array(160);
+    for (let i = 0; i < 16; i++) { synthKey[i] = 0x21 + i; synthKey[80 + i] = 0xA1 + i; }
+    synthKey.set(new TextEncoder().encode('unfixed infos'), 0x10);
+    synthKey[0x1F] = 14;
+    synthKey.set(new TextEncoder().encode('locked secret'), 80 + 0x10);
+    synthKey[80 + 0x1F] = 16;
+    for (let i = 0; i < 32; i++) { synthKey[0x30 + i] = (i * 5 + 9) & 0xFF; synthKey[80 + 0x30 + i] = (i * 13 + 7) & 0xFF; }
+
+    const plainIntl = new Uint8Array(540);
+    // UID in internal 0x1D4..0x1DB
+    plainIntl.set([0x04, 0xAA, 0xBB, 0x88 ^ 0x04 ^ 0xAA ^ 0xBB, 0xCC, 0xDD, 0xEE, 0xFF], 0x1D4);
+    plainIntl[0x000] = 0xCC ^ 0xDD ^ 0xEE ^ 0xFF; // BCC1
+    plainIntl.set([0x48, 0x0F, 0xE0, 0xF1, 0x10, 0xFF, 0xEE], 0x001);
+    plainIntl[0x028] = 0xA5;
+    plainIntl[0x029] = 0x00; plainIntl[0x02A] = 0x07; // Write counter = 7
+    plainIntl[0x02C] = 0x30; // Owner + AppData initialized
+    // Nickname 'Link' in UTF-16BE at 0x038
+    plainIntl.set([0x00, 0x4C, 0x00, 0x69, 0x00, 0x6E, 0x00, 0x6B], 0x038);
+    // App ID 0x101C9400 (Breath of the Wild) at 0x0B6..0x0B9
+    plainIntl.set([0x10, 0x1C, 0x94, 0x00], 0x0B6);
+    // Amiibo ID at 0x1DC..0x1E3 (Zelda Figure, Format 0x02)
+    plainIntl.set([0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x09, 0x02], 0x1DC);
+
+    const encAmi = encryptAmiibo(plainIntl, synthKey, null, { ensureStandardLocks: true });
+    const amiTag = importRawBinary(encAmi.tag540, 'link_botw.bin');
+    // Without Key Vault: plaintext Write Counter (#7), Tag HMAC, Keygen Salt, Data HMAC, and UID-derived PWD still decode!
+    assert.ok(describeType2Byte(amiTag, 4, 2).byteDesc.includes('7'));
+    assert.ok(describeType2Byte(amiTag, 14, 0).title.includes('Tag HMAC-SHA256'));
+    assert.ok(describeType2Byte(amiTag, 25, 0).title.includes('Keygen Salt'));
+    assert.ok(describeType2Byte(amiTag, 33, 0).title.includes('Data HMAC-SHA256'));
+    assert.ok(describeType2Byte(amiTag, 133, 0).pageDesc.includes(encAmi.password.pwdHex));
+
+    // Apply Key Vault: encrypted pages now reveal decrypted Flags bitfield, Nickname "Link", and "Breath of the Wild"!
+    const kv = createKeyVault({ storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+    kv.importKeyFile(synthKey, 'key_retail.bin');
+    amiTag.decrypted_data = kv.applyToTag(amiTag);
+    assert.equal(amiTag.decrypted_data.verified, true);
+    const p5Flags = describeType2Byte(amiTag, 5, 0);
+    assert.ok(p5Flags.byteDesc.includes('0x30'));
+    assert.equal(p5Flags.bits.length, 3);
+    assert.ok(describeType2Byte(amiTag, 8, 1, { viewPlaintext: true }).byteDesc.includes('Link'));
+    assert.equal(describeType2Byte(amiTag, 8, 1, { viewPlaintext: true }).hex, '0x4C');
+    assert.ok(describeType2Byte(amiTag, 67, 0).byteDesc.includes('Breath of the Wild'));
+
+    // 5. Type 1 Topaz 512 (Pokemon Rumble U) Memory Explorer
+    const topazBuf = new Uint8Array(512);
+    topazBuf.set([0x12, 0x4C, 0xAA, 0xBB, 0xCC, 0x00, 0x00, 0x00, 0x01, 0x00, 0x52, 0x10, 0x3F, 0x00], 0);
+    for (let i = 16; i < 80; i++) topazBuf[i] = (i * 5 + 1) & 0xFF;
+    const topazTag = importRawBinary(topazBuf, 'rumble_u.bin');
+    assert.equal(topazTag.family, 'type1');
+    const hr0Doc = describeType2Byte(topazTag, 0, 0);
+    assert.ok(hr0Doc.byteDesc.includes('Topaz 512'));
+    assert.equal(hr0Doc.bits.length, 2);
+    assert.ok(describeType2Byte(topazTag, 2, 2).byteDesc.includes('Pokemon Rumble U'));
+    assert.equal(describeType2PageRole(topazTag, 5, 'user'), 'user · Rumble U');
+
+    // 6. Bambu Lab Sector Trailer HKDF note & Block role badges
+    const bambu = encodeBambuTag({ material: 'PLA', detailed_material: 'PLA Basic', color_hex: '#00AE42' }, '11223344');
+    for (let i = 40 * 16; i < 41 * 16; i++) bambu.bytes[i] = 0xAB;
+    const bambuTag = importRawBinary(bambu.bytes, 'bambu.mfd');
+    assert.ok(describeMifareClassicByte(bambuTag, 0, 3, 0).pageDesc.includes('HKDF-SHA256'));
+    assert.ok(describeMifareClassicByte(bambuTag, 10, 40, 0).byteName.includes('RSA-2048 Signature[0]'));
+    assert.equal(describeMifareBlockRole(bambuTag, 1, 5, false), 'RGBA/Weight');
+    assert.equal(describeMifareBlockRole(bambuTag, 10, 40, false), 'RSA-2048');
+    assert.equal(describeMifareBlockRole(bambuTag, 0, 3, true), 'HKDF Keys');
   });
 });

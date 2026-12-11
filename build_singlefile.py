@@ -37,6 +37,7 @@ MODULES = [
     "js/gaming_forensics.js",
     "js/tags.js",
     "js/key_vault.js",
+    "js/filament_tags.js",
     "js/forensics.js",
     "js/forensics_lab.js",
     "js/sequencer.js",

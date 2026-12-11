@@ -12,6 +12,7 @@ import { PN532Driver, buildPn532Frame } from './pn532.js';
 import { encodeRecords, wrapNdefTlv } from './ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile } from './tags.js';
 import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
+import { FILAMENT_PRESETS, CREALITY_CFS_MATERIALS, detectFilamentTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, encodeBambuTag, normalizeHexColor } from './filament_tags.js';
 
 const keyVault = createKeyVault();
 import { CardEmulator } from './emulator.js';
@@ -153,6 +154,39 @@ window.pn532App = function () {
 
     // Clone & Other
     cloneMode: 'ndef',
+    filamentPresets: FILAMENT_PRESETS,
+    crealityMaterialCodes: CREALITY_CFS_MATERIALS,
+    filamentForm: {
+      format: 'bambu_lab',
+      preset: 'pla_basic',
+      brand: 'Bambu Lab',
+      material: 'PLA',
+      detailed_material: 'PLA Basic',
+      modifier: 'Basic',
+      color_hex: '#FF5500',
+      secondary_color_hex: '',
+      color_name: 'Orange',
+      min_temp_c: 190,
+      max_temp_c: 230,
+      target_temp_c: 220,
+      bed_temp_c: 55,
+      bed_min_temp_c: 45,
+      bed_max_temp_c: 65,
+      drying_temp_c: 45,
+      drying_time_h: 8,
+      diameter_mm: 1.75,
+      nozzle_diameter_mm: 0.4,
+      spool_weight_g: 1000,
+      filament_length_m: 330,
+      spool_width_mm: 66.25,
+      density_g_cm3: 1.24,
+      material_id: 'GFA00',
+      variant_id: 'A00-K0',
+      sku: 'AHPLA-101',
+      serial: '000001',
+      creality_code: '100001',
+      mifare_key_hex: 'FFFFFFFFFFFF',
+    },
     clonePassword: '',
     batchCloneRunning: false,
     batchCloneCount: 0,
@@ -450,6 +484,7 @@ window.pn532App = function () {
       { kind: 'matter', icon: '🏠', label: 'Matter Setup', hint: 'MT:... smart home' },
       { kind: 'wifi_dpp', icon: '📶', label: 'Wi-Fi Easy Connect', hint: 'DPP:... onboarding' },
       { kind: 'ndpp', icon: '♻️', label: 'Product Passport', hint: 'text/ndpp JSON' },
+      { kind: 'filament', icon: '3D', label: '3D Printer Filament', hint: 'OpenSpool / OpenTag3D' },
       { kind: 'windows_launch', icon: '🪟', label: 'Windows LaunchApp', hint: 'Win Store / App' },
       { kind: 'handover', icon: '🤝', label: 'Handover Select', hint: 'RTD Hs / Hr' },
       { kind: 'signature', icon: '✍️', label: 'NFC Signature', hint: 'RTD Sig' },
@@ -777,7 +812,7 @@ window.pn532App = function () {
     _initDefaultInspector(tag) {
       if (!tag) { this.inspected = null; return; }
       if (tag.pages && tag.pages.length) {
-        this.inspected = describeType2Byte(tag, 3, 0);
+        this.inspected = describeType2Byte(tag, tag.family === 'type1' ? 0 : 3, 0);
       } else if (tag.sectors && tag.sectors.length) {
         const firstAuthed = tag.sectors.find((s) => s.authed && s.blocks && s.blocks.length);
         if (firstAuthed) {
@@ -890,7 +925,14 @@ window.pn532App = function () {
       else if (r.kind === 'windows_launch') { add('Platform', r.platform); add('App ID', r.app_id); add('Arguments', r.args); }
       else if (r.kind === 'ndpp') { add('Product', r.product); add('GTIN', r.gtin); add('Serial', r.serial); add('Materials', r.materials); add('URL', r.url); add('Notes', r.notes); }
       else if (r.kind === 'aar') { add('Android Package', r.package); }
-      else if (r.kind === 'mime') { add('MIME Type', r.mime_type); add('Payload', r.payload); }
+      else if (r.kind === 'mime') {
+        const ft = detectFilamentTag({ records: [r] });
+        if (ft && Array.isArray(ft.details)) {
+          for (const [fk, fv] of ft.details) add(fk, fv);
+        }
+        add('MIME Type', r.mime_type);
+        add('Payload', r.payload);
+      }
       else if (r.kind === 'external') { add('External Type', r.ext_type); add('Payload', r.payload); }
       else if (r.kind === 'f532_crypto') {
         add('Card Type', r.card_type_label || r.card_type);
@@ -1066,8 +1108,20 @@ window.pn532App = function () {
       this.notify(`Loaded ${this.writeRecords.length} record(s) into Write tab`, 'info');
     },
 
-    recordMeta(kind) {
+    recordMeta(kindOrRec) {
+      let kind = kindOrRec;
+      if (kindOrRec && typeof kindOrRec === 'object') {
+        kind = (kindOrRec.kind === 'mime' && detectFilamentTag({ records: [kindOrRec] })) ? 'filament' : kindOrRec.kind;
+      }
       return this.recordTypes.find((t) => t.kind === kind) || { icon: '🧱', label: kind || 'Raw', hint: '' };
+    },
+
+    recordReadSummary(r) {
+      if (r && r.kind === 'mime') {
+        const ft = detectFilamentTag({ records: [r] });
+        if (ft && ft.summary) return ft.summary;
+      }
+      return (r && r.summary) || '';
     },
 
     recordDoc(kind) {
@@ -1116,7 +1170,11 @@ window.pn532App = function () {
       if (r.kind === 'handover') return `Handover ${r.handover_type || 'Hs'} v${r.version || '1.3'} (${r.carrier_refs || '0'})`;
       if (r.kind === 'signature') return `Signature v${r.version || 1} (type ${r.sig_type_id || 10})`;
       if (r.kind === 'aar') return r.package || '';
-      if (r.kind === 'mime') return `${r.mime_type || ''}: ${(r.payload || '').slice(0, 60)}`;
+      if (r.kind === 'mime') {
+        const ft = detectFilamentTag({ records: [r] });
+        if (ft && ft.summary) return ft.summary;
+        return `${r.mime_type || ''}: ${(r.payload || '').slice(0, 60)}`;
+      }
       if (r.kind === 'external') return `${r.ext_type || ''}: ${(r.payload || '').slice(0, 60)}`;
       if (r.kind === 'f532_crypto') return `${F532_CARD_TYPE_LABELS[r.card_type] || r.card_type || 'Crypto'} (${F532_ALG_LABELS[r.alg] || r.alg || ''}${r.password_protected ? ' · PWD' : ''}) · ${(r.key_id || '').slice(0, 8)}`;
       if (r.kind === 'absolute_uri') return r.uri || '';
@@ -1148,6 +1206,14 @@ window.pn532App = function () {
         matter: { kind: 'matter', payload: 'MT:', id: '' },
         wifi_dpp: { kind: 'wifi_dpp', channel: '', mac: '', info: '', pubkey: '', id: '' },
         ndpp: { kind: 'ndpp', product: '', gtin: '', serial: '', materials: '', url: '', notes: '', id: '' },
+        filament: {
+          kind: 'filament', format: 'openspool', preset: 'pla_basic',
+          brand: 'Generic', material: 'PLA', detailed_material: 'PLA Basic', modifier: 'Basic',
+          color_hex: '#FF5500', color_name: 'Orange',
+          min_temp_c: 190, max_temp_c: 230, target_temp_c: 220, bed_temp_c: 55,
+          drying_temp_c: 45, drying_time_h: 8, diameter_mm: 1.75, nozzle_diameter_mm: 0.4,
+          spool_weight_g: 1000, filament_length_m: 330, density_g_cm3: 1.24, sku: '', serial: '', id: '',
+        },
         windows_launch: { kind: 'windows_launch', platform: 'Windows', app_id: '', args: '', id: '' },
         handover: { kind: 'handover', handover_type: 'Hs', version: '1.3', carrier_refs: '0', cps: '1', id: '' },
         signature: { kind: 'signature', version: '1', sig_type_id: '10', sig_hex: '', id: '' },
@@ -1165,7 +1231,37 @@ window.pn532App = function () {
 
     openEditRecord(idx) {
       this.editIdx = idx;
-      this.draft = { ...this.writeRecords[idx] };
+      const rec = this.writeRecords[idx];
+      const ft = rec && rec.kind === 'mime' ? detectFilamentTag({ records: [rec] }) : null;
+      if (ft && (ft.format === 'openspool' || ft.format === 'opentag3d')) {
+        this.draft = {
+          kind: 'filament',
+          format: ft.format,
+          preset: 'pla_basic',
+          brand: ft.brand || 'Generic',
+          material: ft.material || 'PLA',
+          detailed_material: ft.detailed_material || ft.material || 'PLA',
+          modifier: '',
+          color_hex: normalizeHexColor(ft.color_hex, '#FFFFFF'),
+          color_name: ft.color_name || '',
+          min_temp_c: ft.min_temp_c || 190,
+          max_temp_c: ft.max_temp_c || 230,
+          target_temp_c: Math.round(((ft.min_temp_c || 190) + (ft.max_temp_c || 230)) / 2),
+          bed_temp_c: ft.bed_temp_c || 55,
+          drying_temp_c: ft.drying_temp_c || 45,
+          drying_time_h: ft.drying_time_h || 8,
+          diameter_mm: ft.diameter_mm || 1.75,
+          nozzle_diameter_mm: ft.nozzle_diameter_mm || 0.4,
+          spool_weight_g: ft.spool_weight_g || 1000,
+          filament_length_m: ft.filament_length_m || 330,
+          density_g_cm3: ft.density_g_cm3 || 1.24,
+          sku: ft.sku || '',
+          serial: ft.serial || '',
+          id: rec.id || '',
+        };
+      } else {
+        this.draft = { ...rec };
+      }
       this.draftShowId = Boolean(this.draft.id);
       this.modalOpen = true;
     },
@@ -1198,9 +1294,51 @@ window.pn532App = function () {
       rd.readAsArrayBuffer(f);
     },
 
+    applyDraftFilamentPreset(presetId) {
+      const p = FILAMENT_PRESETS.find((x) => x.id === presetId);
+      if (!p || !this.draft) return;
+      this.draft.preset = p.id;
+      this.draft.material = p.material;
+      this.draft.detailed_material = p.detailed;
+      this.draft.modifier = p.modifier;
+      this.draft.min_temp_c = p.min_temp_c;
+      this.draft.max_temp_c = p.max_temp_c;
+      this.draft.target_temp_c = p.target_temp_c;
+      this.draft.bed_temp_c = p.bed_temp_c;
+      this.draft.drying_temp_c = p.drying_temp_c;
+      this.draft.drying_time_h = p.drying_time_h;
+      this.draft.diameter_mm = p.diameter_mm;
+      this.draft.nozzle_diameter_mm = p.nozzle_diameter_mm;
+      this.draft.spool_weight_g = p.spool_weight_g;
+      this.draft.filament_length_m = p.filament_length_m;
+      this.draft.density_g_cm3 = p.density_g_cm3;
+    },
+
+    openFilamentCloneLab(format = null) {
+      if (format) this.filamentForm.format = format;
+      this.modalOpen = false;
+      this.cloneCardsOpen['clone_filament'] = true;
+      this.tab = 'clone';
+      setTimeout(() => {
+        const el = document.getElementById('clone-filament-card');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    },
+
     saveDraft() {
-      if (this.editIdx === -1) this.writeRecords.push({ ...this.draft, _uid: this._recSeq++ });
-      else this.writeRecords[this.editIdx] = { ...this.draft, _uid: this.writeRecords[this.editIdx]._uid };
+      let recToSave = { ...this.draft };
+      if (recToSave.kind === 'filament') {
+        if (recToSave.format !== 'openspool' && recToSave.format !== 'opentag3d') {
+          this.notify('Non-NDEF filament formats must be written from Clone & Other (#4 3D Printer Filament Spool Writer).', 'info');
+          return;
+        }
+        const encoded = recToSave.format === 'openspool'
+          ? encodeOpenSpoolNdefRecord(recToSave)
+          : encodeOpenTag3DNdefRecord(recToSave);
+        recToSave = { ...encoded, id: recToSave.id || '' };
+      }
+      if (this.editIdx === -1) this.writeRecords.push({ ...recToSave, _uid: this._recSeq++ });
+      else this.writeRecords[this.editIdx] = { ...recToSave, _uid: this.writeRecords[this.editIdx]._uid };
       this.modalOpen = false;
       this.updateNdefSize();
     },
@@ -1609,7 +1747,7 @@ window.pn532App = function () {
       if (h.startsWith('Invalid')) { this.notify(h, 'err'); return; }
       this.mfcBlockForm.hex = h.replace(/\s+/g, '');
       this.cloneCardsOpen.clone_magic = true;
-      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer (#9)', 'info');
+      this.notify('Copied 16-byte Sector Trailer to Raw Block Writer (#10)', 'info');
     },
     async formatMifareMadNdef() {
       const k = (this.vbForm.keyHex || 'FFFFFFFFFFFF').trim().toUpperCase();
@@ -2375,7 +2513,7 @@ window.pn532App = function () {
         this.inspectPinned = false;
         this._initDefaultInspector(tag);
         if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
-        const propNote = tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '';
+        const propNote = tag.filament_tag ? ` · ${tag.filament_tag.format_label}` : (tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '');
         const decNote = tag.decrypted_data && tag.decrypted_data.verified === true ? ' · Decrypted' : '';
         this.notify(`Imported ${f.name} (${tag.chip}${propNote}${decNote}, ${tag.records.length} record(s))`);
       };
@@ -2390,8 +2528,8 @@ window.pn532App = function () {
               this.showKeyVaultPanel = true;
               if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
               this.notify(entry.complete
-                ? `Loaded key file ${f.name} into browser Key Vault (auto-applied to matching tags)`
-                : (entry.warnings[0] || `Loaded partial key file ${f.name} into Key Vault`), entry.complete ? 'ok' : 'info');
+                ? `Loaded key file ${f.name} into Decryption Keys (auto-applied to matching tags)`
+                : (entry.warnings[0] || `Loaded partial key file ${f.name} into Decryption Keys`), entry.complete ? 'ok' : 'info');
               return;
             }
             finish(importRawBinary(rawBytes, f.name));
@@ -2451,7 +2589,7 @@ window.pn532App = function () {
           const decMsg = this.lastTag && this.lastTag.decrypted_data && this.lastTag.decrypted_data.verified === true
             ? ' and decrypted current tag'
             : '';
-          this.notify(`Saved ${loadedCount} key file(s) to browser Key Vault${decMsg}`);
+          this.notify(`Saved ${loadedCount} key file(s) to Decryption Keys${decMsg}`);
         }
       }
     },
@@ -2460,7 +2598,7 @@ window.pn532App = function () {
         this.keyVaultEntries = keyVault.listEntries();
         if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
         this.showDecryptedPages = false;
-        this.notify('Removed key from browser Key Vault', 'info');
+        this.notify('Removed key from Decryption Keys', 'info');
       }
     },
     clearKeyVault() {
@@ -2468,12 +2606,151 @@ window.pn532App = function () {
       this.keyVaultEntries = [];
       if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
       this.showDecryptedPages = false;
-      this.notify('Cleared all keys from browser Key Vault', 'info');
+      this.notify('Cleared all keys from Decryption Keys', 'info');
     },
     downloadDecryptedBinary() {
       if (!this.lastTag || !this.lastTag.decrypted_data || !this.lastTag.decrypted_data.plain_ntag_hex) return;
       const bytes = parseHex(this.lastTag.decrypted_data.plain_ntag_hex);
       this.downloadBlob(bytes, `tag-${this.lastTag.uid_compact || 'amiibo'}-decrypted.bin`, 'application/octet-stream');
+    },
+    applyFilamentPreset(presetId) {
+      const p = FILAMENT_PRESETS.find((x) => x.id === presetId);
+      if (!p) return;
+      this.filamentForm.preset = p.id;
+      this.filamentForm.material = p.material;
+      this.filamentForm.detailed_material = p.detailed;
+      this.filamentForm.modifier = p.modifier;
+      this.filamentForm.min_temp_c = p.min_temp_c;
+      this.filamentForm.max_temp_c = p.max_temp_c;
+      this.filamentForm.target_temp_c = p.target_temp_c;
+      this.filamentForm.bed_temp_c = p.bed_temp_c;
+      this.filamentForm.bed_min_temp_c = p.bed_min_temp_c;
+      this.filamentForm.bed_max_temp_c = p.bed_max_temp_c;
+      this.filamentForm.drying_temp_c = p.drying_temp_c;
+      this.filamentForm.drying_time_h = p.drying_time_h;
+      this.filamentForm.diameter_mm = p.diameter_mm;
+      this.filamentForm.nozzle_diameter_mm = p.nozzle_diameter_mm;
+      this.filamentForm.spool_weight_g = p.spool_weight_g;
+      this.filamentForm.filament_length_m = p.filament_length_m;
+      this.filamentForm.density_g_cm3 = p.density_g_cm3;
+      this.filamentForm.creality_code = p.creality_code;
+      this.filamentForm.material_id = p.bambu_material_id;
+      this.filamentForm.variant_id = p.bambu_variant_id;
+    },
+    loadFilamentFromReadTab() {
+      const ft = this.lastTag && this.lastTag.filament_tag;
+      if (!ft) return;
+      const writableFormat = ft.format === 'openprinttag' ? 'opentag3d' : ft.format;
+      this.filamentForm.format = writableFormat;
+      this.filamentForm.brand = ft.brand || 'Generic';
+      this.filamentForm.material = ft.material || 'PLA';
+      this.filamentForm.detailed_material = ft.detailed_material || ft.material || 'PLA';
+      this.filamentForm.color_hex = normalizeHexColor(ft.color_hex, '#FFFFFF');
+      this.filamentForm.secondary_color_hex = ft.secondary_color_hex ? normalizeHexColor(ft.secondary_color_hex, '') : '';
+      this.filamentForm.color_name = ft.color_name || '';
+      if (ft.min_temp_c) this.filamentForm.min_temp_c = ft.min_temp_c;
+      if (ft.max_temp_c) this.filamentForm.max_temp_c = ft.max_temp_c;
+      if (ft.bed_temp_c) this.filamentForm.bed_temp_c = ft.bed_temp_c;
+      if (ft.bed_min_temp_c) this.filamentForm.bed_min_temp_c = ft.bed_min_temp_c;
+      if (ft.bed_max_temp_c) this.filamentForm.bed_max_temp_c = ft.bed_max_temp_c;
+      if (ft.drying_temp_c) this.filamentForm.drying_temp_c = ft.drying_temp_c;
+      if (ft.drying_time_h) this.filamentForm.drying_time_h = ft.drying_time_h;
+      if (ft.diameter_mm) this.filamentForm.diameter_mm = ft.diameter_mm;
+      if (ft.nozzle_diameter_mm) this.filamentForm.nozzle_diameter_mm = ft.nozzle_diameter_mm;
+      if (ft.spool_weight_g) this.filamentForm.spool_weight_g = ft.spool_weight_g;
+      if (ft.filament_length_m) this.filamentForm.filament_length_m = ft.filament_length_m;
+      if (ft.spool_width_mm) this.filamentForm.spool_width_mm = ft.spool_width_mm;
+      if (ft.density_g_cm3) this.filamentForm.density_g_cm3 = ft.density_g_cm3;
+      if (ft.material_id) this.filamentForm.material_id = ft.material_id;
+      if (ft.variant_id) this.filamentForm.variant_id = ft.variant_id;
+      if (ft.sku) this.filamentForm.sku = ft.sku;
+      if (ft.serial) this.filamentForm.serial = ft.serial;
+      if (ft.format === 'creality_cfs' && ft.material_id) this.filamentForm.creality_code = ft.material_id;
+      if (ft.format === 'openspool' || ft.format === 'opentag3d' || ft.format === 'openprinttag') {
+        this.tab = 'write';
+        this.editIdx = -1;
+        this.draft = {
+          kind: 'filament',
+          format: ft.format === 'openprinttag' ? 'opentag3d' : ft.format,
+          preset: 'pla_basic',
+          brand: this.filamentForm.brand,
+          material: this.filamentForm.material,
+          detailed_material: this.filamentForm.detailed_material,
+          modifier: this.filamentForm.modifier || '',
+          color_hex: this.filamentForm.color_hex,
+          color_name: this.filamentForm.color_name,
+          min_temp_c: this.filamentForm.min_temp_c,
+          max_temp_c: this.filamentForm.max_temp_c,
+          target_temp_c: this.filamentForm.target_temp_c || Math.round((this.filamentForm.min_temp_c + this.filamentForm.max_temp_c) / 2),
+          bed_temp_c: this.filamentForm.bed_temp_c,
+          drying_temp_c: this.filamentForm.drying_temp_c,
+          drying_time_h: this.filamentForm.drying_time_h,
+          diameter_mm: this.filamentForm.diameter_mm,
+          nozzle_diameter_mm: this.filamentForm.nozzle_diameter_mm,
+          spool_weight_g: this.filamentForm.spool_weight_g,
+          filament_length_m: this.filamentForm.filament_length_m,
+          density_g_cm3: this.filamentForm.density_g_cm3 || 1.24,
+          sku: this.filamentForm.sku,
+          serial: this.filamentForm.serial,
+          id: '',
+        };
+        this.draftShowId = false;
+        this.modalOpen = true;
+        this.notify(`Loaded ${ft.format_label} filament spec into Write NDEF editor`);
+      } else {
+        this.openFilamentCloneLab(writableFormat);
+        this.notify(`Loaded ${ft.format_label} filament spec into Clone & Other (#4 Filament Spool Writer)`);
+      }
+    },
+    async writeFilamentToTag() {
+      if (!this.connected) return;
+      this.busy = true;
+      try {
+        const fmt = this.filamentForm.format;
+        if (fmt === 'openspool' || fmt === 'opentag3d') {
+          const rec = fmt === 'openspool'
+            ? encodeOpenSpoolNdefRecord(this.filamentForm)
+            : encodeOpenTag3DNdefRecord(this.filamentForm);
+          const res = await tags.writeNdef([rec], { passwordHex: this.writePassword, verify: this.writeVerify });
+          this.notify(`Wrote ${fmt === 'openspool' ? 'OpenSpool' : 'OpenTag3D'} filament tag (${res.ndef_bytes}B) to ${res.chip}${res.verified ? ' (verified)' : ''}`);
+        } else if (fmt === 'anycubic_ace') {
+          const enc = encodeAnycubicAcePages(this.filamentForm);
+          const res = await tags.writeRawType2Pages(enc.pages, { passwordHex: this.writePassword, verify: this.writeVerify });
+          this.notify(`Wrote Anycubic ACE Pro filament pages (${res.pages_written} pages) to ${res.chip}${res.verified ? ' (verified)' : ''}`);
+        } else if (fmt === 'creality_cfs') {
+          const enc = encodeCrealityCfsBlocks(this.filamentForm);
+          const res = await tags.writeMifareBlocks(enc.blocks, { keyHex: this.filamentForm.mifare_key_hex || 'FFFFFFFFFFFF', useBambuDerivedFallback: false });
+          this.notify(`Wrote Creality CFS Sector 1 (${res.blocks_written} blocks) to ${res.chip} (${res.uid})`);
+        } else if (fmt === 'bambu_lab') {
+          const enc = encodeBambuTag(this.filamentForm, this.lastTag?.uid_compact || '04A1B2C3');
+          const res = await tags.writeMifareBlocks(enc.dataBlocks, { keyHex: this.filamentForm.mifare_key_hex || 'FFFFFFFFFFFF', useBambuDerivedFallback: true });
+          this.notify(`Wrote Bambu Lab data blocks (${res.blocks_written} blocks) to ${res.chip} (${res.uid}). Note: unsigned (stock AMS requires RSA-2048 signature).`, 'info');
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+    downloadFilamentBinary() {
+      const fmt = this.filamentForm.format;
+      const slug = `${this.filamentForm.material || 'filament'}-${normalizeHexColor(this.filamentForm.color_hex, '#FFFFFF').slice(1)}`.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      if (fmt === 'openspool' || fmt === 'opentag3d') {
+        const rec = fmt === 'openspool'
+          ? encodeOpenSpoolNdefRecord(this.filamentForm)
+          : encodeOpenTag3DNdefRecord(this.filamentForm);
+        const ndefBytes = encodeRecords([rec]);
+        this.downloadBlob(ndefBytes, `${fmt}-${slug}.ndef`, 'application/octet-stream');
+      } else if (fmt === 'anycubic_ace') {
+        const enc = encodeAnycubicAcePages(this.filamentForm);
+        this.downloadBlob(enc.bytes, `anycubic-ace-${slug}.bin`, 'application/octet-stream');
+      } else if (fmt === 'creality_cfs') {
+        const enc = encodeCrealityCfsBlocks(this.filamentForm);
+        this.downloadBlob(enc.bytes, `creality-cfs-${slug}.bin`, 'application/octet-stream');
+      } else if (fmt === 'bambu_lab') {
+        const enc = encodeBambuTag(this.filamentForm, this.lastTag?.uid_compact || '04A1B2C3');
+        this.downloadBlob(enc.bytes, `bambu-spool-${slug}.bin`, 'application/octet-stream');
+      }
     },
     saveTemplate() { this.downloadBlob(JSON.stringify(this.writeRecords, null, 2), 'ndef-layout.json', 'application/json'); },
     loadTemplate(ev) {
@@ -2736,9 +3013,10 @@ window.pn532App = function () {
     },
     setAllCloneCards(open) {
       const ids = [
-        'clone_dup', 'clone_erase', 'clone_pwd', 'clone_lock', 'clone_mirror',
-        'clone_mfc', 'clone_ulc', 'clone_magic', 'clone_trailer', 'clone_ev1_i2c',
-        'clone_desfire', 'clone_ntag424', 'clone_bac',
+        'clone_dup', 'clone_erase', 'clone_lock', 'clone_filament',
+        'clone_pwd', 'clone_mirror', 'clone_ev1_i2c', 'clone_ulc',
+        'clone_mfc', 'clone_magic', 'clone_trailer', 'clone_desfire',
+        'clone_ntag424', 'clone_bac',
       ];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);

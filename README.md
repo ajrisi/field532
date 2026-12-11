@@ -4,13 +4,13 @@
 
 It runs directly in Chrome and Edge over USB Web Serial (installable as an offline desktop PWA or opened as a single self-contained HTML file with zero external CDNs), or locally via the standalone desktop executable and Python Serial Bridge for Safari and Firefox.
 
-| | |
-|---|---|
+| Overview | Details |
+| --- | --- |
 | **Author** | Adam Risi (ajrisi@gmail.com) |
 | **Controller** | NXP PN532 (HSU / UART serial mode, default 115200 8N1) |
 | **Transports** | Chrome/Edge Web Serial · Local Python Bridge · Built-in Simulator |
 | **Tag Families** | NTAG203/210/212/213/213 TT/215/216 · NTAG I2C Plus · NTAG 424 DNA (SUN Verify + SDM `0x5F`) · MIFARE Ultralight / EV1 (3 Counters) / C (3DES) · MIFARE Classic 1K/4K (MAD1/MAD2/Gen1a/Gen2) · MIFARE Plus (SL0/SL1/SL3) · MIFARE DESFire EV1/EV2/EV3 (AES/DES/3DES + Key Audit) · ISO 14443-4A/4B / EMV / FIDO2 / OpenPGP / PIV (X.509) / ePassport (PACE + BAC) / HID SEOS / Calypso · FeliCa (212/424k + Services) · Jewel/Topaz |
-| **NDEF Types** | 16 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster + Icon/Size, Email, Phone, SMS, Geo, Bluetooth, AAR, MIME/File, External, Absolute URI, Raw) |
+| **NDEF Types** | 32 record types (Text, URI, Wi-Fi, vCard, Calendar, Smart Poster, BLE/BT OOB, Matter, Wi-Fi DPP, NDPP, 3D Filament, TOTP, Handover, Sig, Field532 Crypto, AAR, MIME, External, Raw, etc.) |
 | **Import / Export** | Lossless v2 JSON · SHA-256 Sealed Evidence Bundles · Wireshark `.pcap` (`DLT_USER0`) · Flipper Zero `.nfc` · Raw `.bin` / `.mfd` / `.ndef` · `.dic`/`.keys` Dictionaries |
 | **Offline Ready** | 100% air-gapped offline across PWA, Single-File HTML, and Standalone Binaries (zero external CDNs; built-in Air-Gap Integrity Audit) |
 
@@ -60,16 +60,20 @@ Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART s
 ## 3. Quick Start (5 Ways to Run)
 
 ### Option A: Hosted HTTPS Web App / Installable PWA (Zero Install)
+
 1. Open the hosted HTTPS URL in **Chrome, Edge, or Brave**.
 2. Click **Connect USB PN532 (Chrome Web Serial)** in the startup prompt and pick your USB serial device.
 3. **Auto-Scan** is enabled by default; tap an NFC tag to the reader to inspect it.
 4. Click **Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
 
 ### Option B: Single-File Offline HTML Bundle (Air-Gapped)
+
 Download `field532-standalone.html` (or build `dist/index.html` via `python3 build_singlefile.py`) and open it directly in **Chrome or Edge** on any air-gapped machine. All JavaScript, CSS, icons, documentation, and offline MIFARE key dictionaries are embedded in one HTML file with zero network requests.
 
 ### Option C: Standalone Single-File Binary (No Python Required)
+
 Download (or build) the single-file executable for your OS from `dist/`:
+
 * **macOS:** `./dist/field532-macos-x86_64` (or `arm64`)
 * **Windows:** `field532-windows-x86_64.exe`
 * **Linux:** `./field532-linux-x86_64`
@@ -77,16 +81,20 @@ Download (or build) the single-file executable for your OS from `dist/`:
 Double-click or run it from a terminal. It starts a local server on `http://127.0.0.1:8765`, opens your browser, and connects to your PN532 automatically.
 
 ### Option D: Local Python Bridge (from source)
+
 ```bash
 pip install pyserial
 python3 pn532_bridge.py
 ```
+
 Optional flags:
+
 * `--port 8765` - Choose HTTP port (automatically falls back to a free port if 8765 is busy).
 * `--no-browser` - Start the server without opening a browser tab.
 * `--no-auto-connect` - Let you pick the transport manually on load.
 
 ### Option E: Simulator Mode (No Hardware)
+
 Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and click **Connect**. A virtual NTAG215 tag is ready for reading, writing, cloning, password testing, lock-guard testing, and emulation.
 
 ---
@@ -94,7 +102,7 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 ## 4. Supported Tags & Protocols
 
 | Tag Family | Detection | Read Memory | Write NDEF / Data | Clone | Security / Auth / Extras | Write Lock | Byte/Bit Docs |
-|---|---|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- | --- | --- |
 | **NTAG203 / 210 / 212 / 213 / 213 TT / 215 / 216** | `GET_VERSION` + CC | Full (`FAST_READ` + `READ`) | Yes (verified + post-`0xFE` hidden) | NDEF & Full | `PWD`/`PACK`/`AUTH0`/`AUTHLIM`, Mirror/Counter, **NXP ECDSA `0x3C` Verify**, **213 TT Tamper (`0xA4`)** | Guarded OTP | Every byte & bit |
 | **NTAG I2C Plus (`NT3H2111/2211`)** | `GET_VERSION` + CC | Full + Sector Select (`0xC2`) | Yes | NDEF & Full | Sector 0/1/3 (SRAM) switching | Guarded OTP | Every byte & bit |
 | **MIFARE Ultralight / EV1 / C** | `GET_VERSION` + CC | Full | Yes (verified) | NDEF & Full | EV1 `PWD` + **3x Counters/Tearing (`0x39`/`0xA5`/`0x3E`)**; UL-C **3DES `0x1A`** | Guarded OTP | Every byte & bit |
@@ -109,7 +117,7 @@ Select **Simulator Mode (No Hardware)** in the top bar (or startup modal) and cl
 
 ## 5. Supported NDEF Record Types
 
-Field532 encodes and decodes **all 31 NDEF record types** (plus Chunked NDEF and optional Record IDs), each with inline modal descriptions and per-field hover documentation:
+Field532 encodes and decodes **all 32 NDEF record types** (plus Chunked NDEF and optional Record IDs), each with inline modal descriptions and per-field hover documentation:
 
 1. **Text** (`RTD 'T'`) - UTF-8 or UTF-16 with ISO language code (`en`, `fr`, `ja`, etc.).
 2. **URL / URI** (`RTD 'U'`) - All 36 official NFC Forum URI prefix codes (`https://`, `http://`, `https://www.`, `tel:`, `mailto:`, `urn:`, custom schemes, etc.).
@@ -133,17 +141,19 @@ Field532 encodes and decodes **all 31 NDEF record types** (plus Chunked NDEF and
 20. **Matter Smart Home Setup** (`MT:...`) - CSA Matter tap-to-commission onboarding payload URI.
 21. **Wi-Fi Easy Connect (DPP)** (`DPP:...;;`) - Wi-Fi Alliance Device Provisioning Protocol public-key onboarding URI (Channel, MAC, Info, Bootstrapping Key).
 22. **NFC Digital Product Passport (NDPP)** (`text/ndpp`) - Structured JSON sustainability, GTIN, serial, material, and compliance passport metadata.
-23. **Windows LaunchApp** (`windows.com:LaunchApp`) - Microsoft Windows app launcher (Platform, Package Family Name / App ID, Arguments).
-24. **NFC Forum Connection Handover** (`RTD 'Hs'` / `'Hr'`) - Static Handover Select / Request referencing Alternative Carrier (`ac`) Record IDs and Carrier Power State.
-25. **NFC Forum RTD Signature** (`RTD 'Sig'`) - Standard NDEF digital signature record (version, signature algorithm code, hex signature).
-26. **Launch App (Android AAR)** (`android.com:pkg`) - With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
-27. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
-28. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
-29. **Field532 Crypto Card** (`TNF 0x04`, `field532:crypto`) - Compact binary record for Private Key (optional PBKDF2 + AES-256-GCM password), Public Key, Signed Data, Key-Sealed Data (Private -> Public), or Encrypted Data (Public -> Private) that mixes cleanly with any other NDEF records on the same tag (or can be hidden after `0xFE` as `0xF534`).
-30. **Absolute URI** (`TNF 0x03`) - Full RFC 3986 URI in the Type field with optional hex payload.
-31. **Raw / Empty** (`TNF 0x00-0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
+23. **3D Printer Filament** (`application/json` OpenSpool & `application/opentag3d` OpenTag3D) - Structured NDEF filament spool specifications (brand, material, subtype, RGB color, nozzle/bed/drying temperatures, diameter, weight, length, SKU) with polymer presets, plus automatic Read decoding for `application/vnd.openprinttag` (CBOR) and one-click redirect to **Clone & Other #4** for non-NDEF raw/MIFARE filament formats.
+24. **Windows LaunchApp** (`windows.com:LaunchApp`) - Microsoft Windows app launcher (Platform, Package Family Name / App ID, Arguments).
+25. **NFC Forum Connection Handover** (`RTD 'Hs'` / `'Hr'`) - Static Handover Select / Request referencing Alternative Carrier (`ac`) Record IDs and Carrier Power State.
+26. **NFC Forum RTD Signature** (`RTD 'Sig'`) - Standard NDEF digital signature record (version, signature algorithm code, hex signature).
+27. **Launch App (Android AAR)** (`android.com:pkg`) - With one-click presets for Spotify, Chrome, Maps, and Home Assistant.
+28. **Custom MIME / File Attachment** (`TNF 0x02`) - Any MIME type (`application/json`, etc.) as UTF-8, hex bytes, or loaded directly from a local file.
+29. **External Type** (`TNF 0x04`) - `domain:type` with UTF-8 or hex payload.
+30. **Field532 Crypto Card** (`TNF 0x04`, `field532:crypto`) - Compact binary record for Private Key (optional PBKDF2 + AES-256-GCM password), Public Key, Signed Data, Key-Sealed Data (Private -> Public), or Encrypted Data (Public -> Private) that mixes cleanly with any other NDEF records on the same tag (or can be hidden after `0xFE` as `0xF534`).
+31. **Absolute URI** (`TNF 0x03`) - Full RFC 3986 URI in the Type field with optional hex payload.
+32. **Raw / Empty** (`TNF 0x00-0x06`) - Full control over TNF, Type string, Record ID, and raw hex payload.
 
 ### NDEF Record IDs & Cross-References (`cid:` and Handover `ac`)
+
 Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` flag in the NDEF header). Leave it blank for normal tags, or use it to link records inside the same NDEF message:
 
 * **URI Cross-References (`cid:<id>`, RFC 2392 / NFC Forum NDEF):**
@@ -155,6 +165,7 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
   2. Add an **NFC Forum Connection Handover** (`Hs`) record **first** in the message (drag it to the top) and set **Carrier Record ID(s)** to `bt0` (or `bt0,wifi0`).
 
 ### NFC Field Notes (Practical Protocol Behavior)
+
 * **Multi-Record Ordering on Phones:** Most smartphones (especially iOS) auto-dispatch only the **first** NDEF record (for example, a URL or Smart Poster) and ignore trailing records such as `field532:crypto` or `text/ndpp`. Put your phone-facing URL first and custom/crypto records second, or hide crypto records after `0xFE`.
 * **Type 2 `0xFE` TLV Terminator & Post-`0xFE` Magic Headers:** Standard phone readers stop parsing Type 2 tags at the `0xFE` terminator byte. Field532 uses non-colliding magic prefixes in trailing memory: `0xF532` (AES-128 encrypted vault), `0xF533` (unencrypted vault), and `0xF534` (hidden `field532:crypto` card record).
 * **ISO 14443-A `HALT` State & Stacked Cards (`MaxTg=2`):** When two ISO 14443-A tags are stacked on the coil, anti-collision places one card into `HALT` so the second can be selected. A brief RF field power cycle (`45ms` cold RF wake) resets all cards to `IDLE` so newly added or remaining cards are always discovered cleanly.
@@ -166,17 +177,20 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
 ## 6. Using the Interface
 
 ### Read Tab
-* **Auto-Scan, Multi-Tag Poll (`MaxTg=2`) & Clear:** Tap any tag to read it automatically, click **Tap & Read Tag** (8-second poll), click **Multi-Tag (2)** to inspect two simultaneous ISO 14443-A targets, or click **Clear** to reset the Read workspace for a fresh card.
+
+* **Auto-Scan, Decryption Keys, Multi-Tag Poll (`MaxTg=2`), Clear & Import Tag:** Tap any tag to read it automatically, click **Tap & Read Tag** (8-second poll) or **Import Tag** (`.json`, `.nfc`, `.bin`, `.mfd`, `.dmp`, `.ndef`), toggle **Keys** to manage browser-persisted decryption keys (auto-opened only when a loaded key applies to the scanned tag), click **Multi-Tag (2)** to inspect two simultaneous ISO 14443-A targets, or click **Clear** to reset the Read workspace for a fresh card.
+* **3D Printer Filament Spool, Gaming & Decryption Keys Inspectors:** Automatically unlocks and decodes **Bambu Lab RFID** (deterministic HKDF-SHA256 UID sector key derivation across all 16 MIFARE Classic 1K sectors, Blocks 1-16 parsing, and Sectors 10-15 RSA-2048 signature verification), **OpenSpool** (`application/json`), **OpenTag3D** (`application/opentag3d`), **OpenPrintTag** (`application/vnd.openprinttag`), **Anycubic ACE Pro** (Type 2 Pages 4-31), and **Creality CFS** (MIFARE Classic Sector 1), plus air-gapped gaming/proprietary tag classification and multi-key browser **Decryption Keys** inspection (e.g. NTAG215 Amiibo AES-128-CTR + HMAC-SHA256).
 * **NXP Originality & Deep Smartcard Inspectors:** Verifies NTAG21x `READ_SIG (0x3C)` via ECDSA (`secp128r1`) live, inspects DESFire `GetKeySettings (0x45)` / `GetKeyVersion (0x64)` / `GetValue (0x6C)` & NTAG 424 DNA SDM posture, audits MIFARE Plus Security Levels (`SL0`/`SL1`/`SL3`), reads EMV PPSE/public records, and performs read-only inspection of **FIDO2/CTAP2 (pure-JS CBOR + offline AAGUID database)**, **OpenPGP (cardholder & fingerprints)**, **NIST PIV (CHUID + `5FC105` ASN.1 DER X.509 certificate parser)**, **ICAO 9303 ePassports (PACE OIDs + offline MRZ BAC KDF/auth)**, **HID iCLASS SEOS**, and **Calypso**.
 * **MIFARE Classic 1K / 4K Deep Inspector:** Automatic HALT-safe sector key scanning across all 16/40 sectors, Block 0 BCC and silicon/manufacturer fingerprinting, MAD1/MAD2 directory and CRC-8 verification, full `C1/C2/C3` sector trailer access-bit decoding, Value Block detection, visual sector access map, one-click **Try Public Keys (33)** quick audit, and direct handoff to Lab #1 for deep dictionary scanning.
-* **Expandable NDEF Record Cards:** Click any decoded record card to expand its full structured fields, clickable un-truncated URLs, raw vCard/Calendar text, TNF/Type metadata, and raw payload hex - all with one-click **Copy** buttons.
-* **Memory Explorer:** Hover over any page, MIFARE Classic block, or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it). Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0` (`MIRROR_CONF`, `AUTH0`), `CFG1` (`PROT`, `CFGLCK`, `NFC_CNT_EN`, `AUTHLIM`), and MIFARE Classic `C1/C2/C3` sector trailer access bits.
+* **Expandable NDEF Record Cards:** Click any decoded record card to expand its full structured fields (including decoded **OpenSpool**, **OpenTag3D**, and **OpenPrintTag** filament properties), clickable un-truncated URLs, raw vCard/Calendar text, TNF/Type metadata, and raw payload hex - all with one-click **Copy** buttons.
+* **Memory Explorer:** Hover over any page, MIFARE Classic block, or **individual hex byte** to see its exact specification meaning and live 8-bit bitfield breakdown in the sticky Inspector panel (click any byte to **pin** it). Validates `BCC0`/`BCC1` checksums live, decodes every `Lock0`/`Lock1`/`DLock` bit, Capability Container nibbles, `CFG0`/`CFG1` security registers, MIFARE Classic `C1/C2/C3` sector trailer access bits, Type 2 TLV/NDEF header flags, and structured byte layouts for all supported 3D printer filament and gaming tag formats (including live decrypted plaintext overlays).
 * **Safe Single-Page Edit:** Edit user-memory pages directly; UID, lock, CC, and config pages are protected from accidental overwrites.
 * **Universal Save & Load (v2) & Case Fleet:** Export and import **lossless Field532 v2 `.json`** (preserving all tag families, pages, sectors, DESFire, NTAG 424 DNA, EMV, FIDO2/OpenPGP/PIV/ePassport metadata, **hidden post-`0xFE` trailing data & AES-128 vaults**, FeliCa, EV1 counters, and tamper status), **Flipper Zero `.nfc`**, and **raw binary `.bin` / `.mfd` / `.ndef`** dumps, or add any scanned card directly to the **Lab #4 Case Fleet**.
 * **Hidden Post-`0xFE` Detection & Writing:** Automatically detects non-zero trailing bytes and Field532 post-`0xFE` vaults (`0xF533` unencrypted or `0xF532` AES-128 encrypted) stored after the NDEF `0xFE` terminator on Read, `.bin`, and `.nfc` import, with automatic Read-tab display (or inline decryption when password-protected) and optional post-`0xFE` writing right on the Write tab.
 
 ### Write Tab
-* Click any of the **16 record types** to add it via a documented form with per-field hover tooltips.
+
+* Click any of the **32 record types** to add it via a documented form with modal summaries and per-field hover tooltips (including **3D Printer Filament** for NDEF spool formats, with a direct link to **Clone & Other #4** for raw/MIFARE spool formats).
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar against NTAG213/215/216/Ultralight sizes.
 * **Optional Hidden Trailing Data (Post-`0xFE`):** Embed a password-optional post-`0xFE` vault (`0xF533` unencrypted or `0xF532` AES-128-CBC + CMAC encrypted) or raw hidden bytes strictly after the `0xFE` NDEF terminator on Type 2 tags while keeping visible NDEF records intact.
 * **Write to Tag** writes and automatically reads back to verify every byte.
@@ -184,47 +198,56 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
 * **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.
 
 ### Clone & Other Tab
-Organized as **13 full-width collapsible cards** (**#1 Clone / Duplicate** and **#2 Erase / Format** open by default, with **Expand All / Collapse All** controls):
-* **Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
-* **Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
-* **NTAG21x Password Protection:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`.
-* **MIFARE Classic Custom Keys, Dictionaries, MAD1 & Sector Trailer Builder:** Import `.dic`/`.keys`/Flipper key dictionaries, format blank 1K cards as phone-readable NFC Forum MAD1 NDEF tags, build valid `C1/C2/C3` sector trailers visually, and format/increment/decrement/restore Value Blocks.
-* **MIFARE Ultralight EV1, Ultralight C & NTAG I2C Plus:** Read/increment EV1 3x 24-bit counters & tearing flags (`0x39`/`0xA5`/`0x3E`), authenticate Ultralight C with 3DES `0x1A`, and switch NTAG I2C Plus sectors (`0xC2`).
-* **DESFire AES/DES/3DES Auth, File R/W, NTAG 424 DNA SUN/SDM & ICAO 9303 BAC:** Perform AES-128 (`0xAA`), Legacy DES (`0x0A`), or ISO 3DES (`0x1A`) mutual auth, read/write DESFire files (`0xBD`/`0x3D`), read value files (`0x6C`), decrypt NTAG 424 DNA `PICCData` + verify truncated AES-CMAC, configure SDM via `ChangeFileSettings (0x5F)`, and test offline ICAO 9303 MRZ BAC key derivation and mutual auth.
-* **Magic Card (Gen1a / Gen2 CUID) Block 0 Writer, 1-Click Full 1K Clone & Raw Block Editor:** Probe the Gen1a 7-bit `0x40` + `0x43` CIU backdoor, dump all 64 blocks without keys, clone an entire 1K dump (Block 0 UID + all 64 blocks) in one click, or write any individual block (Key A/B or Gen1a backdoor).
-* **Permanent Write Lock & Destructive Action Guards:** Every potentially destructive operation (OTP Write Lock, NTAG21x Password/AUTHLIM, Ultralight C 3DES Key, Magic Block 0, MIFARE Sector Trailers, Erase Tag, Register Write, High-Speed Baud Switch, and GPIO Toggle) displays inline safety warnings and explicit confirmation prompts before writing.
+
+Organized as **14 full-width collapsible cards** (**#1 Clone / Duplicate** and **#2 Erase / Format** open by default, with **Expand All / Collapse All** controls):
+
+* **#1 Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips), including **Batch Clone**.
+* **#2 Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
+* **#3 Permanent Write Lock & Destructive Action Guards:** Burns hardware OTP static/dynamic lock bits only after double-arming, reviewing exact lock-byte previews, and typing `LOCK`. Every potentially destructive operation across Field532 displays inline safety warnings and explicit confirmation prompts before writing.
+* **#4 3D Printer Filament Spool Writer:** Encode, write directly over PN532, or download ready-to-flash `.bin`/`.ndef` images for **Bambu Lab RFID** (MIFARE Classic 1K Blocks 1-16 with HKDF-SHA256 UID-derived sector keys), **Anycubic ACE Pro** (raw Type 2 Pages 4-31), **Creality CFS** (MIFARE Classic 1K Sector 1 Blocks 4-6), **OpenSpool** (NDEF JSON), and **OpenTag3D** (NDEF binary) with quick polymer presets.
+* **#5-#6 NTAG21x Password Protection, ASCII Mirroring & Tap Counter:** Set, test, or remove 4-byte `PWD`, 2-byte `PACK`, `AUTH0` start page, read/write protection bit, and `AUTHLIM`, or dynamically mirror the tag UID and 24-bit monotonic tap counter into user memory.
+* **#7-#8 Ultralight EV1, NTAG I2C Plus & Ultralight C (3DES):** Read/increment EV1 3x 24-bit counters & tearing flags (`0x39`/`0xA5`/`0x3E`), switch NTAG I2C Plus sectors (`0xC2`), and authenticate Ultralight C with 3DES `0x1A`.
+* **#9-#11 MIFARE Classic Custom Keys, Magic Card (#10) & Sector Trailer Builder (#11):** Import `.dic`/`.keys`/Flipper key dictionaries, format blank 1K cards as phone-readable NFC Forum MAD1 NDEF tags, format/increment/decrement/restore Value Blocks, probe/dump Gen1a `0x40`/`0x43` backdoor cards, write Block 0 with auto-BCC or clone full 1K dumps in one click, and build valid `C1/C2/C3` sector trailers visually.
+* **#12-#14 DESFire Auth (#12), NTAG 424 DNA SUN/SDM (#13) & ICAO 9303 BAC (#14):** Perform AES-128 (`0xAA`), Legacy DES (`0x0A`), or ISO 3DES (`0x1A`) mutual auth, read/write DESFire files (`0xBD`/`0x3D`) and value files (`0x6C`), decrypt NTAG 424 DNA `PICCData` + verify truncated AES-CMAC, configure SDM via `ChangeFileSettings (0x5F)`, and test offline ICAO 9303 MRZ BAC key derivation and mutual auth.
 
 ### Emulate Tab (Tag Emulation & External Reader Protocol Analyzer)
+
 * **Type 4 & FeliCa Tag Emulation:** Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder), or switch to **FeliCa Target Mode** to emulate any custom 8-byte IDm and 8-byte PMm. Tap an iPhone or Android phone to open the emulated record natively while counting taps and logging every APDU.
 * **External Reader Protocol Analyzer & Programmable APDU Responder:** Present the PN532 to external access readers, kiosks, terminals, or smartphones to capture and classify every `SELECT AID` (25+ known AIDs), DESFire command, or APDU they transmit, detect UID-only fallback downgrades (`audit_reject` / `audit_permissive`), or reply with scripted `PREFIX -> REPLY` APDU responder rules (`scripted`).
 
 ### Terminal Tab (Manual Console, Sequencer & Boundary QA)
+
 * Send any PN532 command manually using the **Preset Dropdown** or raw hex input across four modes: **PN532 Command Mode** (auto-framing + checksum verification), **ISO 7816-4 APDU Mode** (`SW1/SW2` + BER-TLV inspection), **Raw ISO 14443-A (CIU) Mode** (`TxCRC`/`RxCRC`/`TxLastBits` control), and **Raw Serial Mode**.
 * **Multi-Step Protocol Sequencer:** Run deterministic, repeatable APDU and PN532 test scripts (`SELECT`, `APDU`, `PN532`, `SLEEP`, `ASSERT SW==/!=`, `ASSERT RX LEN>=/CONTAINS`) with `$UID`, `$LAST_RX`, and `$SW` variables and pass/fail JSON reports.
 * **NDEF / TLV Spec-Boundary QA:** Generate and inspect 7 boundary test vectors (truncated TLV, zero-length NDEF, multi-chunk records, malformed TNF, max-length payloads) for defensive reader and parser testing.
 
 ### Activity & Byte Log Tab
+
 * Real-time chronological log of every interaction in plain English, paired with exact `TX →` and `RX ←` hex bytes, byte counts, and round-trip latency (`ms`). Filter by category, search by text or hex, toggle raw byte visibility, export to **Wireshark `.pcap` (`DLT_USER0=147`)**, export JSON, or clear.
 
 ### Hardware Tab
+
 * **Full 12-Point Safe PN532 Device Health Check & Report:** One-click non-destructive diagnostic suite testing HSU serial framing, Firmware, Comm Line echo, ROM, RAM, General Status, CIU register read/write/restore (`0x6316`), GPIO read-only, RF carrier toggle, Antenna self-test, `InAutoPoll`, and Target Emulation readiness, with `.txt` and `.json` report export (also runnable from CLI via `python3 pn532_device_check.py`).
 * **Air-Gap Readiness & Runtime Integrity Audit + Session Zeroize:** Verify zero external network requests, inspect bundled offline dictionary/module status, and wipe all in-memory keys, dumps, logs, and case state in one click.
 * Run individual PN532 `Diagnose` self-tests, `InAutoPoll`, `GetGeneralStatus`, toggle the RF carrier field, configure `MaxRetries` / `SetParameters` / `SAMConfiguration` / `RFConfiguration` analog profiles, test `PowerDown`, `RFRegulationTest`, P2P `InJumpForDEP`, read/write 16-bit CIU/SFR registers, and read/toggle GPIO pins `P30-P35`.
 * **PN532 CIU Tuning:** Boost RF Receiver Gain (`CIU_RFCfg 0x6316`, 18 dB to 48 dB) for weak micro-tags or implants, and switch HSU serial speed (`SetSerialBaudRate 0x10`) up to 921,600 bps.
 
 ### Hooks Tab
+
 Map NFC Tag UIDs (or `*` wildcard for any tag) to HTTP `POST` or `GET` webhooks:
+
 * **Master Enable / Disable & Per-Hook ON/OFF:** One **Enable Hooks / Disable Hooks** switch arms or disarms the live listener (`IDLE` / `ACTIVE · LISTENING` / `TRIGGERED`), while each row has an individual **ON / OFF** state toggle and **Test** trigger.
 * **Complete Tag JSON Payloads:** For `POST`, the complete scanned tag JSON is sent as the `application/json` request body. For `GET`, `{tag_data}` in the URL is replaced with URL-encoded complete tag JSON (and `{uid}` with the compact UID).
 * **Quick Add, Sort & Persistence:** Click **Tap Tag** (6s timeout) to fill the UID of a tag in hand, sort ascending/descending by Webhook URL, UID, Method, or Label, auto-persist in `localStorage`, and export/import `.json` hook configs.
 
 ### Labs Tab (RF, Forensics & 2-Unit Experiments)
+
 All 27 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
 
 | # | Tool | How It Works | Why / Use Case |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **1** | **MIFARE Classic Key Dictionary Scanner (Offline / Air-Gapped)** | Cancellable, HALT-safe sector key scanner with bundled Tier 1-3 public defaults (33 keys), Tier 4 merged offline dictionary (`key_dicts/merged_all.dic`), local `.dic`/`.keys`/`.nfc` upload/paste, live progress/ETA, Read handoff, and offline multi-chip defaults reference. | Audit locked MIFARE Classic sectors in air-gapped security research facilities without slowing down normal Tap & Read Tag. |
-| **2** | **Offline Key Diversification Workbench (NXP AN10922 & HMAC-SHA256)** | Derives UID-diversified 16-byte AES keys and 6-byte MIFARE Classic keys 100% offline using official NXP AN10922 AES-128 CMAC (`0x01 || UID || AID || SystemID`) or HMAC-SHA256 (`UID || Sector`). | Compute and test per-card diversified keys for DESFire, NTAG 424 DNA, MIFARE Plus, and Classic completely offline. |
+| **2** | **Offline Key Diversification Workbench (NXP AN10922 & HMAC-SHA256)** | Derives UID-diversified 16-byte AES keys and 6-byte MIFARE Classic keys 100% offline using official NXP AN10922 AES-128 CMAC (`0x01 \|\| UID \|\| AID \|\| SystemID`) or HMAC-SHA256 (`UID \|\| Sector`). | Compute and test per-card diversified keys for DESFire, NTAG 424 DNA, MIFARE Plus, and Classic completely offline. |
 | **3** | **Peak Contactless Forensics Scanner (Read-Only)** | Read-only 3-sample timing/jitter, rotating UID, ISO 7816-6 vendor, ECDSA `0x3C`, hidden data, Gen1a/BCC, DESFire, EMV, FIDO2/OpenPGP/PIV/ePassport/HomeKey/Calypso sweep + `.txt`/`.json` report. | Distinguish genuine NXP silicon from clones or active phone HCE wallets and audit installed card applets. |
 | **4** | **Forensic Case Workspace, Badge Fleet Auditor & SHA-256 Sealed Evidence Bundles** | Collects scanned cards into a Case Fleet for comparative auditing (duplicate UIDs, shared static keys, mixed silicon, factory-default exposure), seals case metadata + dumps + logs + reader analyzer captures with SHA-256 digests, verifies bundles offline, exports Wireshark `.pcap`, and zeroizes sessions. | Produce tamper-evident, reproducible forensic evidence packages and audit badge fleets in air-gapped labs. |
 | **5** | **Relay-Attack & Emulation Statistical Timing Profiler** | Runs multi-sample (5-100) timed RF operations and computes min/p50/p95/max RTT, jitter, rotating UID status, and an RTT histogram. | Distinguish native contactless silicon from mobile HCE wallets or networked NFC relay proxies (+35 ms latency floor). |
@@ -245,7 +268,7 @@ All 27 Lab tools are full-width collapsible cards (collapsed by default with `+`
 | **20** | **Asymmetric Keypair, Signing & Encrypted Card Lab (`field532:crypto`)** | Auto-recognizes OpenSSH, PEM (PKCS#8/SPKI/SEC1/PKCS#1), JWK, and raw hex keys (`Ed25519`, `P-256`, `P-384`, `X25519`, `RSA-2048`); writes compact binary `field532:crypto` NDEF cards (mixable with other NDEF records or hidden post-`0xFE` as `0xF534`) with optional PBKDF2 + AES-256-GCM Private Key card password; supports Signed, Key-Sealed (Priv -> Pub), and Encrypted (Pub -> Priv) cards, simultaneous or sequential matching, and **Arm / Disarm Webhooks**. | Provision physical asymmetric keypair cards, verify signed/sealed messages offline, and trigger webhooks on verified cryptographic matches. |
 | **21** | **PN532 GPIO Automation Rules (`P30-P35`)** | Drives `P30-P35` via `WriteGPIO (0x0E)` when the Watchdog or Dual-Card check sees a matching UID (3.3V CMOS, armed). | Trigger external LEDs, buzzers, or transistor-driven relays directly from Chrome without a separate MCU. |
 | **22** | **Wireless Power & NFC LED Dimmer (`CIU_CWGsP 0x6318`)** | Modulates `CIU_CWGsP (0x6318)` across 64 conductance levels while holding the carrier ON. | Wirelessly power, dim, or breathe passive NFC LED stickers and energy-harvesting sensors. |
-| **23** | **2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat** | Uses ISO 18092 NFC-DEP (`InJumpForDEP` <-> `TgInitAsTarget`) at 106/212/424 kbps with 196B chunks, CRC-32, **Ephemeral ECDH P-256 + 6-word/6-digit SAS visual verification**, **multi-file SHA-256 bundles (`F532BNDL`)**, optional PSK AES-128, and encrypted chat. | Transfer single files, multi-file bundles, or encrypted chat between two air-gapped computers with forward secrecy and visual MITM verification. |
+| **23** | **2-Unit Air-Gapped NFC-DEP File Transfer & Encrypted Chat** | Uses ISO 18092 NFC-DEP (`InJumpForDEP <-> TgInitAsTarget`) at 106/212/424 kbps with 196B chunks, CRC-32, **Ephemeral ECDH P-256 + 6-word/6-digit SAS visual verification**, **multi-file SHA-256 bundles (`F532BNDL`)**, optional PSK AES-128, and encrypted chat. | Transfer single files, multi-file bundles, or encrypted chat between two air-gapped computers with forward secrecy and visual MITM verification. |
 | **24** | **2-Unit NFC-DEP Docking Alignment Sensor & Ping Benchmark** | Continuously pings a second PN532 in Docking Beacon mode over NFC-DEP to score coil alignment (0-100%) with optional pitch audio, plus an 8-packet 64-byte DEP PING/PONG RTT/loss benchmark. | Measure live antenna alignment quality and real 13.56 MHz link latency between two PN532 units. |
 | **25** | **13.56 MHz OOK Radio Terminal & Morse Beacon** | Keys the 13.56 MHz carrier ON/OFF for ITU Morse or 8N1 OOK bytes; includes passive **Listen & Decode OOK**. | Short-range CW/data experiments with an SDR, AM radio, or a second PN532. |
 | **26** | **Harmonic FM / AM Transmitter (Morse & Framed Data Packets)** | Keys the 13.56 MHz carrier ON/OFF to radiate harmonics (e.g., `94.92 MHz` FM band) as ITU Morse or CRC-8 framed packets (`0xAA 0x53`). | Short-range radio/SDR demonstrations and audible Morse reception on an ordinary FM/AM radio. |
@@ -270,6 +293,7 @@ Host the repository files (`index.html`, `manifest.webmanifest`, `sw.js`, `css/`
 
 * Chrome and Edge will offer to install Field532 as an offline standalone app. All assets (including Alpine.js) are locally bundled with zero external CDN requests, so the installed PWA and single-file bundle run 100% air-gapped offline.
 * To bundle everything into a single self-contained offline HTML file (automatically converting `key_dicts/merged_all.dic` into `js/mifare_tier4.js` when present), run:
+
   ```bash
   python3 build_singlefile.py
   # Produces dist/index.html
@@ -304,12 +328,14 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript test suite (78 tests across 28 suites):
+Run the automated JavaScript test suite (84 tests across 29 suites):
+
 ```bash
 node --test tests/test_web_core.mjs
 ```
 
 Run the standalone 12-point safe PN532 hardware check over USB serial:
+
 ```bash
 python3 pn532_device_check.py
 ```
@@ -327,7 +353,7 @@ field532/
 │   ├── logger.js                # Human-readable & raw TX/RX byte logger
 │   ├── pn532.js                 # Complete NXP UM0701-02 HSU driver (all 32 opcodes)
 │   ├── transports.js            # WebSerial, PythonBridge, and MockPN532 transports
-│   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (all 31 record types including BLE OOB, DPP, Matter, NDPP & field532:crypto)
+│   ├── ndef.js                  # Pure-JS NDEF & Type 2 TLV codec (all 32 UI record types with filament_tags.js, incl. BLE OOB, DPP, Matter, NDPP & field532:crypto)
 │   ├── keypair_lab.js           # Asymmetric keypair parser/generator (SSH/PEM/JWK), field532:crypto & post-0xFE 0xF534 codec
 │   ├── des3.js                  # Pure-JS 2-key 3DES-CBC & ISO 9797-1 Alg 3 Retail MAC
 │   ├── crypto_extra.js          # Pure-JS AES-128, RFC 4493 AES-CMAC, AN10922 KDF, SHA-1/SHA-256, HMAC-SHA256, ECDSA secp128r1
@@ -344,7 +370,8 @@ field532/
 │   ├── labs_radio.js            # Harmonic FM/AM Morse & CRC-8 framed data TX/RX decoder
 │   ├── gaming_forensics.js      # Air-gapped Gaming & Proprietary Tag classifier (Amiibo NTAG215 & NTAG I2C Plus 2K, LEGO Dimensions, Disney Infinity, Skylanders, Topaz 512, binary entropy)
 │   ├── tags.js                  # Multi-protocol tag engine + universal .json/.nfc/.bin/.mfd (incl. 532B/572B NTAG215 & 512B Topaz)
-│   ├── key_vault.js             # Extensible browser-persisted (localStorage) Decryption Key Vault & automatic tag decryption framework
+│   ├── key_vault.js             # Extensible browser-persisted (localStorage) Decryption Keys store & automatic tag decryption framework
+│   ├── filament_tags.js         # 3D printer filament spool NFC/RFID codec (Bambu Lab HKDF+blocks, OpenSpool, OpenTag3D, Anycubic ACE Pro, Creality CFS, OpenPrintTag)
 │   ├── forensics.js             # Peak read-only multi-layer silicon/timing/applet forensics engine
 │   ├── forensics_lab.js         # Wireshark .pcap export, SHA-256 Sealed Evidence Bundles, Badge Fleet auditor, Air-Gap check
 │   ├── sequencer.js             # Multi-step APDU/PN532 Protocol Sequencer & 7-vector NDEF/TLV boundary QA
@@ -353,14 +380,14 @@ field532/
 │   ├── emulator.js              # Read-then-emulate Type 4 Tag & FeliCa IDm/PMm engine
 │   ├── reader_honeypot.js       # External Reader Protocol Analyzer & Programmable APDU Responder (audit & scripted modes)
 │   ├── memdocs.js               # Byte-by-byte & bit-by-bit memory documentation engine
-│   ├── ndefdocs.js              # Complete NDEF modal & per-field hover documentation
+│   ├── ndefdocs.js              # Complete NDEF modal & per-field hover documentation (all 32 record types)
 │   ├── markdown.js              # Lightweight in-app Markdown renderer
 │   └── app.js                   # Alpine.js reactive store & UI actions
 ├── pn532_bridge.py              # Optional local web server & pyserial bridge
 ├── pn532_device_check.py        # Standalone CLI 12-point safe PN532 hardware check
 ├── build_singlefile.py          # Generates js/mifare_tier4.js & bundles web UI into dist/index.html
 ├── build_binaries.py            # Builds single-file standalone executable via PyInstaller
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (78 tests across 28 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (84 tests across 29 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

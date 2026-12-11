@@ -1,4 +1,4 @@
-// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All 31 NDEF Record Types)
+// Pure-JS NFC Forum NDEF & Type 2 TLV Codec (All 32 UI NDEF Record Types with filament_tags.js)
 
 import { URI_PREFIXES, fmtHex, parseHex, concatBytes } from './constants.js';
 import {

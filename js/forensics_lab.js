@@ -5,7 +5,7 @@
 import { parseHex, concatBytes } from './constants.js';
 import { sha256Hex } from './crypto_extra.js';
 
-export const FIELD532_VERSION = '1.3.7';
+export const FIELD532_VERSION = '1.3.8';
 
 const PCAP_CAT_CODES = {
   pn532: 0x01,

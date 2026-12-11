@@ -1,4 +1,4 @@
-// Complete User-Facing NDEF Record & Field Documentation (All 31 Record Types)
+// Complete User-Facing NDEF Record & Field Documentation (All 32 Record Types)
 // Used for modal descriptions and per-field hover tooltips in Field532.
 
 export const COMMON_FIELD_DOCS = {
@@ -253,7 +253,33 @@ export const RECORD_DOCS = {
       alg: 'Cryptographic algorithm: Ed25519, ECDSA/ECDH P-256, ECDSA/ECDH P-384, X25519, RSA-2048, or AES-256-GCM.',
       key_id: '8-byte (16 hex char) key fingerprint (first 8 bytes of SHA-256 of canonical public key) used to match keypairs and signatures across cards.',
       label: 'Optional UTF-8 label or SSH comment (e.g. "adam@workstation").',
-      data_hex: 'Variable-length binary payload in hexadecimal (managed automatically by the Keypair Lab, or editable manually here).',
+      data_hex: 'Variable-length binary payload in hexadecimal (managed automatically by Lab #20 Asymmetric Keypair Lab, or editable manually here).',
+    },
+  },
+  filament: {
+    summary: '3D Printer Filament Spool metadata record for NDEF spool standards: OpenSpool (MIME "application/json") and OpenTag3D (MIME "application/opentag3d"). Non-NDEF raw/MIFARE formats (Bambu Lab RFID, Anycubic ACE Pro, Creality CFS) are written from Clone & Other (#4 3D Printer Filament Spool Writer).',
+    fields: {
+      format: 'Target 3D printer filament tag specification. OpenSpool and OpenTag3D are standard NDEF MIME records written on NTAG215/216; Bambu Lab RFID, Anycubic ACE Pro, and Creality CFS use raw MIFARE Classic / Type 2 page layouts in Clone & Other (#4 3D Printer Filament Spool Writer).',
+      preset: 'Quick-fill standard nozzle, bed, drying, diameter, and density values for common 3D printing polymers (PLA, PETG, ABS, ASA, TPU, PA-CF).',
+      brand: 'Filament manufacturer or brand name (e.g. "Bambu Lab", "Polymaker", "Prusament", "Generic").',
+      material: 'Base polymer type (e.g. "PLA", "PETG", "ABS", "ASA", "TPU", "PA", "PC").',
+      detailed_material: 'Specific material subtype or finish (e.g. "PLA Basic", "PLA Matte", "PETG HF", "PAHT-CF").',
+      color_hex: 'Primary filament color in 6-digit RGB hex format (e.g. "#FF5500"). Encoded as RGBA/ABGR/hex depending on the target spool standard.',
+      min_temp_c: 'Minimum recommended hotend / nozzle printing temperature in degrees Celsius (e.g. 190 for PLA).',
+      max_temp_c: 'Maximum recommended hotend / nozzle printing temperature in degrees Celsius (e.g. 230 for PLA).',
+      bed_temp_c: 'Recommended heated build-plate temperature in degrees Celsius (e.g. 55 for PLA, 70 for PETG, 100 for ABS).',
+      drying_temp_c: 'Recommended filament dryer temperature in degrees Celsius (e.g. 45 for PLA, 65 for PETG/TPU, 80 for ABS/PA).',
+      drying_time_h: 'Recommended filament drying duration in hours (e.g. 8 hours).',
+      spool_weight_g: 'Net filament weight on a full spool in grams (e.g. 1000 for a standard 1 kg spool).',
+      filament_length_m: 'Approximate total filament length on a full spool in meters (e.g. 330 m for 1 kg of 1.75 mm PLA).',
+      diameter_mm: 'Nominal filament diameter in millimeters (typically 1.75 mm or 2.85 mm).',
+      nozzle_diameter_mm: 'Recommended printer nozzle diameter in millimeters (e.g. 0.4 mm, or 0.6 mm for fiber-filled filaments).',
+      color_name: 'Human-readable color name stored in OpenTag3D and Anycubic ACE Pro metadata (e.g. "Galaxy Black", "Signal Orange").',
+      sku: 'Manufacturer SKU, product code, or batch identifier (e.g. "AHPLA-101" for Anycubic ACE Pro or "G00-A01" for OpenTag3D).',
+      material_id: 'Bambu Lab filament material identifier stored in Block 1 bytes 8-15 (e.g. "GFA00" for PLA Basic, "GFG00" for PETG Basic).',
+      variant_id: 'Bambu Lab filament variant/color code stored in Block 1 bytes 0-7 (e.g. "A00-K0").',
+      creality_code: '6-digit Creality CFS material code stored in MIFARE Classic Sector 1 (Blocks 4-6) identifying the Creality filament profile (e.g. "100001" for Hyper PLA).',
+      mifare_key_hex: 'Optional 6-byte (12 hex char) MIFARE Classic Key A for authenticating target sectors on Creality CFS or Bambu Lab tags (defaults to FFFFFFFFFFFF; Bambu UID-derived HKDF keys are also tried automatically).',
     },
   },
   raw: {

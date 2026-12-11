@@ -57,9 +57,9 @@
 <!-- TABS -->
 <div class="tabs">
   <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags, MIFARE Classic 1K/4K, DESFire, EMV, FeliCa, FIDO2, OpenPGP, PIV, ePassport, HID SEOS, Calypso, and MIFARE Plus with bit-level Memory Explorer.">Read</button>
-  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 31 NFC Forum NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
+  <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 32 NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
-  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
+  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, write 3D printer filament spools, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
   <button class="tab" :class="tab==='hooks' && 'active'" @click="tab='hooks'" title="Map NFC Tag UIDs to GET or POST webhooks with full tag JSON payload, sorting, and Save/Load config.">Hooks <span class="pill" :class="hooks.active ? 'pill-green' : 'pill-gray'" x-show="hooks.active || hooks.entries.length" x-text="hooks.active ? 'ON' : hooks.entries.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="27 RF, Crypto Keypair, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
@@ -86,7 +86,7 @@
   <!-- ==================== READ TAB ==================== -->
   <div x-show="tab==='read'">
     <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('read-tab')" @keydown.enter="openReadmeTab('read-tab')" title="Open Read Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
-      <b>Read &amp; Inspect:</b> Tap any NFC tag (Type 1-4, MIFARE Classic/DESFire/Ultralight, NTAG, FeliCa), smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>).
+      <b>Read &amp; Inspect:</b> Tap any NFC tag (Type 1-4, MIFARE Classic/DESFire/Ultralight, NTAG, FeliCa), 3D printer filament spool, smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>).
     </div>
     <div class="card">
       <h3>
@@ -94,10 +94,10 @@
         <div class="row">
           <label class="row" style="font-size:12.5px" title="Continuously poll every 500ms and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password for reading password-protected Type 2 tags.">
-          <label class="btn btn-sm" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd/.dmp/.dump binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
-          <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Key Vault panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
+          <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Keys panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || tagDiff" :disabled="busy" title="Clear the current tag scan and reset the Read page back to empty for a fresh card.">Clear</button>
+          <label class="btn btn-sm btn-accent-outline" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd/.dmp/.dump binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
             <span x-text="busy ? 'Waiting / Scanning…' : 'Tap &amp; Read Tag'">Tap &amp; Read Tag</span>
           </button>
@@ -115,27 +115,34 @@
 
       <template x-if="lastTag">
         <div>
-          <div class="row" style="margin-bottom:12px">
-            <span class="pill pill-blue" x-text="lastTag.chip" :title="chipDoc(lastTag)" style="cursor:help"></span>
-            <span class="pill pill-purple" x-show="lastTag.proprietary_tag" x-text="lastTag.proprietary_tag ? lastTag.proprietary_tag.platform : ''" title="Air-gapped structural & entropy classification of non-NDEF / gaming tag data."></span>
-            <span class="pill" :class="lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag.decrypted_data" x-text="lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'Decrypted (HMAC Verified)' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'Decryption HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'v3 / 2K Crypto Unsupported' : 'Key Pending'))) : ''" title="Automatic local decryption using key file(s) saved in your browser Key Vault."></span>
-            <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
-            <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
-            <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
-            <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
-            <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
-            <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard ? '🔐 Hidden Field532 Crypto Card (Post-0xFE)' : (lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)'))" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
-            <span class="pill pill-amber" x-show="multiTargets.length > 1" x-text="'⚠ ' + multiTargets.length + ' Tags Detected'" title="Multiple contactless tags were detected on the antenna coil at the same time. Details for Tg #1 are shown below."></span>
-            <span style="flex:1"></span>
-            <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
-            <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected">Emulate</button>
-            <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #4) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
-            <button class="btn-sm" @click="tab='clone'">Clone</button>
-            <button class="btn-sm" @click="pinForCompare()">Pin for Diff</button>
-            <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
-            <button class="btn-sm" @click="exportFlipper()" title="Export Flipper Zero .nfc file (supports Type 2 pages, MIFARE Classic 1K/4K blocks, and DESFire/Type 4).">Flipper .nfc</button>
-            <button class="btn-sm" @click="exportTagBinary()" title="Export raw binary memory dump (.bin for Type 2, .mfd for MIFARE Classic 1K/4K, .ndef for NDEF-only tags).">Raw .bin/.mfd</button>
-            <button class="btn-sm" @click="exportTagJson()" title="Export lossless Field532 JSON containing all pages, sectors, DESFire apps, NTAG 424 SUN, EMV PPSE, and NDEF records.">JSON</button>
+          <div class="read-tag-bar">
+            <div class="read-tag-pills">
+              <span class="pill pill-blue" x-text="lastTag.chip" :title="chipDoc(lastTag)" style="cursor:help"></span>
+              <span class="pill pill-purple" x-show="lastTag.proprietary_tag" x-text="lastTag.proprietary_tag ? lastTag.proprietary_tag.platform : ''" title="Air-gapped structural & entropy classification of non-NDEF / gaming tag data."></span>
+              <span class="pill pill-blue" x-show="lastTag.filament_tag" style="gap:6px" title="Decoded 3D printer filament spool NFC/RFID specification.">
+                <span x-show="lastTag.filament_tag && lastTag.filament_tag.color_hex" :style="'display:inline-block;width:10px;height:10px;border-radius:50%;flex-shrink:0;border:1px solid rgba(255,255,255,0.45);background:' + (lastTag.filament_tag ? lastTag.filament_tag.color_hex : 'transparent')"></span>
+                <span x-text="lastTag.filament_tag ? (lastTag.filament_tag.format_label + ': ' + (lastTag.filament_tag.detailed_material || lastTag.filament_tag.material)) : ''"></span>
+              </span>
+              <span class="pill" :class="lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag.decrypted_data" x-text="lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'Decrypted (HMAC Verified)' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'Decryption HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'v3 / 2K Crypto Unsupported' : 'Key Pending'))) : ''" title="Automatic local decryption using key file(s) saved in Decryption Keys."></span>
+              <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
+              <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
+              <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
+              <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
+              <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
+              <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard ? '🔐 Hidden Field532 Crypto Card (Post-0xFE)' : (lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)'))" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
+              <span class="pill pill-amber" x-show="multiTargets.length > 1" x-text="'⚠ ' + multiTargets.length + ' Tags Detected'" title="Multiple contactless tags were detected on the antenna coil at the same time. Details for Tg #1 are shown below."></span>
+            </div>
+            <div class="read-tag-actions">
+              <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
+              <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected">Emulate</button>
+              <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #4) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
+              <button class="btn-sm" @click="tab='clone'">Clone</button>
+              <button class="btn-sm" @click="pinForCompare()">Pin for Diff</button>
+              <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
+              <button class="btn-sm" @click="exportFlipper()" title="Export Flipper Zero .nfc file (supports Type 2 pages, MIFARE Classic 1K/4K blocks, and DESFire/Type 4).">Flipper .nfc</button>
+              <button class="btn-sm" @click="exportTagBinary()" title="Export raw binary memory dump (.bin for Type 2, .mfd for MIFARE Classic 1K/4K, .ndef for NDEF-only tags).">Raw .bin/.mfd</button>
+              <button class="btn-sm" @click="exportTagJson()" title="Export lossless Field532 JSON containing all pages, sectors, DESFire apps, NTAG 424 SUN, EMV PPSE, and NDEF records.">JSON</button>
+            </div>
           </div>
 
           <div class="grid-kv">
@@ -213,7 +220,7 @@
             <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;align-items:center">
               <div>
                 <div class="kv-label" x-text="lastTag.mifare.locked_sectors + ' Sector(s) Locked (Not Unlocked by Core Fast Keys)'"></div>
-                <div class="muted" style="font-size:11.5px">Test the 33 bundled offline public/factory/legacy default keys (Tiers 1-3) on locked sectors only, or open the Key Dictionary Lab to upload a custom <code>.dic</code> / <code>.keys</code> / <code>.nfc</code> list.</div>
+                <div class="muted" style="font-size:11.5px">Test the 33 bundled offline public/factory/legacy default keys (Tiers 1-3) on locked sectors only, or open Lab #1 (Key Dictionary Scanner) to upload a custom <code>.dic</code> / <code>.keys</code> / <code>.nfc</code> list.</div>
               </div>
               <div class="row" style="gap:6px">
                 <button class="btn-sm btn-primary" x-show="!keyScanRunning" @click="runQuickPublicKeysOnLocked()" :disabled="!connected || busy" title="Test all 33 built-in offline public default keys (NXP/NFC Forum, Factory/SDK, and classic mfoc/std.keys defaults) against only the currently locked sectors.">Try Public Default Keys (33)</button>
@@ -324,7 +331,7 @@
             <div class="kv-label">Hidden Field532 Crypto Card (Post-0xFE 0xF534)</div>
             <div class="kv-val mono" x-text="lastTag && lastTag.hidden_data ? lastTag.hidden_data.cryptoCardSummary : ''"></div>
           </div>
-          <button class="btn-sm btn-blue" @click="kpOpenFromReadRecord(lastTag.hidden_data)">Open in Keypair Lab</button>
+          <button class="btn-sm btn-blue" @click="kpOpenFromReadRecord(lastTag.hidden_data)" title="Inspect, verify, or decrypt this hidden Field532 Crypto Card record in Lab #20 (Asymmetric Keypair Lab).">Open in Keypair Lab</button>
         </div>
       </div>
       <div class="row" style="gap:8px;margin-bottom:8px" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasStegoVault && lastTag.hidden_data.vaultEncrypted">
@@ -484,6 +491,30 @@
       </div>
     </div>
 
+    <!-- 3D Printer Filament Spool Inspector (Bambu Lab, OpenSpool, OpenTag3D, Anycubic ACE, Creality CFS, OpenPrintTag) -->
+    <div class="card" x-show="lastTag && lastTag.filament_tag" style="display:none">
+      <h3>
+        <span style="display:inline-flex;align-items:center;gap:8px">
+          <span :style="'display:inline-block;width:14px;height:14px;border-radius:3px;border:1px solid rgba(255,255,255,0.4);background:' + (lastTag && lastTag.filament_tag ? lastTag.filament_tag.color_hex : 'transparent')" :title="lastTag && lastTag.filament_tag && lastTag.filament_tag.color_hex ? ('Primary filament color: ' + lastTag.filament_tag.color_hex) : 'Primary filament color swatch'"></span>
+          <span x-text="lastTag && lastTag.filament_tag ? ('Filament Spool: ' + lastTag.filament_tag.format_label) : ''"></span>
+        </span>
+        <div class="row">
+          <span class="pill pill-blue" title="Decoded filament material type and subtype." x-text="lastTag && lastTag.filament_tag ? (lastTag.filament_tag.detailed_material || lastTag.filament_tag.material) : ''"></span>
+          <span class="pill" :class="lastTag && lastTag.filament_tag && lastTag.filament_tag.rsa_signature_present ? 'pill-green' : 'pill-amber'" x-show="lastTag && lastTag.filament_tag && lastTag.filament_tag.format === 'bambu_lab'" title="Indicates whether Sectors 10-15 contain a 256-byte Bambu Lab RSA-2048 signature block." x-text="lastTag && lastTag.filament_tag && lastTag.filament_tag.rsa_signature_present ? 'RSA-2048 Signed' : 'Unsigned'"></span>
+          <button class="btn-sm btn-primary" @click="loadFilamentFromReadTab()" title="Open these filament specifications in the Write tab NDEF Record Editor (OpenSpool / OpenTag3D) or Clone &amp; Other #4 Filament Spool Writer (Bambu Lab / Anycubic / Creality).">Edit / Write Spool</button>
+        </div>
+      </h3>
+      <p class="muted" style="margin-top:0;margin-bottom:10px;font-size:12.5px" x-text="lastTag && lastTag.filament_tag ? lastTag.filament_tag.summary : ''"></p>
+      <div class="rec-detail-grid" style="grid-template-columns:165px 1fr">
+        <template x-for="[k, v] in (lastTag && lastTag.filament_tag && lastTag.filament_tag.details ? lastTag.filament_tag.details : [])" :key="k">
+          <div style="display:contents">
+            <div class="rec-detail-key" x-text="k"></div>
+            <div class="rec-detail-val mono" x-text="v"></div>
+          </div>
+        </template>
+      </div>
+    </div>
+
     <!-- Gaming & Proprietary Binary Tag Inspector (Air-Gapped Structural & Entropy Analysis) -->
     <div class="card" x-show="lastTag && lastTag.proprietary_tag" style="border-color:var(--purple)">
       <h3>
@@ -504,11 +535,11 @@
     <!-- Key Vault & Decrypted Tag Payload Inspector (Browser-Persisted Keys, Auto-Applied) -->
     <div class="card" x-show="showKeyVaultPanel" style="display:none;border-color:var(--green)">
       <h3>
-        <span>Decryption Key Vault &amp; Decrypted Payload</span>
+        <span>Decryption Keys &amp; Decrypted Payload</span>
         <div class="row">
-          <span class="pill" :class="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag && lastTag.decrypted_data" x-text="lastTag && lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'HMAC Verified' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'Unsupported v3 / 2K' : (lastTag.decrypted_data.status === 'incomplete_key' ? 'Incomplete Key' : 'Error')))) : ''"></span>
+          <span class="pill" :class="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag && lastTag.decrypted_data" title="Result of automatic browser-side decryption and HMAC-SHA256 integrity verification against the active tag." x-text="lastTag && lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'HMAC Verified' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'Unsupported v3 / 2K' : (lastTag.decrypted_data.status === 'incomplete_key' ? 'Incomplete Key' : 'Error')))) : ''"></span>
           <label class="btn btn-sm btn-primary" style="margin:0" title="Upload key_retail.bin (160B) or unfixed-info.bin + locked-secret.bin (80B each). Saved in browser localStorage for future sessions.">Upload Key File(s)<input type="file" multiple accept=".bin,.key,.keys,.dic,.txt" @change="importKeyVaultFiles($event)" style="display:none"></label>
-          <button class="btn-sm" x-show="keyVaultEntries.length" @click="clearKeyVault()" title="Remove all saved key files from this browser.">Clear Vault</button>
+          <button class="btn-sm" x-show="keyVaultEntries.length" @click="clearKeyVault()" title="Remove all saved key files from this browser.">Clear Keys</button>
         </div>
       </h3>
 
@@ -519,8 +550,8 @@
             <div class="row" style="justify-content:space-between;align-items:center">
               <div>
                 <b x-text="entry.label"></b>
-                <span class="pill" :class="entry.complete ? 'pill-green' : 'pill-amber'" style="margin-left:6px" x-text="entry.complete ? 'Saved in browser · Auto-Apply' : 'Incomplete (upload 2nd half)'"></span>
-                <span class="pill pill-blue" style="margin-left:4px" x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.verified === true && lastTag.decrypted_data.matched_key_id === entry.id">Matched Active Tag</span>
+                <span class="pill" :class="entry.complete ? 'pill-green' : 'pill-amber'" style="margin-left:6px" title="Complete keys persist locally in browser storage and auto-apply when a matching tag is scanned or imported." x-text="entry.complete ? 'Saved in browser · Auto-Apply' : 'Incomplete (upload 2nd half)'"></span>
+                <span class="pill pill-blue" style="margin-left:4px" title="This saved keyset verified the HMAC-SHA256 signature and decrypted the active tag." x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.verified === true && lastTag.decrypted_data.matched_key_id === entry.id">Matched Active Tag</span>
                 <div class="muted mono" style="font-size:11.5px;margin-top:2px" x-text="entry.filenames.join(' + ') + (entry.fingerprintSha256 ? (' · SHA-256 ' + entry.fingerprintSha256.slice(0, 16) + '…') : '')"></div>
                 <div class="muted" style="font-size:11.5px;color:var(--amber)" x-show="entry.warnings && entry.warnings.length" x-text="entry.warnings.join(' · ')"></div>
               </div>
@@ -546,7 +577,7 @@
           </template>
         </div>
         <div class="row" style="gap:8px" x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages && lastTag.decrypted_data.plain_pages.length">
-          <button class="btn-sm btn-blue" @click="showDecryptedPages = !showDecryptedPages" x-text="showDecryptedPages ? 'Hide Decrypted Pages' : ('Show Decrypted Pages (' + (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages ? lastTag.decrypted_data.plain_pages.length : 0) + ')')"></button>
+          <button class="btn-sm btn-blue" @click="showDecryptedPages = !showDecryptedPages" title="Toggle raw 4-byte page hex and ASCII view of the decrypted tag image." x-text="showDecryptedPages ? 'Hide Decrypted Pages' : ('Show Decrypted Pages (' + (lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages ? lastTag.decrypted_data.plain_pages.length : 0) + ')')"></button>
           <button class="btn-sm" @click="downloadDecryptedBinary()" title="Download the decrypted 540-byte NTAG215 plaintext image.">Download Decrypted .bin</button>
         </div>
         <div class="kv mono" style="margin-top:8px;max-height:260px;overflow:auto;font-size:11.5px;line-height:1.45" x-show="showDecryptedPages && lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages && lastTag.decrypted_data.plain_pages.length">
@@ -569,17 +600,17 @@
       <template x-for="(r, idx) in (lastTag ? lastTag.records : [])" :key="idx">
         <div class="rec-expand-wrap">
           <div class="rec-expand-head" @click="toggleRecordExpand(idx)">
-            <div class="rec-icon" x-text="recordMeta(r.kind).icon"></div>
+            <div class="rec-icon" x-text="recordMeta(r).icon"></div>
             <div class="rec-body">
               <div class="rec-title">
-                <span x-text="recordMeta(r.kind).label"></span>
+                <span x-text="recordMeta(r).label"></span>
                 <span class="pill pill-blue" style="margin-left:6px;cursor:help" :title="tnfDoc(r.tnf)" x-text="r.type_str || ('TNF ' + r.tnf)"></span>
                 <span class="muted" style="font-size:11px;margin-left:6px" x-text="r.byte_len + 'B'"></span>
               </div>
-              <div class="rec-sub" x-text="r.summary"></div>
+              <div class="rec-sub" x-text="recordReadSummary(r)"></div>
             </div>
-            <button class="btn-sm btn-blue" x-show="r.kind === 'f532_crypto'" @click.stop="kpOpenFromReadRecord(r)" title="Inspect, verify, or decrypt this Field532 Crypto Card record in the Keypair Lab.">Open in Keypair Lab</button>
-            <button class="btn-sm" @click.stop="copyText(r.full_uri || r.raw_text || r.summary)">Copy</button>
+            <button class="btn-sm btn-blue" x-show="r.kind === 'f532_crypto'" @click.stop="kpOpenFromReadRecord(r)" title="Inspect, verify, or decrypt this Field532 Crypto Card record in Lab #20 (Asymmetric Keypair Lab).">Open in Keypair Lab</button>
+            <button class="btn-sm" @click.stop="copyText(r.full_uri || r.raw_text || recordReadSummary(r))" title="Copy decoded record content to clipboard.">Copy</button>
             <span class="muted" style="font-size:13px" x-text="expandedRecords[idx] ? '▾' : '▸'"></span>
           </div>
 
@@ -776,7 +807,7 @@
   <!-- ==================== WRITE TAB ==================== -->
   <div x-show="tab==='write'">
     <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('write-tab')" @keydown.enter="openReadmeTab('write-tab')" title="Open Write Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
-      <b>Build &amp; Write Tags:</b> Compose any combination of all 31 NFC Forum NDEF record types (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
+      <b>Build &amp; Write Tags:</b> Compose any combination of all 32 NDEF record types including 3D printer filament records (with live capacity metering, drag-and-drop ordering, and optional hidden post-<code>0xFE</code> trailing data), write with read-back verification, batch-program stacks of tags, or save reusable profiles.
     </div>
     <div class="card">
       <h3>
@@ -790,7 +821,7 @@
       </h3>
       <div class="picker-grid">
         <template x-for="rt in recordTypes" :key="rt.kind">
-          <button class="picker-btn" @click="openNewRecord(rt.kind)">
+          <button class="picker-btn" @click="openNewRecord(rt.kind)" :title="recordDoc(rt.kind)">
             <span style="font-size:18px" x-text="rt.icon"></span>
             <span style="font-weight:700;font-size:12.5px" x-text="rt.label"></span>
             <span style="font-size:11px;color:var(--muted)" x-text="rt.hint"></span>
@@ -829,9 +860,9 @@
              @drop.prevent="dropRecord(idx)"
              :class="dragOverIdx === idx && 'drag-over'">
           <span class="muted" style="cursor:grab;font-size:16px">⠿</span>
-          <div class="rec-icon" x-text="recordMeta(r.kind).icon"></div>
+          <div class="rec-icon" x-text="recordMeta(r).icon"></div>
           <div class="rec-body">
-            <div class="rec-title" x-text="(idx + 1) + '. ' + recordMeta(r.kind).label"></div>
+            <div class="rec-title" x-text="(idx + 1) + '. ' + recordMeta(r).label"></div>
             <div class="rec-sub" x-text="recordPreview(r)"></div>
           </div>
           <div class="row">
@@ -910,10 +941,10 @@
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
     <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('clone-other-tab')" @keydown.enter="openReadmeTab('clone-other-tab')" title="Open Clone &amp; Other Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.</div>
+      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, write 3D printer filament spools, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 13 Clone &amp; Other tool cards.">Expand All</button>
-        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 13 Clone &amp; Other tool cards.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 14 Clone &amp; Other tool cards.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 14 Clone &amp; Other tool cards.">Collapse All</button>
       </div>
     </div>
 
@@ -996,11 +1027,136 @@
       </div>
     </div>
 
-    <!-- 4. NTAG21x Password Protection -->
+    <!-- 4. 3D Printer Filament Spool Writer (Raw / MIFARE / NDEF) -->
+    <div id="clone-filament-card" class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_filament')" :aria-expanded="Boolean(cloneCardsOpen['clone_filament'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">4. 3D Printer Filament Spool Writer</span>
+          <span class="lab-head-sub">Encode, write, and export Bambu Lab RFID, Anycubic ACE Pro, Creality CFS, OpenSpool, and OpenTag3D spool tags</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_filament'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_filament']">
+        <p class="muted" style="margin-top:0;font-size:12px">Write or export 3D printer filament spool metadata directly to raw MIFARE Classic 1K sectors (Bambu Lab RFID, Creality CFS), raw Type 2 pages (Anycubic ACE Pro), or NDEF tags (OpenSpool, OpenTag3D). Hover any field label for protocol details.</p>
+        <div class="row" style="justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap">
+          <div class="field" style="flex:1;min-width:240px;margin:0">
+            <label class="tip-label" :title="fieldTip('filament','format')">Filament Tag Format</label>
+            <select x-model="filamentForm.format" :title="fieldTip('filament','format')">
+              <option value="bambu_lab">Bambu Lab RFID (MIFARE Classic 1K · 3rd-Party / Clone)</option>
+              <option value="anycubic_ace">Anycubic ACE Pro (Raw Pages · NTAG213/215/216)</option>
+              <option value="creality_cfs">Creality CFS (MIFARE Classic 1K · Sector 1)</option>
+              <option value="openspool">OpenSpool (NDEF JSON · NTAG215/216)</option>
+              <option value="opentag3d">OpenTag3D (NDEF Binary · NTAG215/216)</option>
+            </select>
+          </div>
+          <div class="field" style="width:200px;margin:0">
+            <label class="tip-label" :title="fieldTip('filament','preset')">Material Preset</label>
+            <select :value="filamentForm.preset" @change="applyFilamentPreset($event.target.value)" :title="fieldTip('filament','preset')">
+              <template x-for="p in filamentPresets" :key="p.id">
+                <option :value="p.id" x-text="'Preset: ' + p.label"></option>
+              </template>
+            </select>
+          </div>
+        </div>
+
+        <div class="kv" x-show="filamentForm.format === 'bambu_lab'" style="margin-bottom:10px;font-size:12px;border-left:3px solid var(--amber)">
+          <b>Bambu Lab RSA-2048 Notice:</b> Stock Bambu Lab AMS units verify a 2048-bit RSA signature in Sectors 10-15 signed with Bambu's private key. Custom-written Bambu tags work with third-party readers, OpenSpool/custom AMS firmware, and lab testing; exact clones of genuine Bambu dumps require a Gen2/FUID Magic card.
+        </div>
+
+        <div class="grid3" style="gap:10px;margin-bottom:10px">
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','brand')">Brand / Manufacturer</label>
+            <input type="text" x-model="filamentForm.brand" :title="fieldTip('filament','brand')" placeholder="Bambu Lab / Generic">
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','material')">Base Material</label>
+            <input type="text" x-model="filamentForm.material" :title="fieldTip('filament','material')" placeholder="PLA, PETG, ABS, ASA, TPU">
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','detailed_material')">Detailed Material / Subtype</label>
+            <input type="text" x-model="filamentForm.detailed_material" :title="fieldTip('filament','detailed_material')" placeholder="PLA Basic, PLA Matte, PETG HF">
+          </div>
+
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','color_hex')">Primary Color (Hex)</label>
+            <div class="row" style="gap:6px">
+              <input type="color" x-model="filamentForm.color_hex" :title="fieldTip('filament','color_hex')" style="width:42px;height:32px;padding:2px">
+              <input type="text" x-model="filamentForm.color_hex" :title="fieldTip('filament','color_hex')" class="mono" placeholder="#FF5500" style="flex:1">
+            </div>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','min_temp_c') + ' ' + fieldTip('filament','max_temp_c')">Nozzle Temp Min / Max (C)</label>
+            <div class="row" style="gap:6px">
+              <input type="number" x-model.number="filamentForm.min_temp_c" :title="fieldTip('filament','min_temp_c')" placeholder="190" style="width:50%">
+              <input type="number" x-model.number="filamentForm.max_temp_c" :title="fieldTip('filament','max_temp_c')" placeholder="230" style="width:50%">
+            </div>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','bed_temp_c') + ' ' + fieldTip('filament','drying_temp_c') + ' ' + fieldTip('filament','drying_time_h')">Bed Temp (C) / Drying (C, h)</label>
+            <div class="row" style="gap:6px">
+              <input type="number" x-model.number="filamentForm.bed_temp_c" :title="fieldTip('filament','bed_temp_c')" placeholder="55" style="width:34%">
+              <input type="number" x-model.number="filamentForm.drying_temp_c" :title="fieldTip('filament','drying_temp_c')" placeholder="45" style="width:33%">
+              <input type="number" x-model.number="filamentForm.drying_time_h" :title="fieldTip('filament','drying_time_h')" placeholder="8" style="width:33%">
+            </div>
+          </div>
+
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','spool_weight_g') + ' ' + fieldTip('filament','filament_length_m')">Spool Weight (g) / Length (m)</label>
+            <div class="row" style="gap:6px">
+              <input type="number" x-model.number="filamentForm.spool_weight_g" :title="fieldTip('filament','spool_weight_g')" placeholder="1000" style="width:50%">
+              <input type="number" x-model.number="filamentForm.filament_length_m" :title="fieldTip('filament','filament_length_m')" placeholder="330" style="width:50%">
+            </div>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" :title="fieldTip('filament','diameter_mm') + ' ' + fieldTip('filament','nozzle_diameter_mm')">Diameter (mm) / Nozzle (mm)</label>
+            <div class="row" style="gap:6px">
+              <input type="number" step="0.05" x-model.number="filamentForm.diameter_mm" :title="fieldTip('filament','diameter_mm')" placeholder="1.75" style="width:50%">
+              <input type="number" step="0.1" x-model.number="filamentForm.nozzle_diameter_mm" :title="fieldTip('filament','nozzle_diameter_mm')" placeholder="0.4" style="width:50%">
+            </div>
+          </div>
+          <div class="field" style="margin:0" x-show="filamentForm.format === 'bambu_lab'">
+            <label class="tip-label" :title="fieldTip('filament','material_id') + ' ' + fieldTip('filament','variant_id')">Material ID / Variant ID</label>
+            <div class="row" style="gap:6px">
+              <input type="text" x-model="filamentForm.material_id" :title="fieldTip('filament','material_id')" class="mono" placeholder="GFA00" style="width:50%">
+              <input type="text" x-model="filamentForm.variant_id" :title="fieldTip('filament','variant_id')" class="mono" placeholder="A00-K0" style="width:50%">
+            </div>
+          </div>
+          <div class="field" style="margin:0" x-show="filamentForm.format === 'creality_cfs'">
+            <label class="tip-label" :title="fieldTip('filament','creality_code')">Creality Material Code</label>
+            <select x-model="filamentForm.creality_code" :title="fieldTip('filament','creality_code')">
+              <template x-for="[code, info] in Object.entries(crealityMaterialCodes)" :key="code">
+                <option :value="code" x-text="code + ' - ' + info.detailed"></option>
+              </template>
+            </select>
+          </div>
+          <div class="field" style="margin:0" x-show="filamentForm.format === 'anycubic_ace' || filamentForm.format === 'opentag3d'">
+            <label class="tip-label" :title="fieldTip('filament','sku') + ' ' + fieldTip('filament','color_name')">SKU / Color Name</label>
+            <div class="row" style="gap:6px">
+              <input type="text" x-model="filamentForm.sku" :title="fieldTip('filament','sku')" class="mono" placeholder="AHPLA-101" style="width:50%">
+              <input type="text" x-model="filamentForm.color_name" :title="fieldTip('filament','color_name')" placeholder="Orange" style="width:50%">
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <div class="row" style="gap:8px">
+            <input type="text" x-show="filamentForm.format === 'creality_cfs' || filamentForm.format === 'bambu_lab'" x-model="filamentForm.mifare_key_hex" class="mono" placeholder="MIFARE Key (12 hex)" style="width:165px" :title="fieldTip('filament','mifare_key_hex')">
+            <button class="btn-sm" @click="downloadFilamentBinary()" title="Download ready-to-flash .bin (Anycubic/Creality/Bambu) or .ndef (OpenSpool/OpenTag3D) file.">Download File</button>
+          </div>
+          <div class="row" style="gap:8px">
+            <button class="btn-primary" @click="writeFilamentToTag()" :disabled="!connected || busy" title="Write this filament specification directly to the NFC/RFID tag on the PN532 reader.">
+              <span x-text="busy ? 'Writing…' : 'Write Filament Tag'"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 5. NTAG21x Password Protection -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_pwd')" :aria-expanded="Boolean(cloneCardsOpen['clone_pwd'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">4. NTAG21x Password Protection</span>
+          <span class="lab-head-title">5. NTAG21x Password Protection</span>
           <span class="lab-head-sub">Set or remove 4-byte PWD, 2-byte PACK, AUTH0 start page, read/write protection bit, and AUTHLIM</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_pwd'] ? '−' : '+'"></span>
@@ -1024,11 +1180,11 @@
       </div>
     </div>
 
-    <!-- 5. NTAG21x ASCII Mirroring & Tap Counter -->
+    <!-- 6. NTAG21x ASCII Mirroring & Tap Counter -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_mirror')" :aria-expanded="Boolean(cloneCardsOpen['clone_mirror'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">5. NTAG21x ASCII Mirroring &amp; Tap Counter</span>
+          <span class="lab-head-title">6. NTAG21x ASCII Mirroring &amp; Tap Counter</span>
           <span class="lab-head-sub">Dynamically mirror the tag UID and/or 24-bit monotonic tap counter as ASCII into user memory on every read</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_mirror'] ? '−' : '+'"></span>
@@ -1056,11 +1212,11 @@
       </div>
     </div>
 
-    <!-- 6. Ultralight EV1 Multi-Counters & NTAG I2C Plus Sector Select -->
+    <!-- 7. Ultralight EV1 Multi-Counters & NTAG I2C Plus Sector Select -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_ev1_i2c')" :aria-expanded="Boolean(cloneCardsOpen['clone_ev1_i2c'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">6. Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</span>
+          <span class="lab-head-title">7. Ultralight EV1 Multi-Counters &amp; NTAG I2C Plus Sector Select</span>
           <span class="lab-head-sub">Read/increment EV1 3x 24-bit counters &amp; tearing flags (0x39/0xA5/0x3E) and switch NTAG I2C Plus sectors (0xC2)</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_ev1_i2c'] ? '−' : '+'"></span>
@@ -1087,11 +1243,11 @@
       </div>
     </div>
 
-    <!-- 7. MIFARE Ultralight C (3DES Auth 0x1A) -->
+    <!-- 8. MIFARE Ultralight C (3DES Auth 0x1A) -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_ulc')" :aria-expanded="Boolean(cloneCardsOpen['clone_ulc'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">7. MIFARE Ultralight C (3DES Auth <code>0x1A</code>)</span>
+          <span class="lab-head-title">8. MIFARE Ultralight C (3DES Auth <code>0x1A</code>)</span>
           <span class="lab-head-sub">Authenticate Ultralight C with 2-key 3DES-CBC and update pages 44-47 key and AUTH0/AUTH1 settings</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_ulc'] ? '−' : '+'"></span>
@@ -1119,11 +1275,11 @@
       </div>
     </div>
 
-    <!-- 8. MIFARE Classic Custom Keys, MAD1 & Value Blocks -->
+    <!-- 9. MIFARE Classic Custom Keys, MAD1 & Value Blocks -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_mfc')" :aria-expanded="Boolean(cloneCardsOpen['clone_mfc'])">
         <div class="lab-head-main">
-          <span class="lab-head-title"><span>8. MIFARE Classic Custom Keys, MAD1 &amp; Value Blocks</span>
+          <span class="lab-head-title"><span>9. MIFARE Classic Custom Keys, MAD1 &amp; Value Blocks</span>
           <span class="pill pill-blue" x-show="customKeys.length" x-text="customKeys.length + ' pinned'"></span></span>
           <span class="lab-head-sub">Pin custom 6-byte keys for Read/Write, import .dic key lists, format MAD1 NDEF, and modify Value Blocks</span>
         </div>
@@ -1160,11 +1316,11 @@
       </div>
     </div>
 
-    <!-- 9. Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
+    <!-- 10. Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_magic')" :aria-expanded="Boolean(cloneCardsOpen['clone_magic'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">9. Magic Card (Gen1a / Gen2 CUID) Block 0 Writer &amp; Raw Block Editor</span>
+          <span class="lab-head-title">10. Magic Card (Gen1a / Gen2 CUID) Block 0 Writer &amp; Raw Block Editor</span>
           <span class="lab-head-sub">Probe/dump Gen1a backdoor, write Block 0 with auto-BCC, 1-click full 1K clone, or write any MIFARE Classic block</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_magic'] ? '−' : '+'"></span>
@@ -1220,11 +1376,11 @@
       </div>
     </div>
 
-    <!-- 10. MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3) -->
+    <!-- 11. MIFARE Classic Sector Trailer Access-Bits Calculator (C1/C2/C3) -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_trailer')" :aria-expanded="Boolean(cloneCardsOpen['clone_trailer'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">10. MIFARE Classic Sector Trailer Access-Bits Calculator (<code>C1/C2/C3</code>)</span>
+          <span class="lab-head-title">11. MIFARE Classic Sector Trailer Access-Bits Calculator (<code>C1/C2/C3</code>)</span>
           <span class="lab-head-sub">Visually compute valid inverted C1/C2/C3 access bytes, Key A/B, and GPB for MIFARE Classic sector trailers</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_trailer'] ? '−' : '+'"></span>
@@ -1244,17 +1400,17 @@
         </div>
         <div class="row" style="margin-top:8px">
           <input type="text" x-model="trailerCalc.gpb" class="mono" style="width:72px" title="General Purpose Byte (Byte 9, e.g. 69 factory, C1 MAD1, 40 NDEF).">
-          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()" title="Copy this 16-byte trailer into the Raw Block Writer in card #9 and open it.">Copy to Block Writer</button>
+          <button class="btn-sm btn-primary" @click="copyTrailerToBlockWriter()" title="Copy this 16-byte trailer into the Raw Block Writer in card #10 and open it.">Copy to Block Writer</button>
           <button class="btn-sm" @click="copyText(computedTrailerHex())" title="Copy the computed 16-byte sector trailer hex to clipboard.">Copy Hex</button>
         </div>
       </div>
     </div>
 
-    <!-- 11. MIFARE DESFire Auth (AES / 3DES / DES) & File / Value R/W -->
+    <!-- 12. MIFARE DESFire Auth (AES / 3DES / DES) & File / Value R/W -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_desfire')" :aria-expanded="Boolean(cloneCardsOpen['clone_desfire'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">11. MIFARE DESFire Auth (AES / 3DES / DES) &amp; File / Value R/W</span>
+          <span class="lab-head-title">12. MIFARE DESFire Auth (AES / 3DES / DES) &amp; File / Value R/W</span>
           <span class="lab-head-sub">Authenticate DESFire EV1/2/3 applications (0xAA/0x1A/0x0A) and read/write files (0xBD/0x3D) or Value Files (0x6C)</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_desfire'] ? '−' : '+'"></span>
@@ -1280,11 +1436,11 @@
       </div>
     </div>
 
-    <!-- 12. NTAG 424 DNA SUN Verifier & SDM ChangeFileSettings (0x5F) -->
+    <!-- 13. NTAG 424 DNA SUN Verifier & SDM ChangeFileSettings (0x5F) -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_ntag424')" :aria-expanded="Boolean(cloneCardsOpen['clone_ntag424'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">12. NTAG 424 DNA SUN Verifier &amp; SDM <code>ChangeFileSettings (0x5F)</code></span>
+          <span class="lab-head-title">13. NTAG 424 DNA SUN Verifier &amp; SDM <code>ChangeFileSettings (0x5F)</code></span>
           <span class="lab-head-sub">Decrypt SUN PICCData + verify truncated AES-CMAC locally, and configure File 02 SDM mirroring (0x5F)</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_ntag424'] ? '−' : '+'"></span>
@@ -1309,16 +1465,16 @@
             <input type="number" x-model.number="sdmCfgForm.sdmMacOffset" min="0" max="256" style="width:68px" title="SDMMACOffset in NDEF file (bytes).">
           </div>
           <div class="kv mono muted" style="font-size:11px;margin-bottom:6px;word-break:break-all" x-text="'0x5F Payload: ' + sdmPreviewHex()"></div>
-          <button class="btn-sm btn-danger" @click="applyNtag424Sdm()" :disabled="!connected || busy" title="Authenticate with the DESFire AES key in card #11 and send NTAG 424 DNA ChangeFileSettings (0x5F) for File 02.">Write NTAG 424 SDM Settings (0x5F)</button>
+          <button class="btn-sm btn-danger" @click="applyNtag424Sdm()" :disabled="!connected || busy" title="Authenticate with the DESFire AES key in card #12 and send NTAG 424 DNA ChangeFileSettings (0x5F) for File 02.">Write NTAG 424 SDM Settings (0x5F)</button>
         </div>
       </div>
     </div>
 
-    <!-- 13. ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation & Verification -->
+    <!-- 14. ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation & Verification -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_bac')" :aria-expanded="Boolean(cloneCardsOpen['clone_bac'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">13. ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation &amp; Verification</span>
+          <span class="lab-head-title">14. ICAO 9303 ePassport / eMRTD Offline MRZ BAC Key Derivation &amp; Verification</span>
           <span class="lab-head-sub">Compute MRZ check digits, derive 3DES K_enc/K_mac offline (Doc 9303 Part 11), and test BAC mutual auth (00 84 / 00 82)</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_bac'] ? '−' : '+'"></span>
@@ -1341,6 +1497,7 @@
         <div class="kv mono" style="margin-top:8px;font-size:11.5px;border-left:3px solid var(--green)" x-show="bacAuthResult" x-text="bacAuthResult ? ('BAC AUTHENTICATED · RND.IC: ' + bacAuthResult.rndIcHex + ' · Session KS_enc: ' + bacAuthResult.ksEncHex.slice(0,16) + '…') : ''"></div>
       </div>
     </div>
+
   </div>
 
   <!-- ==================== EMULATE TAB ==================== -->
@@ -1393,7 +1550,7 @@
           <div class="kv"><div class="kv-label">NDEF Payload</div><div class="kv-val" x-text="(emulation.ndefBytes || 0) + ' bytes'"></div></div>
           <div class="kv"><div class="kv-label">Reader Taps</div><div class="kv-val" x-text="emulation.tapCount || 0"></div></div>
           <div class="kv"><div class="kv-label">APDUs Served</div><div class="kv-val" x-text="emulation.apduCount || 0"></div></div>
-          <div class="kv" style="grid-column:1/-1"><div class="kv-label">Status</div><div class="kv-val" x-text="emulation.lastEvent || 'Idle'"></div></div>
+          <div class="kv" style="grid-column:1/-1;flex-basis:100%"><div class="kv-label">Status</div><div class="kv-val" x-text="emulation.lastEvent || 'Idle'"></div></div>
         </div>
       </div>
     </div>
@@ -2784,7 +2941,7 @@
         <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab6']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive <code>P30-P35</code> automatically when the Presence Watchdog or Dual-Card Verification sees a matching UID, allowing a USB PN532 to trigger external LEDs, buzzers, or transistor-driven relays with no external microcontroller.</p>
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive <code>P30-P35</code> automatically when the Presence Watchdog (Lab #18) or Dual-Card Verification (Lab #19) sees a matching UID, allowing a USB PN532 to trigger external LEDs, buzzers, or transistor-driven relays with no external microcontroller.</p>
         <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
           <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
         </div>
@@ -3472,6 +3629,89 @@
       </div>
     </template>
 
+    <template x-if="draft.kind === 'filament'">
+      <div>
+        <div class="row" style="gap:8px;margin-bottom:10px;align-items:flex-end">
+          <div class="field" style="flex:1;margin:0">
+            <label class="tip-label" :title="fieldTip('filament','format')">Filament Tag Format</label>
+            <select x-model="draft.format" :title="fieldTip('filament','format')">
+              <option value="openspool">OpenSpool (NDEF JSON · NTAG215/216)</option>
+              <option value="opentag3d">OpenTag3D (NDEF Binary · NTAG215/216)</option>
+              <option value="bambu_lab">Bambu Lab RFID (MIFARE Classic 1K · Non-NDEF)</option>
+              <option value="anycubic_ace">Anycubic ACE Pro (Raw Type 2 Pages · Non-NDEF)</option>
+              <option value="creality_cfs">Creality CFS (MIFARE Classic 1K · Non-NDEF)</option>
+            </select>
+          </div>
+          <div class="field" style="width:170px;margin:0" x-show="draft.format === 'openspool' || draft.format === 'opentag3d'">
+            <label class="tip-label" :title="fieldTip('filament','preset')">Material Preset</label>
+            <select :value="draft.preset" @change="applyDraftFilamentPreset($event.target.value)" :title="fieldTip('filament','preset')">
+              <template x-for="p in filamentPresets" :key="p.id">
+                <option :value="p.id" x-text="p.label"></option>
+              </template>
+            </select>
+          </div>
+        </div>
+
+        <!-- Warning & redirect for non-NDEF filament standards -->
+        <div class="kv" x-show="draft.format !== 'openspool' && draft.format !== 'opentag3d'" style="border-left:3px solid var(--amber);margin-bottom:10px">
+          <div style="font-weight:700;margin-bottom:4px">Non-NDEF Filament Format Selected</div>
+          <div class="muted" style="font-size:12px;margin-bottom:10px">
+            <span x-show="draft.format === 'bambu_lab'">Bambu Lab RFID tags use raw MIFARE Classic 1K sectors (Blocks 1-16 with HKDF-SHA256 keys and RSA-2048 signatures in Sectors 10-15), not NDEF records.</span>
+            <span x-show="draft.format === 'anycubic_ace'">Anycubic ACE Pro tags use raw Type 2 pages (Pages 4-31 with 0x7B magic header), not NDEF records.</span>
+            <span x-show="draft.format === 'creality_cfs'">Creality CFS tags use raw MIFARE Classic 1K Sector 1 blocks (Blocks 4-6 ASCII layout), not NDEF records.</span>
+            Use <b>#4. 3D Printer Filament Spool Writer</b> in the <b>Clone &amp; Other</b> tab to write or export this format.
+          </div>
+          <button class="btn-sm btn-primary" @click="openFilamentCloneLab(draft.format)" title="Switch to the Clone &amp; Other tab and open #4. 3D Printer Filament Spool Writer with this format pre-selected.">Open Filament Spool Writer (Clone &amp; Other #4)</button>
+        </div>
+
+        <!-- NDEF filament fields (OpenSpool / OpenTag3D) -->
+        <div x-show="draft.format === 'openspool' || draft.format === 'opentag3d'">
+          <div class="grid2" style="gap:8px">
+            <div class="field" style="margin:0"><label class="tip-label" :title="fieldTip('filament','brand')">Brand / Manufacturer</label><input type="text" x-model="draft.brand" :title="fieldTip('filament','brand')" placeholder="Generic / Polymaker / Prusament"></div>
+            <div class="field" style="margin:0"><label class="tip-label" :title="fieldTip('filament','material')">Base Material</label><input type="text" x-model="draft.material" :title="fieldTip('filament','material')" placeholder="PLA, PETG, ABS, ASA, TPU"></div>
+            <div class="field" style="margin:0"><label class="tip-label" :title="fieldTip('filament','detailed_material')">Detailed Material / Subtype</label><input type="text" x-model="draft.detailed_material" :title="fieldTip('filament','detailed_material')" placeholder="PLA Basic, PETG HF"></div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" :title="fieldTip('filament','color_hex')">Primary Color (Hex)</label>
+              <div class="row" style="gap:6px">
+                <input type="color" x-model="draft.color_hex" :title="fieldTip('filament','color_hex')" style="width:42px;height:32px;padding:2px">
+                <input type="text" x-model="draft.color_hex" :title="fieldTip('filament','color_hex')" class="mono" placeholder="#FF5500" style="flex:1">
+              </div>
+            </div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" :title="fieldTip('filament','min_temp_c') + ' ' + fieldTip('filament','max_temp_c')">Nozzle Temp Min / Max (C)</label>
+              <div class="row" style="gap:6px">
+                <input type="number" x-model.number="draft.min_temp_c" :title="fieldTip('filament','min_temp_c')" placeholder="190" style="width:50%">
+                <input type="number" x-model.number="draft.max_temp_c" :title="fieldTip('filament','max_temp_c')" placeholder="230" style="width:50%">
+              </div>
+            </div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" :title="fieldTip('filament','bed_temp_c') + ' ' + fieldTip('filament','spool_weight_g')">Bed Temp (C) / Weight (g)</label>
+              <div class="row" style="gap:6px">
+                <input type="number" x-model.number="draft.bed_temp_c" :title="fieldTip('filament','bed_temp_c')" placeholder="55" style="width:50%">
+                <input type="number" x-model.number="draft.spool_weight_g" :title="fieldTip('filament','spool_weight_g')" placeholder="1000" style="width:50%">
+              </div>
+            </div>
+            <div class="field" style="margin:0" x-show="draft.format === 'opentag3d'"><label class="tip-label" :title="fieldTip('filament','color_name')">Color Name</label><input type="text" x-model="draft.color_name" :title="fieldTip('filament','color_name')" placeholder="Galaxy Black / Orange"></div>
+            <div class="field" style="margin:0" x-show="draft.format === 'opentag3d'"><label class="tip-label" :title="fieldTip('filament','sku')">SKU / Batch</label><input type="text" x-model="draft.sku" :title="fieldTip('filament','sku')" class="mono" placeholder="G00-A01"></div>
+            <div class="field" style="margin:0" x-show="draft.format === 'opentag3d'">
+              <label class="tip-label" :title="fieldTip('filament','diameter_mm') + ' ' + fieldTip('filament','filament_length_m')">Diameter (mm) / Length (m)</label>
+              <div class="row" style="gap:6px">
+                <input type="number" step="0.05" x-model.number="draft.diameter_mm" :title="fieldTip('filament','diameter_mm')" placeholder="1.75" style="width:50%">
+                <input type="number" x-model.number="draft.filament_length_m" :title="fieldTip('filament','filament_length_m')" placeholder="330" style="width:50%">
+              </div>
+            </div>
+            <div class="field" style="margin:0" x-show="draft.format === 'opentag3d'">
+              <label class="tip-label" :title="fieldTip('filament','drying_temp_c') + ' ' + fieldTip('filament','drying_time_h')">Drying Temp (C) / Time (h)</label>
+              <div class="row" style="gap:6px">
+                <input type="number" x-model.number="draft.drying_temp_c" :title="fieldTip('filament','drying_temp_c')" placeholder="45" style="width:50%">
+                <input type="number" x-model.number="draft.drying_time_h" :title="fieldTip('filament','drying_time_h')" placeholder="8" style="width:50%">
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
     <template x-if="draft.kind === 'raw'">
       <div>
         <div class="row">
@@ -3482,7 +3722,7 @@
       </div>
     </template>
 
-    <div style="margin-top:10px">
+    <div style="margin-top:10px" x-show="draft.kind !== 'filament' || draft.format === 'openspool' || draft.format === 'opentag3d'">
       <label class="row tip-label" :title="fieldTip(draft.kind,'id')" style="font-size:12px;cursor:pointer;color:var(--muted)">
         <input type="checkbox" x-model="draftShowId" @change="if (!draftShowId) draft.id = ''"> Optional NDEF Record ID
       </label>
@@ -3494,7 +3734,7 @@
 
     <div class="row" style="justify-content:flex-end;margin-top:14px">
       <button @click="modalOpen=false">Cancel</button>
-      <button class="btn-primary" @click="saveDraft()">Save Record</button>
+      <button class="btn-primary" @click="saveDraft()" x-show="draft.kind !== 'filament' || draft.format === 'openspool' || draft.format === 'opentag3d'">Save Record</button>
     </div>
   </div>
 </div>
@@ -3549,7 +3789,10 @@
         If you find this tool helpful, consider leaving a tip to support its continued development! <a href="https://paypal.me/serenitynowbrc" target="_blank" rel="noopener noreferrer" style="color:var(--blue);font-weight:600">Donate via PayPal</a>
       </p>
       <div class="row" style="justify-content:space-between;margin-top:12px">
-        <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Open Full README Docs</button>
+        <div class="row" style="gap:8px">
+          <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()">Open Full README Docs</button>
+          <a class="btn" href="https://github.com/ajrisi/field532" target="_blank" rel="noopener noreferrer" title="Open the Field532 GitHub repository in a new tab.">View on GitHub</a>
+        </div>
         <button class="btn-primary" @click="helpModalOpen=false">Close</button>
       </div>
     </div>
@@ -3557,8 +3800,8 @@
     <div x-show="helpModalTab==='guide'" style="font-size:13px;line-height:1.55">
       <ul class="md-list" style="margin-top:0">
         <li><b>Read:</b> Auto-Scan is on by default - tap any tag. Click any NDEF record card to expand full URLs, vCards, and raw bytes. Hover over any hex byte in the Memory Explorer to see its live bit-by-bit spec meaning (click to pin).</li>
-        <li><b>Write:</b> Pick from 31 NDEF record types, drag-reorder them, check capacity, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification (or use Batch Write for stacks of tags).</li>
-        <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, set/remove NTAG21x passwords, manage MIFARE/DESFire/NTAG 424/BAC keys, or use the double-guarded Permanent Write Lock.</li>
+        <li><b>Write:</b> Pick from 32 NDEF record types, drag-reorder them, check capacity, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification (or use Batch Write for stacks of tags).</li>
+        <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, write 3D printer filament spools, set/remove NTAG21x passwords, manage MIFARE/DESFire/NTAG 424/BAC keys, or use the double-guarded Permanent Write Lock.</li>
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
         <li><b>Hooks:</b> Map Tag UIDs (or <code>*</code>) to HTTP <code>GET</code> (<code>{tag_data}</code>) or <code>POST</code> (complete tag JSON) webhooks with Enable/Disable, per-hook ON/OFF, sorting, and Save/Load config.</li>

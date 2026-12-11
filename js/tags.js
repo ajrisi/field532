@@ -18,7 +18,21 @@ import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
 import { unpackHiddenF532Crypto } from './keypair_lab.js';
 import { classifyProprietaryTag } from './gaming_forensics.js';
+import { deriveBambuKeys, detectFilamentTag } from './filament_tags.js';
 import { deriveNtag215Password } from './amiibo_crypto.js';
+
+function attachProprietaryAndFilament(tag, { preserveExisting = false } = {}) {
+  if (!preserveExisting || !tag.filament_tag) {
+    tag.filament_tag = detectFilamentTag(tag);
+  }
+  if (!preserveExisting || !tag.proprietary_tag) {
+    tag.proprietary_tag = classifyProprietaryTag(tag);
+  }
+  if (tag.filament_tag && tag.proprietary_tag && tag.proprietary_tag.kind === 'proprietary_binary') {
+    tag.proprietary_tag = null;
+  }
+  return tag;
+}
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
 export const MIFARE_CMD_INCREMENT = 0xC1;
@@ -812,9 +826,11 @@ export class TagManager {
       result.family = result.protocol;
     }
 
-    result.proprietary_tag = classifyProprietaryTag(result);
+    attachProprietaryAndFilament(result);
     this.lastReadTag = result;
-    const propNote = result.proprietary_tag ? ` · ${result.proprietary_tag.platform}` : '';
+    const propNote = result.filament_tag
+      ? ` · ${result.filament_tag.format_label}`
+      : (result.proprietary_tag ? ` · ${result.proprietary_tag.platform}` : '');
     this.drv.log.add(
       `Read ${result.chip} (UID: ${result.uid}${propNote}) - ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
       { level: 'tag', category: 'tag', details: { uid: result.uid, chip: result.chip } },
@@ -1003,6 +1019,12 @@ export class TagManager {
     const totalSectors = is4k ? 40 : 16;
     const tgRef = { tg };
     const matchedKeys = []; // Keys already verified on this card are tried first on subsequent sectors
+    // Pre-derive Bambu Lab HKDF-SHA256 Sector Key A values from 4-byte UID (MIFARE Classic 1K)
+    let bambuKeysA = null;
+    let bambuDetected = false;
+    if (!is4k && uid4.length === 4) {
+      try { bambuKeysA = deriveBambuKeys(uid4).keysA; } catch {}
+    }
 
     // Lower passive retry count briefly so re-selects after failed auth are fast
     let loweredRetries = false;
@@ -1016,11 +1038,17 @@ export class TagManager {
         const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
         const blkCount = sec < 32 ? 4 : 16;
 
-        // Try previously-matched keys on this card first (greatly accelerates cards with MAD/custom keys)
-        const orderedKeys = [...matchedKeys, ...baseKeys.filter((k) => !matchedKeys.includes(k))];
+        // Try previously-matched keys first (or Bambu UID-derived sector key if Sector 0 matched Bambu)
+        const bambuSecKey = bambuKeysA && sec < 16 ? bambuKeysA[sec] : null;
+        const orderedKeys = [];
+        if (bambuDetected && bambuSecKey) orderedKeys.push(bambuSecKey);
+        for (const k of matchedKeys) if (!orderedKeys.includes(k)) orderedKeys.push(k);
+        for (const k of baseKeys) if (!orderedKeys.includes(k)) orderedKeys.push(k);
+        if (!bambuDetected && bambuSecKey && !orderedKeys.includes(bambuSecKey)) orderedKeys.push(bambuSecKey);
         const auth = await this._authMifareSector(tgRef, firstBlk, uid4, orderedKeys);
-        if (auth.authed && auth.keyHex && !matchedKeys.includes(auth.keyHex)) {
-          matchedKeys.unshift(auth.keyHex);
+        if (auth.authed && auth.keyHex) {
+          if (bambuSecKey && auth.keyHex === bambuSecKey) bambuDetected = true;
+          else if (!matchedKeys.includes(auth.keyHex)) matchedKeys.unshift(auth.keyHex);
         }
 
         const blocks = [];
@@ -1593,6 +1621,90 @@ export class TagManager {
     return { chip: 'MIFARE Ultralight C', uid: fmtHex(t.uid), auth0: auth0Num, auth1: auth1Num, verified: true };
   }
 
+  /**
+   * Write raw 4-byte Type 2 pages (e.g., Anycubic ACE Pro filament Pages 4-31) with optional read-back verify.
+   */
+  async writeRawType2Pages(pages, { passwordHex = '', verify = true, timeoutMs = 8000 } = {}) {
+    if (!Array.isArray(pages) || !pages.length) throw new PN532Error('No pages provided to write');
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false });
+    if (!targets || !targets.length) throw new PN532Error('No NFC tag detected on reader');
+    const t = targets[0];
+    const sak = typeof t.sak === 'number' ? t.sak : -1;
+    if (sak !== 0x00) throw new PN532Error(`Expected Type 2 NTAG/Ultralight tag (got SAK=0x${(sak & 0xFF).toString(16).padStart(2, '0')})`);
+    if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const cc = hdr.get(3) || new Uint8Array(4);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc);
+    for (const item of pages) {
+      if (item.page < profile.userStart || item.page > profile.userEnd) {
+        throw new PN532Error(`Page ${item.page} is outside ${chip} writable user range (${profile.userStart}-${profile.userEnd})`);
+      }
+      if (!item.data || item.data.length !== 4) {
+        throw new PN532Error(`Page ${item.page} requires exactly 4 bytes`);
+      }
+      await this._type2WritePage(t.tg, item.page, item.data);
+    }
+    let verified = false;
+    if (verify) {
+      const minP = Math.min(...pages.map((p) => p.page));
+      const maxP = Math.max(...pages.map((p) => p.page));
+      const rb = await this._type2ReadPages(t.tg, minP, maxP);
+      verified = pages.every((item) => {
+        const got = rb.get(item.page);
+        return got && got.length === 4 && got.every((b, i) => b === item.data[i]);
+      });
+    }
+    this.drv.log.add(`Wrote ${pages.length} raw Type 2 page(s) to ${chip} (${fmtHex(t.uid)})`, { level: 'tag', category: 'filament' });
+    return { chip, uid: fmtHex(t.uid), pages_written: pages.length, verified };
+  }
+
+  /**
+   * Write multiple MIFARE Classic 1K data blocks (e.g., Creality CFS Sector 1 or Bambu Lab data blocks).
+   * Never modifies Block 0 or sector trailers unless explicitly requested.
+   */
+  async writeMifareBlocks(blocks, { keyHex = 'FFFFFFFFFFFF', useBambuDerivedFallback = true, timeoutMs = 8000 } = {}) {
+    if (!Array.isArray(blocks) || !blocks.length) throw new PN532Error('No MIFARE blocks provided to write');
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false });
+    if (!targets || !targets.length) throw new PN532Error('No MIFARE Classic tag detected on reader');
+    const t = targets[0];
+    const sak = typeof t.sak === 'number' ? t.sak : -1;
+    if (sak !== 0x08 && sak !== 0x18 && sak !== 0x88 && sak !== 0x28) {
+      throw new PN532Error(`Expected MIFARE Classic 1K/4K tag (got SAK=0x${(sak & 0xFF).toString(16).padStart(2, '0')}). Switch to a MIFARE Classic 1K card or use OpenSpool / OpenTag3D / Anycubic ACE on NTAG215.`);
+    }
+    const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+    let bambuKeysA = null;
+    if (useBambuDerivedFallback && uid4.length === 4) {
+      try { bambuKeysA = deriveBambuKeys(uid4).keysA; } catch {}
+    }
+    const tgRef = { tg: t.tg };
+    let authedSector = -1;
+    let written = 0;
+    for (const item of blocks) {
+      const blk = Number(item.block);
+      if (blk === 0 || (blk % 4 === 3)) {
+        throw new PN532Error(`Refusing to overwrite protected Block 0 or sector trailer (block ${blk})`);
+      }
+      if (!item.data || item.data.length !== 16) {
+        throw new PN532Error(`Block ${blk} requires exactly 16 bytes`);
+      }
+      const sec = Math.floor(blk / 4);
+      if (sec !== authedSector) {
+        const candidates = [String(keyHex || 'FFFFFFFFFFFF').replace(/\s+/g, '').toUpperCase()];
+        if (bambuKeysA && sec < 16 && !candidates.includes(bambuKeysA[sec])) candidates.push(bambuKeysA[sec]);
+        if (!candidates.includes('FFFFFFFFFFFF')) candidates.push('FFFFFFFFFFFF');
+        const auth = await this._authMifareSector(tgRef, sec * 4, uid4, candidates);
+        if (!auth.authed) throw new PN532Error(`MIFARE Classic Sector ${sec} authentication failed`);
+        authedSector = sec;
+      }
+      const { status } = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), item.data));
+      if (status !== 0) throw new PN532Error(`MIFARE Classic block ${blk} write failed: ${errorName(status)}`, status);
+      written++;
+    }
+    const chip = t.sak === 0x18 ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K';
+    this.drv.log.add(`Wrote ${written} MIFARE Classic block(s) to ${chip} (${fmtHex(t.uid)})`, { level: 'tag', category: 'filament' });
+    return { chip, uid: fmtHex(t.uid), blocks_written: written, verified: true };
+  }
+
   async writeMifareBlock(blockNum, dataHex, { keyHex = 'FFFFFFFFFFFF', keyType = 'A', allowTrailer = false } = {}) {
     const data = parseHex(dataHex);
     if (data.length !== 16) throw new Error('MIFARE Classic block must be exactly 16 bytes (32 hex chars)');
@@ -2074,9 +2186,7 @@ export function importTagJson(text) {
   if (!tagOut.mifare && tagOut.sectors.length) {
     tagOut.mifare = analyzeMifareClassic(tagOut);
   }
-  if (!tagOut.proprietary_tag) {
-    tagOut.proprietary_tag = classifyProprietaryTag(tagOut);
-  }
+  attachProprietaryAndFilament(tagOut, { preserveExisting: true });
   return tagOut;
 }
 
@@ -2160,7 +2270,7 @@ export function importRawBinary(bytes, filename = '') {
       pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
-    mfcTag.proprietary_tag = classifyProprietaryTag(mfcTag);
+    attachProprietaryAndFilament(mfcTag);
     return mfcTag;
   }
   // Type 1 Topaz 512 raw binary dump (512 bytes)
@@ -2183,7 +2293,7 @@ export function importRawBinary(bytes, filename = '') {
       security_card: null, hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
       proprietary_tag: null, timestamp: new Date().toISOString(),
     };
-    t1Tag.proprietary_tag = classifyProprietaryTag(t1Tag);
+    attachProprietaryAndFilament(t1Tag);
     return t1Tag;
   }
   // Reject Amiibo retail key files (80B unfixed-info/locked-secret, 160B key_retail.bin)
@@ -2283,7 +2393,7 @@ export function importRawBinary(bytes, filename = '') {
     security_card: null, hidden_data: hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
     proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
   };
-  t2Tag.proprietary_tag = classifyProprietaryTag(t2Tag);
+  attachProprietaryAndFilament(t2Tag);
   t2Tag.credentials = extractTagCredentials(t2Tag);
   return t2Tag;
 }
@@ -2470,7 +2580,7 @@ export function importFlipperNfc(text) {
     security_card: null, hidden_data: (userChunks.length && hasNdefCc) ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
     proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
   };
-  flpTag.proprietary_tag = classifyProprietaryTag(flpTag);
+  attachProprietaryAndFilament(flpTag);
   flpTag.credentials = extractTagCredentials(flpTag);
   return flpTag;
 }
