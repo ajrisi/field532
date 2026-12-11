@@ -5,14 +5,15 @@
 
 import { concatBytes, fmtHex, fmtHexCompact, parseHex } from './constants.js';
 
-const AMIIBO_FIGURE_TYPES = {
+export const AMIIBO_FIGURE_TYPES = {
   0x00: 'Figure',
   0x01: 'Card',
   0x02: 'Yarn',
   0x03: 'Band (Power-Up Band)',
+  0x04: 'Wooden Block (Tsumiki)',
 };
 
-const AMIIBO_SERIES_NAMES = {
+export const AMIIBO_SERIES_NAMES = {
   0x00: 'Super Smash Bros.',
   0x01: 'Super Mario',
   0x02: 'Chibi-Robo!',
@@ -31,17 +32,30 @@ const AMIIBO_SERIES_NAMES = {
   0x11: 'Pikmin',
   0x12: 'Fire Emblem',
   0x13: 'Metroid',
-  0x14: 'Mega Man',
-  0x15: 'Diablo',
-  0x16: 'Power Pros',
-  0x17: 'Yu-Gi-Oh!',
-  0x18: 'Super Nintendo World',
-  0x19: 'Xenoblade',
-  0x1A: 'Street Fighter',
+  0x14: "Others (Dark Souls / Kellogg's)",
+  0x15: 'Mega Man',
+  0x16: 'Diablo',
+  0x17: 'Power Pros',
+  0x18: 'Monster Hunter Rise',
+  0x19: 'Yu-Gi-Oh!',
+  0x1A: 'Donkey Kong Bananza',
+  0x1B: 'Xenoblade Chronicles 3',
+  0x1C: 'My Mario (Tsumiki)',
+  0x1D: 'Street Fighter 6',
   0x1E: 'Kirby Air Riders',
+  0x20: 'Resident Evil',
+  0x21: 'Pragmata',
+  0xFF: 'Super Nintendo World',
 };
 
-const KIRBY_AIR_RIDERS_MACHINES = {
+const AMIIBO_VALID_DYN_LOCKS = new Set([
+  '01000FBD',
+  '01000FBF',
+  '01000F00',
+  '0100FF00',
+]);
+
+export const KIRBY_AIR_RIDERS_MACHINES = {
   '020071B8': 'Hop Star',
   '0200D540': 'Shadow Star',
   '02008BFB': 'Tank Star',
@@ -49,7 +63,7 @@ const KIRBY_AIR_RIDERS_MACHINES = {
   '020093AD': 'Winged Star',
 };
 
-export function computeBinaryForensics(bytes) {
+export function computeBinaryForensics(bytes, { suppressHighEntropyAscii = false } = {}) {
   if (!bytes || !bytes.length) {
     return {
       totalBytes: 0,
@@ -81,29 +95,31 @@ export function computeBinaryForensics(bytes) {
     else entropyLabel = 'High Entropy (Encrypted / Compressed / Random)';
   }
 
-  // Extract printable ASCII runs (>= 4 chars)
+  // Extract printable ASCII runs (>= 4 chars), suppressed for high-entropy ciphertext when requested
   const strings = [];
-  const seen = new Set();
-  let cur = '';
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
-    if (b >= 32 && b < 127) {
-      cur += String.fromCharCode(b);
-    } else {
-      if (cur.length >= 4) {
-        const trimmed = cur.trim();
-        if (trimmed.length >= 4 && !seen.has(trimmed)) {
-          seen.add(trimmed);
-          strings.push(trimmed.slice(0, 64));
-          if (strings.length >= 12) break;
+  if (!(suppressHighEntropyAscii && shannonEntropy >= 6.5)) {
+    const seen = new Set();
+    let cur = '';
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i];
+      if (b >= 32 && b < 127) {
+        cur += String.fromCharCode(b);
+      } else {
+        if (cur.length >= 4) {
+          const trimmed = cur.trim();
+          if (trimmed.length >= 4 && !seen.has(trimmed)) {
+            seen.add(trimmed);
+            strings.push(trimmed.slice(0, 64));
+            if (strings.length >= 12) break;
+          }
         }
+        cur = '';
       }
-      cur = '';
     }
-  }
-  if (cur.length >= 4 && strings.length < 12) {
-    const trimmed = cur.trim();
-    if (trimmed.length >= 4 && !seen.has(trimmed)) strings.push(trimmed.slice(0, 64));
+    if (cur.length >= 4 && strings.length < 12) {
+      const trimmed = cur.trim();
+      if (trimmed.length >= 4 && !seen.has(trimmed)) strings.push(trimmed.slice(0, 64));
+    }
   }
 
   return {
@@ -215,17 +231,19 @@ export function classifyProprietaryTag(tag) {
       (p232 && p232.length === 4 && p232[2] === 0xF8 && p232[3] === 0x48)
       || (p233 && p233.length === 4 && p233[0] === 0x08 && p233[1] === 0x01),
     );
-    const isI2c2k = tag.chip === 'NTAG I2C Plus 2K' || tag.pages.length >= 512 || hasI2cRegSig || (p22 && p22[3] === 0x03);
+    const isI2c2kSilicon = tag.chip === 'NTAG I2C Plus 2K' || tag.pages.length >= 512 || hasI2cRegSig;
+    const isI2c2k = isI2c2kSilicon || Boolean(p22 && p22[3] === 0x03);
+    const isTruncatedV3 = Boolean(!isI2c2kSilicon && p22 && p22[3] === 0x03);
 
     const ccCompact = p3 ? fmtHexCompact(p3) : String(tag.cc_hex || '').replace(/\s+/g, '').toUpperCase();
     const staticLockCompact = p2 && p2.length >= 4 ? fmtHexCompact(p2.slice(2, 4)) : '';
-    const dynLockPage = isI2c2k ? p226 : p130;
-    const cfg0Page = isI2c2k ? p227 : p131;
+    const dynLockPage = isI2c2kSilicon ? p226 : p130;
+    const cfg0Page = isI2c2kSilicon ? p227 : p131;
     const dynLockCompact = dynLockPage ? fmtHexCompact(dynLockPage) : '';
     const auth0Byte = cfg0Page && cfg0Page.length >= 4 ? cfg0Page[3] : tag.auth0;
 
     const ccMatch = ccCompact === 'F110FFEE';
-    const lockMatch = staticLockCompact === '0FE0' && (dynLockCompact === '01000FBD' || dynLockCompact === '0100FF00' || !dynLockPage);
+    const lockMatch = staticLockCompact === '0FE0' && (AMIIBO_VALID_DYN_LOCKS.has(dynLockCompact) || !dynLockPage);
     const tailConstMatch = Boolean(p22 && p22.length === 4 && (p22[3] === 0x02 || p22[3] === 0x03) && (!isAllZero(p21) || !isAllZero(p22.slice(0, 3))));
 
     if (ccMatch || ((tag.chip === 'NTAG215' || isI2c2k) && lockMatch && tailConstMatch)) {
@@ -233,7 +251,8 @@ export function classifyProprietaryTag(tag) {
       const tail = p22 || new Uint8Array(4);
       const id8 = concatBytes(head, tail);
       const gameSeries12 = ((head[0] << 4) | (head[1] >>> 4)) >>> 0;
-      const charId12 = (((head[1] & 0x0F) << 8) | head[2]) >>> 0;
+      const charId16 = ((head[0] << 8) | head[1]) >>> 0;
+      const charSubId4 = head[1] & 0x0F;
       const variant = head[2];
       const figType = head[3];
       const modelNum = ((tail[0] << 8) | tail[1]) >>> 0;
@@ -241,11 +260,44 @@ export function classifyProprietaryTag(tag) {
       const formatByte = tail[3];
       const seriesName = AMIIBO_SERIES_NAMES[seriesId] || `Series 0x${seriesId.toString(16).toUpperCase().padStart(2, '0')}`;
       const figTypeName = AMIIBO_FIGURE_TYPES[figType] || `Type 0x${figType.toString(16).toUpperCase().padStart(2, '0')}`;
-      const siliconLabel = isI2c2k
+      const siliconLabel = isI2c2kSilicon
         ? `NTAG I2C Plus 2K (NT3H2211, ${tag.pages.length} pages / ${tag.pages.length * 4}B)`
-        : `${tag.chip || 'NTAG215'} (${tag.pages.length} pages)`;
+        : (isTruncatedV3
+          ? `${tag.chip || 'NTAG215'} container (truncated Amiibo v3 / 0x03, ${tag.pages.length} pages)`
+          : `${tag.chip || 'NTAG215'} (${tag.pages.length} pages)`);
       const machineHex = p240 && !isAllZero(p240) ? fmtHexCompact(p240) : '';
       const machineName = machineHex ? (KIRBY_AIR_RIDERS_MACHINES[machineHex] || `Unknown Machine (${machineHex})`) : '';
+
+      // Compute payload entropy over active Amiibo pages (avoiding 1KB all-zero Sector 1 dilution on I2C 2K)
+      let amiiboBin;
+      if (isI2c2kSilicon) {
+        const activeChunks = [];
+        let sector1NonZero = false;
+        for (const p of tag.pages) {
+          if (p.page >= 256 && p.hex) {
+            try { if (!isAllZero(parseHex(p.hex))) sector1NonZero = true; } catch {}
+          }
+        }
+        for (const p of tag.pages) {
+          if (p.region === 'user' && p.hex && (sector1NonZero || (p.page >= 4 && p.page <= 145))) {
+            try { activeChunks.push(parseHex(p.hex)); } catch {}
+          }
+        }
+        amiiboBin = computeBinaryForensics(
+          activeChunks.length ? concatBytes(...activeChunks) : userBytes,
+          { suppressHighEntropyAscii: true },
+        );
+      } else {
+        amiiboBin = computeBinaryForensics(userBytes, { suppressHighEntropyAscii: true });
+      }
+
+      const sigLabel = tag.signature_verified === true
+        ? `Verified (${tag.signature_key_name || 'NXP'})`
+        : (tag.signature_verified === false
+          ? 'FAILED (Non-NXP / Clone)'
+          : (tag.signature_status === 'blank_padding'
+            ? 'Not present (blank padding)'
+            : 'Not present in dump'));
 
       const details = [
         ['Platform / Publisher', isI2c2k ? 'Nintendo (Amiibo v3 - NTAG I2C Plus 2K)' : 'Nintendo (Amiibo)'],
@@ -254,19 +306,19 @@ export function classifyProprietaryTag(tag) {
         ['Series', `${seriesName} (0x${seriesId.toString(16).toUpperCase().padStart(2, '0')})`],
         ['Figure Type', `${figTypeName} (0x${figType.toString(16).toUpperCase().padStart(2, '0')})`],
         ['Model Number', `0x${modelNum.toString(16).toUpperCase().padStart(4, '0')} (${modelNum})`],
-        ['Game / Character Code', `Game 0x${gameSeries12.toString(16).toUpperCase().padStart(3, '0')} · Char 0x${charId12.toString(16).toUpperCase().padStart(3, '0')} · Var 0x${variant.toString(16).toUpperCase().padStart(2, '0')}`],
+        ['Game / Character Code', `Game 0x${gameSeries12.toString(16).toUpperCase().padStart(3, '0')} · Char 0x${charId16.toString(16).toUpperCase().padStart(4, '0')} (Sub 0x${charSubId4.toString(16).toUpperCase()}) · Var 0x${variant.toString(16).toUpperCase().padStart(2, '0')}`],
       ];
-      if (isI2c2k && machineHex) {
+      if (isI2c2kSilicon && machineHex) {
         details.push(['SRAM Machine ID (0xF0)', `${machineName} (${fmtHex(p240)})`]);
       }
-      if (isI2c2k && p232 && p233) {
+      if (isI2c2kSilicon && p232 && p233) {
         details.push(['NT3H2211 Regs (0xE8-E9)', `${fmtHex(p232)} / ${fmtHex(p233)} (SRAM_MIRROR=0x${p232[2].toString(16).toUpperCase().padStart(2, '0')}, WDT=0x${p233[0].toString(16).toUpperCase().padStart(2, '0')}${p232[3].toString(16).toUpperCase().padStart(2, '0')})`]);
       }
       details.push(
         ['Capability Container', `${p3 ? fmtHex(p3) : tag.cc_hex} ${ccMatch ? '(Amiibo signature CC)' : ''}`],
-        ['Lock Posture', `Static=${staticLockCompact || 'N/A'}${dynLockCompact ? `, Dynamic(${isI2c2k ? '0xE2' : '0x82'})=${dynLockCompact}` : ''}${auth0Byte !== null && auth0Byte !== undefined ? `, AUTH0=0x${Number(auth0Byte).toString(16).toUpperCase().padStart(2, '0')}` : ''}`],
-        ['NXP Originality Sig', tag.signature_verified === true ? `Verified (${tag.signature_key_name || 'NXP'})` : (tag.signature_verified === false ? 'FAILED (Non-NXP / Clone)' : 'Not present in dump')],
-        ['Payload Entropy', `${bin.shannonEntropy} bits/B (${bin.fillPct}% non-zero) - ${bin.entropyLabel}`],
+        ['Lock Posture', `Static=${staticLockCompact || 'N/A'}${dynLockCompact ? `, Dynamic(${isI2c2kSilicon ? '0xE2' : '0x82'})=${dynLockCompact}` : ''}${auth0Byte !== null && auth0Byte !== undefined ? `, AUTH0=0x${Number(auth0Byte).toString(16).toUpperCase().padStart(2, '0')}` : ''}`],
+        ['NXP Originality Sig', sigLabel],
+        ['Payload Entropy', `${amiiboBin.shannonEntropy} bits/B (${amiiboBin.fillPct}% non-zero) - ${amiiboBin.entropyLabel}`],
       );
 
       return {
@@ -282,10 +334,12 @@ export function classifyProprietaryTag(tag) {
           tail_hex: fmtHexCompact(tail),
           format_version: formatByte,
           is_i2c_2k: isI2c2k,
+          truncated_v3_dump: isTruncatedV3,
           machine_id_hex: machineHex,
           machine_name: machineName,
           game_series: gameSeries12,
-          character_id: charId12,
+          character_id: charId16,
+          character_sub_id: charSubId4,
           variant,
           figure_type: figType,
           figure_type_name: figTypeName,
@@ -293,7 +347,7 @@ export function classifyProprietaryTag(tag) {
           series_id: seriesId,
           series_name: seriesName,
         },
-        binary: bin,
+        binary: amiiboBin,
         details,
       };
     }

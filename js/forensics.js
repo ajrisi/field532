@@ -11,7 +11,7 @@ import { verifyNxpOriginalitySignature } from './crypto_extra.js';
 import { inspectDesfire } from './desfire.js';
 import { inspectEmvPpse } from './iso7816.js';
 import { inspectSecurityCardDeep } from './security_cards.js';
-import { detectHiddenTrailingData } from './tags.js';
+import { detectHiddenTrailingData, isBlankSignaturePadding } from './tags.js';
 import { parseMifareBlock0, computeMadCrc8 } from './mifare_tools.js';
 
 export const ISO7816_6_MANUFACTURERS = {
@@ -150,12 +150,17 @@ export async function runDeepTagForensics(drv) {
     try {
       const sig = await drv.inDataExchange(primary.tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]), 600);
       if (sig.status === 0 && sig.data.length >= 32) {
-        const v = verifyNxpOriginalitySignature(uidBytes, sig.data.slice(0, 32));
-        nxpSigVerified = v.verified;
-        if (v.verified) {
-          evidence.push(`NXP ECDSA secp128r1 Signature (0x3C): VERIFIED GENUINE (${v.keyName})`);
+        const sigSlice = sig.data.slice(0, 32);
+        if (isBlankSignaturePadding(sigSlice)) {
+          evidence.push('NXP ECDSA Signature (0x3C): Blank padding (all 0x00 / 0xFF; unpopulated)');
         } else {
-          anomalies.push('NXP ECDSA Signature (0x3C) FAILED verification against published NXP public keys (likely clone or custom silicon)');
+          const v = verifyNxpOriginalitySignature(uidBytes, sigSlice);
+          nxpSigVerified = v.verified;
+          if (v.verified) {
+            evidence.push(`NXP ECDSA secp128r1 Signature (0x3C): VERIFIED GENUINE (${v.keyName})`);
+          } else {
+            anomalies.push('NXP ECDSA Signature (0x3C) FAILED verification against published NXP public keys (likely clone or custom silicon)');
+          }
         }
       }
     } catch {}
@@ -175,7 +180,7 @@ export async function runDeepTagForensics(drv) {
           if (rd.status !== 0 || rd.data.length < 16) break;
           chunks.push(rd.data.slice(0, 16));
         }
-        if (chunks.length) {
+        if (chunks.length && cc[0] === 0xE1) {
           hiddenData = detectHiddenTrailingData(concatBytes(...chunks));
           if (hiddenData && hiddenData.detected) {
             anomalies.push(hiddenData.hasStegoVault

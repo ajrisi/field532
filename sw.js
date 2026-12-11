@@ -1,6 +1,6 @@
 // Field532 Service Worker - enables offline-capable installable PWA
 
-const CACHE_NAME = 'field532-v1.3.6';
+const CACHE_NAME = 'field532-v1.3.7';
 const APP_SHELL = [
   './',
   './index.html',
@@ -16,6 +16,7 @@ const APP_SHELL = [
   './js/keypair_lab.js',
   './js/des3.js',
   './js/crypto_extra.js',
+  './js/amiibo_crypto.js',
   './js/mifare_tier4.js',
   './js/mifare_tools.js',
   './js/desfire.js',

@@ -17,6 +17,7 @@ TIER4_JS_PATH = os.path.join(ROOT, "js", "mifare_tier4.js")
 MODULES = [
     "js/constants.js",
     "js/crypto_extra.js",
+    "js/amiibo_crypto.js",
     "js/keypair_lab.js",
     "js/logger.js",
     "js/pn532.js",

@@ -18,6 +18,7 @@ import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
 import { unpackHiddenF532Crypto } from './keypair_lab.js';
 import { classifyProprietaryTag } from './gaming_forensics.js';
+import { deriveNtag215Password } from './amiibo_crypto.js';
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
 export const MIFARE_CMD_INCREMENT = 0xC1;
@@ -28,6 +29,214 @@ export const MIFARE_CMD_TRANSFER = 0xB0;
  * Inspect Type 2 user memory for hidden data stored AFTER the 0xFE NDEF Terminator TLV byte.
  * Phones stop reading at 0xFE, so trailing non-zero bytes (or a 0xF532 AES-128 stego vault) are invisible to phones.
  */
+function _isAllSameByte(bytes, val) {
+  if (!bytes || !bytes.length) return true;
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] !== val) return false;
+  return true;
+}
+
+export function isBlankSignaturePadding(sigBytes) {
+  return !sigBytes || sigBytes.length === 0 || _isAllSameByte(sigBytes, 0x00) || _isAllSameByte(sigBytes, 0xFF);
+}
+
+/**
+ * Detect Nintendo Amiibo retail key files (80B unfixed-info.bin / locked-secret.bin
+ * or 160B combined key_retail.bin) so they are never misclassified as NTAG210 dumps.
+ */
+export function detectAmiiboKeyFile(bytes) {
+  if (!bytes || (bytes.length !== 80 && bytes.length !== 160)) return null;
+  let ascii = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    ascii += (b >= 32 && b < 127) ? String.fromCharCode(b) : ' ';
+  }
+  const low = ascii.toLowerCase();
+  const hasUnfixed = low.includes('unfixed infos');
+  const hasLocked = low.includes('locked secret');
+  if (bytes.length === 160 && hasUnfixed && hasLocked) {
+    return { kind: 'amiibo_key_retail', label: 'Nintendo Amiibo combined retail key file (key_retail.bin, 160B)' };
+  }
+  if (bytes.length === 80 && hasUnfixed) {
+    return { kind: 'amiibo_key_unfixed', label: 'Nintendo Amiibo data key file (unfixed-info.bin, 80B)' };
+  }
+  if (bytes.length === 80 && hasLocked) {
+    return { kind: 'amiibo_key_locked', label: 'Nintendo Amiibo tag key file (locked-secret.bin, 80B)' };
+  }
+  return null;
+}
+
+/**
+ * Detect concatenated multi-tag Amiibo bundle files (e.g. AllyComplete947.bin = 947x572B,
+ * Ally_Complete(Air Riders).bin = 5x572B).
+ */
+export function detectMultiTagBundle(bytes) {
+  if (!bytes || bytes.length < 1080) return null;
+  const strides = [572, 540, 2080, 2048];
+  for (const stride of strides) {
+    if (bytes.length % stride !== 0) continue;
+    const count = bytes.length / stride;
+    if (count < 2) continue;
+    const sampleCount = Math.min(count, 5);
+    let matches = 0;
+    for (let s = 0; s < sampleCount; s++) {
+      const off = s * stride;
+      const ccMatch = bytes[off + 12] === 0xF1 && bytes[off + 13] === 0x10 && bytes[off + 14] === 0xFF && bytes[off + 15] === 0xEE;
+      const lockConstMatch = bytes[off + 10] === 0x0F && bytes[off + 11] === 0xE0
+        && (bytes[off + 91] === 0x02 || bytes[off + 91] === 0x03);
+      if (ccMatch || lockConstMatch) matches++;
+    }
+    if (matches === sampleCount) {
+      return { slotSize: stride, slotCount: count };
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse a Type 2 raw header (Pages 0..2), validating ISO 14443-A BCC0/BCC1 and
+ * detecting NT3H2111/NT3H2211 (NTAG I2C Plus) Block-0 layout where bytes 0..6 are
+ * the 7-byte UID directly (no BCC0 at byte 3), byte 7 is SAK 0x00, bytes 8..9 are ATQA 44 00.
+ */
+export function parseType2Header(dumpBytes) {
+  if (!dumpBytes || dumpBytes.length < 12) {
+    return {
+      uid: new Uint8Array(0),
+      headerLayout: 'unknown',
+      warnings: ['Dump shorter than 12-byte Type 2 header'],
+      bcc0Ok: false,
+      bcc1Ok: false,
+    };
+  }
+  const b0 = dumpBytes;
+  const uid21x = new Uint8Array([b0[0], b0[1], b0[2], b0[4], b0[5], b0[6], b0[7]]);
+  const bcc0Expected = (0x88 ^ uid21x[0] ^ uid21x[1] ^ uid21x[2]) & 0xFF;
+  const bcc1Expected = (uid21x[3] ^ uid21x[4] ^ uid21x[5] ^ uid21x[6]) & 0xFF;
+  const bcc0Ok = b0[3] === bcc0Expected;
+  const bcc1Ok = b0[8] === bcc1Expected;
+  const warnings = [];
+
+  if (bcc0Ok && bcc1Ok) {
+    if (uid21x[0] !== 0x04) {
+      warnings.push(`Non-NXP manufacturer byte 0x${uid21x[0].toString(16).toUpperCase().padStart(2, '0')}`);
+    }
+    return { uid: uid21x, headerLayout: 'ntag21x_standard', warnings, bcc0Ok: true, bcc1Ok: true };
+  }
+
+  // NT3H2111/NT3H2211 I2C Block 0 layout: UID[0..6], SAK=0x00, ATQA=44 00
+  if (b0[0] === 0x04 && b0[7] === 0x00 && b0[8] === 0x44 && b0[9] === 0x00) {
+    return {
+      uid: dumpBytes.slice(0, 7),
+      headerLayout: 'nt3h_i2c_block0',
+      warnings: [],
+      bcc0Ok: false,
+      bcc1Ok: false,
+    };
+  }
+
+  if (!bcc0Ok) warnings.push(`Invalid BCC0 checksum (got 0x${b0[3].toString(16).toUpperCase().padStart(2, '0')}, expected 0x${bcc0Expected.toString(16).toUpperCase().padStart(2, '0')})`);
+  if (!bcc1Ok) warnings.push(`Invalid BCC1 checksum (got 0x${b0[8].toString(16).toUpperCase().padStart(2, '0')}, expected 0x${bcc1Expected.toString(16).toUpperCase().padStart(2, '0')})`);
+  if (uid21x[0] !== 0x04) {
+    warnings.push(`Non-NXP manufacturer byte 0x${uid21x[0].toString(16).toUpperCase().padStart(2, '0')}`);
+  }
+  return { uid: uid21x, headerLayout: 'corrupt_bcc', warnings, bcc0Ok, bcc1Ok };
+}
+
+/**
+ * Extract stored passkeys / passwords / sector keys from any Field532 tag object.
+ * Supports NTAG21x & NTAG I2C Plus (PWD/PACK/AUTH0/CFG1 + derived Amiibo PWD),
+ * MIFARE Ultralight C (3DES key pages 44-47), and MIFARE Classic (Key A / Key B).
+ */
+export function extractTagCredentials(tag) {
+  if (!tag) return null;
+  if (tag.family === 'type2' && Array.isArray(tag.pages) && tag.pages.length) {
+    const pm = new Map();
+    for (const p of tag.pages) {
+      if (typeof p.page === 'number' && p.hex && !p.hex.includes('--')) {
+        try { pm.set(p.page, parseHex(p.hex)); } catch {}
+      }
+    }
+    if (tag.chip === 'MIFARE Ultralight C') {
+      const kPages = [44, 45, 46, 47].map((idx) => pm.get(idx)).filter(Boolean);
+      if (kPages.length === 4) {
+        const key16 = concatBytes(...kPages);
+        const allZero = _isAllSameByte(key16, 0x00);
+        return {
+          scheme: 'ultralight_c_3des',
+          key_hex: fmtHex(key16),
+          key_compact: fmtHexCompact(key16),
+          pwd_status: allZero ? 'blank_zeroed' : 'present',
+        };
+      }
+      return null;
+    }
+    const profile = NTAG_PROFILES[tag.chip] || NTAG_PROFILES.NTAG215;
+    if (!profile.supportsPwd || profile.pwdPage === null) return null;
+    const pwdBytes = pm.get(profile.pwdPage);
+    const packBytes = profile.packPage !== null ? pm.get(profile.packPage) : null;
+    const cfg0Bytes = profile.cfg0Page !== null ? pm.get(profile.cfg0Page) : null;
+    const cfg1Bytes = profile.cfg0Page !== null ? pm.get(profile.cfg0Page + 1) : null;
+    if (!pwdBytes) return null;
+
+    const storedPwdZero = _isAllSameByte(pwdBytes, 0x00);
+    const isAmiibo = tag.proprietary_tag?.kind === 'gaming_amiibo' && !tag.proprietary_tag?.amiibo?.is_i2c_2k;
+    let derivedPwd = '';
+    let derivedPwdCompact = '';
+    let derivedPack = '';
+    let pwdStatus = storedPwdZero ? 'blank_zeroed' : 'present';
+    let packMatchesAmiibo = null;
+
+    if (isAmiibo && tag.uid_compact && tag.uid_compact.length === 14) {
+      try {
+        const d = deriveNtag215Password(tag.uid_compact);
+        derivedPwd = d.pwdHex;
+        derivedPwdCompact = d.pwdCompact;
+        derivedPack = '80 80';
+        if (!storedPwdZero) {
+          pwdStatus = fmtHexCompact(pwdBytes) === d.pwdCompact ? 'matches_derived' : 'custom_mismatch';
+        }
+        if (packBytes && packBytes.length >= 2) {
+          packMatchesAmiibo = packBytes[0] === 0x80 && packBytes[1] === 0x80;
+        }
+      } catch {}
+    }
+
+    return {
+      scheme: 'ntag_pwd_pack',
+      pwd_page: profile.pwdPage,
+      pack_page: profile.packPage,
+      stored_pwd: fmtHex(pwdBytes),
+      stored_pwd_compact: fmtHexCompact(pwdBytes),
+      stored_pack: packBytes ? fmtHex(packBytes.slice(0, 2)) : '',
+      stored_pack_compact: packBytes ? fmtHexCompact(packBytes.slice(0, 2)) : '',
+      stored_pack_page: packBytes ? fmtHex(packBytes) : '',
+      derived_pwd: derivedPwd,
+      derived_pwd_compact: derivedPwdCompact,
+      derived_pack: derivedPack,
+      pwd_status: pwdStatus,
+      pack_matches_amiibo: packMatchesAmiibo,
+      auth0: cfg0Bytes ? cfg0Bytes[3] : (tag.auth0 ?? null),
+      prot_read_write: cfg1Bytes ? Boolean(cfg1Bytes[0] & 0x80) : null,
+      authlim: cfg1Bytes ? (cfg1Bytes[0] & 0x07) : null,
+    };
+  }
+
+  if (tag.family === 'mifare_classic' && Array.isArray(tag.sectors) && tag.sectors.length) {
+    const keysA = new Set();
+    const keysB = new Set();
+    for (const s of tag.sectors) {
+      if (s.key_a && /^[0-9A-F]{12}$/i.test(s.key_a) && s.key_a !== '000000000000') keysA.add(s.key_a.toUpperCase());
+      if (s.key_b && /^[0-9A-F]{12}$/i.test(s.key_b) && s.key_b !== '000000000000') keysB.add(s.key_b.toUpperCase());
+    }
+    return {
+      scheme: 'mifare_classic_keys',
+      keys_a: Array.from(keysA),
+      keys_b: Array.from(keysB),
+      pwd_status: (keysA.size || keysB.size) ? 'present' : 'blank_zeroed',
+    };
+  }
+  return null;
+}
+
 export function detectHiddenTrailingData(userBytes) {
   if (!userBytes || !userBytes.length) return null;
   let i = 0;
@@ -659,10 +868,16 @@ export class TagManager {
         if (status === 0 && data.length >= 32) {
           const sigBytes = data.slice(0, 32);
           result.signature = fmtHex(sigBytes);
-          const uidBytes = parseHex(result.uid_compact || result.uid);
-          const v = verifyNxpOriginalitySignature(uidBytes, sigBytes);
-          result.signature_verified = v.verified;
-          result.signature_key_name = v.keyName || '';
+          if (isBlankSignaturePadding(sigBytes)) {
+            result.signature_status = 'blank_padding';
+            result.signature_verified = null;
+          } else {
+            const uidBytes = parseHex(result.uid_compact || result.uid);
+            const v = verifyNxpOriginalitySignature(uidBytes, sigBytes);
+            result.signature_verified = v.verified;
+            result.signature_status = v.verified ? 'verified' : 'failed';
+            result.signature_key_name = v.keyName || '';
+          }
         }
       } catch {}
     }
@@ -672,11 +887,12 @@ export class TagManager {
       if (allPages.has(p)) userChunks.push(allPages.get(p));
     }
     const allUserBytes = concatBytes(...userChunks);
-    const ndefBytes = unwrapNdefTlv(allUserBytes);
+    const hasNdefCc = cc.length >= 4 && cc[0] === 0xE1;
+    const ndefBytes = hasNdefCc ? unwrapNdefTlv(allUserBytes) : new Uint8Array(0);
     result.ndef_hex = fmtHex(ndefBytes);
     result.used_bytes = ndefBytes.length;
-    result.records = decodeRecords(ndefBytes);
-    result.hidden_data = detectHiddenTrailingData(allUserBytes);
+    result.records = hasNdefCc ? decodeRecords(ndefBytes) : [];
+    result.hidden_data = hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false };
 
     for (let p = 0; p < profile.totalPages; p++) {
       const d = allPages.get(p);
@@ -684,10 +900,13 @@ export class TagManager {
       if (p <= 1) region = 'uid';
       else if (p === 2 || p === profile.dynLockPage) region = 'lock';
       else if (p === 3) region = 'cc';
-      else if (p >= profile.userStart && p <= profile.userEnd) region = 'user';
+      else if (profile.isI2c && p >= 232 && p <= 239) region = 'registers';
+      else if (profile.isI2c && p >= 240 && p <= 255) region = 'sram';
+      else if ((p >= profile.userStart && p <= profile.userEnd) || (profile.isI2c && p >= 256)) region = 'user';
       const ascii = d ? Array.from(d, (b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('') : '????';
       result.pages.push({ page: p, hex: d ? fmtHex(d) : '-- -- -- --', ascii, region });
     }
+    result.credentials = extractTagCredentials(result);
   }
 
   async _readType4(tg, result) {
@@ -1967,6 +2186,16 @@ export function importRawBinary(bytes, filename = '') {
     t1Tag.proprietary_tag = classifyProprietaryTag(t1Tag);
     return t1Tag;
   }
+  // Reject Amiibo retail key files (80B unfixed-info/locked-secret, 160B key_retail.bin)
+  const keyFile = detectAmiiboKeyFile(bytes);
+  if (keyFile) {
+    throw new Error(`${keyFile.label} is a decryption key file, not an NFC tag dump (load it via amiibo_crypto.js)`);
+  }
+  // Detect concatenated multi-tag Amiibo bundles (e.g. 947x572B)
+  const bundle = detectMultiTagBundle(bytes);
+  if (bundle) {
+    throw new Error(`Multi-tag Amiibo bundle detected (${bundle.slotCount} x ${bundle.slotSize}B slots); use unpackAmiiboBundle() to extract individual tags`);
+  }
   // Type 2 (NTAG / Ultralight / NTAG I2C Plus) binary dump
   // Supports 532B truncated NTAG215, 572B NTAG215+32B NXP sig, 2048B NTAG I2C Plus 2K, 2080B NTAG I2C Plus 2K+32B sig
   let sigBytes = null;
@@ -2002,40 +2231,86 @@ export function importRawBinary(bytes, filename = '') {
     if (p <= 1) region = 'uid';
     else if (p === 2 || p === profile.dynLockPage) region = 'lock';
     else if (p === 3) region = 'cc';
+    else if (profile.isI2c && p >= 232 && p <= 239) region = 'registers';
+    else if (profile.isI2c && p >= 240 && p <= 255) region = 'sram';
     else if (p >= profile.userStart && p <= profile.userEnd) { region = 'user'; userChunks.push(d4); }
     else if (profile.isI2c && p >= 256) { region = 'user'; userChunks.push(d4); }
     pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''), region });
   }
-  const uid = dumpBytes.length >= 8 ? concatBytes(dumpBytes.slice(0, 3), dumpBytes.slice(4, 8)) : new Uint8Array(0);
+  const hdr = parseType2Header(dumpBytes);
+  const uid = hdr.uid;
   const allUserBytes = concatBytes(...userChunks);
-  const ndef = unwrapNdefTlv(allUserBytes);
+  const p3Bytes = pages[3] ? parseHex(pages[3].hex) : new Uint8Array(4);
+  const hasNdefCc = p3Bytes.length >= 4 && p3Bytes[0] === 0xE1;
+  const ndef = hasNdefCc ? unwrapNdefTlv(allUserBytes) : new Uint8Array(0);
   let signature = '';
+  let signature_status = 'not_present';
   let signature_verified = null;
   let signature_key_name = '';
   if (sigBytes && uid.length === 7) {
     signature = fmtHex(sigBytes);
-    try {
-      const v = verifyNxpOriginalitySignature(uid, sigBytes);
-      signature_verified = v.verified;
-      signature_key_name = v.keyName || '';
-    } catch {}
+    if (isBlankSignaturePadding(sigBytes)) {
+      signature_status = 'blank_padding';
+      signature_verified = null;
+    } else {
+      try {
+        const v = verifyNxpOriginalitySignature(uid, sigBytes);
+        signature_verified = v.verified;
+        signature_status = v.verified ? 'verified' : 'failed';
+        signature_key_name = v.keyName || '';
+      } catch {
+        signature_status = 'failed';
+        signature_verified = false;
+      }
+    }
   }
   const p2 = pages[2] ? parseHex(pages[2].hex) : new Uint8Array(4);
+  const dynLockBytes = profile.dynLockPage !== null && pages[profile.dynLockPage] ? parseHex(pages[profile.dynLockPage].hex) : null;
+  const staticLocked = Boolean(p2[2] || p2[3]);
+  const dynLocked = Boolean(dynLockBytes && (dynLockBytes[0] || dynLockBytes[1] || dynLockBytes[2]));
+  const locked = staticLocked || dynLocked;
   const cfg0 = profile.cfg0Page !== null && pages[profile.cfg0Page] ? parseHex(pages[profile.cfg0Page].hex) : null;
   const auth0 = cfg0 && cfg0.length >= 4 ? cfg0[3] : null;
   const t2Tag = {
     protocol: 'ISO14443-A', chip, family: 'type2',
+    header_layout: hdr.headerLayout, header_warnings: hdr.warnings,
     uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '00 44', sak: '0x00',
-    user_bytes: profile.userBytes, used_bytes: ndef.length, writable: !(p2[2] || p2[3]), locked: Boolean(p2[2] || p2[3]),
+    user_bytes: profile.userBytes, used_bytes: ndef.length, writable: !locked, locked,
     password_protected: auth0 !== null && auth0 < profile.totalPages, auth0,
-    signature, signature_verified, signature_key_name,
+    signature, signature_status, signature_verified, signature_key_name,
     cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
-    records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
-    security_card: null, hidden_data: detectHiddenTrailingData(allUserBytes), felica: null, ev1_counters: null, tamper_status: null,
-    proprietary_tag: null, timestamp: new Date().toISOString(),
+    records: hasNdefCc ? decodeRecords(ndef) : [], pages, sectors: [], desfire: null, emv: null,
+    security_card: null, hidden_data: hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
+    proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
   };
   t2Tag.proprietary_tag = classifyProprietaryTag(t2Tag);
+  t2Tag.credentials = extractTagCredentials(t2Tag);
   return t2Tag;
+}
+
+/**
+ * Unpack a concatenated multi-tag Amiibo bundle (e.g. 947x572B) into an array of Field532 tag objects.
+ */
+export function unpackAmiiboBundle(bytes, filename = '') {
+  const bundle = detectMultiTagBundle(bytes);
+  if (!bundle) {
+    throw new Error(`File "${filename || '(buffer)'}" is not a recognized multi-tag Amiibo bundle`);
+  }
+  const tags = [];
+  for (let i = 0; i < bundle.slotCount; i++) {
+    const offset = i * bundle.slotSize;
+    const slice = bytes.slice(offset, offset + bundle.slotSize);
+    const tag = importRawBinary(slice, `${filename}#${i}`);
+    tag.bundle_source = {
+      file: filename,
+      slot_index: i,
+      total_slots: bundle.slotCount,
+      slot_size_bytes: bundle.slotSize,
+      byte_offset: offset,
+    };
+    tags.push(tag);
+  }
+  return tags;
 }
 
 export function exportFlipperNfc(tag) {
@@ -2170,25 +2445,33 @@ export function importFlipperNfc(text) {
     if (p.page <= 1) region = 'uid';
     else if (p.page === 2 || p.page === profile.dynLockPage) region = 'lock';
     else if (p.page === 3) region = 'cc';
-    else if (p.page >= profile.userStart && p.page <= profile.userEnd) region = 'user';
+    else if (profile.isI2c && p.page >= 232 && p.page <= 239) region = 'registers';
+    else if (profile.isI2c && p.page >= 240 && p.page <= 255) region = 'sram';
+    else if ((p.page >= profile.userStart && p.page <= profile.userEnd) || (profile.isI2c && p.page >= 256)) region = 'user';
     return { ...p, region };
   });
   const userChunks = pages
-    .filter((p) => p.page >= profile.userStart && p.page <= profile.userEnd)
+    .filter((p) => p.region === 'user')
     .sort((a, b) => a.page - b.page)
     .map((p) => parseHex(p.hex));
   const allUserBytes = userChunks.length ? concatBytes(...userChunks) : new Uint8Array(0);
-  const ndef = userChunks.length ? unwrapNdefTlv(allUserBytes) : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
+  const p3Obj = pages.find((p) => p.page === 3);
+  const p3Bytes = p3Obj ? parseHex(p3Obj.hex) : new Uint8Array(0);
+  const hasNdefCc = p3Bytes.length >= 4 && p3Bytes[0] === 0xE1;
+  const ndef = userChunks.length
+    ? (hasNdefCc ? unwrapNdefTlv(allUserBytes) : new Uint8Array(0))
+    : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
   const flpTag = {
     protocol: 'ISO14443-A', chip: resolvedChip, family: pages.length ? 'type2' : 'type4',
     uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
-    password_protected: false, cc_hex: (pages.find((p) => p.page === 3) || {}).hex || '',
-    ndef_hex: fmtHex(ndef), records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
-    security_card: null, hidden_data: userChunks.length ? detectHiddenTrailingData(allUserBytes) : null, felica: null, ev1_counters: null, tamper_status: null,
-    proprietary_tag: null, timestamp: new Date().toISOString(),
+    password_protected: false, cc_hex: p3Obj ? p3Obj.hex : '',
+    ndef_hex: fmtHex(ndef), records: (hasNdefCc || !userChunks.length) ? decodeRecords(ndef) : [], pages, sectors: [], desfire: null, emv: null,
+    security_card: null, hidden_data: (userChunks.length && hasNdefCc) ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
+    proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
   };
   flpTag.proprietary_tag = classifyProprietaryTag(flpTag);
+  flpTag.credentials = extractTagCredentials(flpTag);
   return flpTag;
 }
 

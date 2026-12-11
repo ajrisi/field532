@@ -333,9 +333,9 @@ export function describeType2Byte(tag, pageNum, byteIdx = null) {
         pageTitle += ' - Amiibo Plaintext Character Head (ID Bytes 0-3)';
         pageDesc = `Plaintext 4-byte Amiibo Head (${prop.amiibo?.head_hex || ''}) readable without keys: Game Series, Character ID, Variant, and Figure Type.`;
         if (byteIdx === 0) { byteName = 'Game Series MSB'; byteDesc = `Game Series 0x${(prop.amiibo?.game_series ?? 0).toString(16).toUpperCase().padStart(3, '0')}.`; }
-        else if (byteIdx === 1) { byteName = 'Game Series LSB / Char MSB'; byteDesc = `Character ID 0x${(prop.amiibo?.character_id ?? 0).toString(16).toUpperCase().padStart(3, '0')}.`; }
+        else if (byteIdx === 1) { byteName = 'Game Series LSB / Char Sub-ID'; byteDesc = `Character ID 0x${(prop.amiibo?.character_id ?? 0).toString(16).toUpperCase().padStart(4, '0')} (Sub-ID 0x${(prop.amiibo?.character_sub_id ?? 0).toString(16).toUpperCase()}).`; }
         else if (byteIdx === 2) { byteName = 'Character Variant'; byteDesc = `Variant code 0x${(b ?? 0).toString(16).toUpperCase().padStart(2, '0')}.`; }
-        else if (byteIdx === 3) { byteName = 'Figure Type'; byteDesc = `${prop.amiibo?.figure_type_name || 'Unknown'} (0x00=Figure, 0x01=Card, 0x02=Yarn, 0x03=Band).`; }
+        else if (byteIdx === 3) { byteName = 'Figure Type'; byteDesc = `${prop.amiibo?.figure_type_name || 'Unknown'} (0x00=Figure, 0x01=Card, 0x02=Yarn, 0x03=Band, 0x04=Wooden Block/Tsumiki).`; }
       } else if (pageNum === 22) {
         pageTitle += ' - Amiibo Plaintext Model & Series Tail (ID Bytes 4-7)';
         pageDesc = `Plaintext 4-byte Amiibo Tail (${prop.amiibo?.tail_hex || ''}) readable without keys: Model Number, Series (${prop.amiibo?.series_name || ''}), and constant 0x02.`;

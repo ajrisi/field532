@@ -8,7 +8,8 @@ import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
-import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData } from '../js/tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
+import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiiboUid, deriveNtag215Password, computeBcc, parseDecryptedAmiibo, AMIIBO_APP_NAMES } from '../js/amiibo_crypto.js';
 import { CardEmulator } from '../js/emulator.js';
 import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
@@ -3880,5 +3881,159 @@ describe('Suite 22: Air-Gapped Gaming & Proprietary Tag Classifier + 532B/572B/5
     assert.ok(describeType2Byte(impKar, 232, 2).byteName.includes('SRAM_MIRROR_BLOCK'));
     assert.ok(describeType2Byte(impKar, 240, 0).title.includes('Warp Star'));
     assert.ok(describeType2Byte(impKar, 256, 0).title.includes('Sector 1'));
+  });
+});
+
+describe('Suite 23: Amiibo Forensics Fixes, NT3H I2C Headers, Bundles, Credentials & Amiibo Crypto Engine', () => {
+  it('rejects Amiibo retail key files and detects/unpacks multi-tag Amiibo bundles', () => {
+    const unfixed = new Uint8Array(80);
+    unfixed.set(new TextEncoder().encode('unfixed infos'), 0x10);
+    const locked = new Uint8Array(80);
+    locked.set(new TextEncoder().encode('locked secret'), 0x10);
+    const combined = concatBytes(unfixed, locked);
+
+    assert.equal(detectAmiiboKeyFile(unfixed)?.kind, 'amiibo_key_unfixed');
+    assert.equal(detectAmiiboKeyFile(locked)?.kind, 'amiibo_key_locked');
+    assert.equal(detectAmiiboKeyFile(combined)?.kind, 'amiibo_key_retail');
+    assert.throws(() => importRawBinary(unfixed, 'unfixed-info.bin'), /decryption key file/i);
+    assert.throws(() => importRawBinary(locked, 'locked-secret.bin'), /decryption key file/i);
+    assert.throws(() => importRawBinary(combined, 'key_retail.bin'), /decryption key file/i);
+
+    // Build a 2-slot 572B Amiibo bundle with blank 0xFF signature padding
+    const makeSlot = (uidBytes, headHex, tailHex) => {
+      const slot = new Uint8Array(572);
+      const { bcc0, bcc1 } = computeBcc(uidBytes);
+      slot.set([uidBytes[0], uidBytes[1], uidBytes[2], bcc0, uidBytes[3], uidBytes[4], uidBytes[5], uidBytes[6]], 0);
+      slot.set([bcc1, 0x48, 0x0F, 0xE0], 8);
+      slot.set(parseHex('F1 10 FF EE'), 12);
+      slot.set(parseHex(headHex), 21 * 4);
+      slot.set(parseHex(tailHex), 22 * 4);
+      slot.set(parseHex('01 00 0F BF'), 130 * 4); // Switch 2 era dyn lock
+      slot.set(parseHex('00 00 00 04'), 131 * 4);
+      const { pwd, pack } = deriveNtag215Password(uidBytes);
+      slot.set(pwd, 133 * 4);
+      slot.set(pack, 134 * 4);
+      slot.fill(0xFF, 540, 572); // blank padding
+      return slot;
+    };
+    const slot0 = makeSlot(parseHex('04 11 22 33 44 55 66'), '1F 03 01 04', '00 01 1C 02'); // My Mario (0x1C), Wooden Block (0x04)
+    const slot1 = makeSlot(parseHex('04 AA BB CC DD EE 01'), '00 00 00 03', '00 02 FF 02'); // Super Nintendo World (0xFF), Band (0x03)
+    const bundleBytes = concatBytes(slot0, slot1);
+
+    assert.deepEqual(detectMultiTagBundle(bundleBytes), { slotSize: 572, slotCount: 2 });
+    assert.throws(() => importRawBinary(bundleBytes, 'pack.bin'), /Multi-tag Amiibo bundle/i);
+
+    const unpacked = unpackAmiiboBundle(bundleBytes, 'pack.bin');
+    assert.equal(unpacked.length, 2);
+    assert.equal(unpacked[0].bundle_source.slot_index, 0);
+    assert.equal(unpacked[0].signature_status, 'blank_padding');
+    assert.equal(unpacked[0].signature_verified, null);
+    assert.equal(unpacked[0].proprietary_tag.amiibo.series_name, 'My Mario (Tsumiki)');
+    assert.equal(unpacked[0].proprietary_tag.amiibo.figure_type_name, 'Wooden Block (Tsumiki)');
+    assert.equal(unpacked[0].proprietary_tag.amiibo.game_series, 0x1F0);
+    assert.equal(unpacked[0].proprietary_tag.amiibo.character_id, 0x1F03);
+    assert.equal(unpacked[0].proprietary_tag.amiibo.character_sub_id, 0x03);
+    assert.equal(unpacked[0].proprietary_tag.amiibo.variant, 0x01);
+    assert.equal(unpacked[0].credentials.pwd_status, 'matches_derived');
+    assert.equal(unpacked[1].proprietary_tag.amiibo.series_name, 'Super Nintendo World');
+  });
+
+  it('extracts NT3H I2C Block-0 UIDs, flags corrupt BCCs, gates NDEF/hidden data on 0xE1 CC, and fixes I2C 2K regions/entropy', () => {
+    // 1. NT3H2211 Block-0 header (UID directly in bytes 0..6, SAK 0x00 at byte 7, ATQA 44 00 at bytes 8..9)
+    const kar = new Uint8Array(2048);
+    kar.set(parseHex('04 2A 35 2A AB 1F 90 00 44 00 0F E0 F1 10 FF EE'), 0);
+    for (let i = 16; i < 145 * 4; i++) kar[i] = (i * 73 + 19) & 0xFF; // high-entropy active payload
+    kar.set(parseHex('1F 03 01 00'), 21 * 4);
+    kar.set(parseHex('04 C4 1E 03'), 22 * 4);
+    kar.set(parseHex('01 00 FF 00'), 226 * 4);
+    kar.set(parseHex('00 00 00 04'), 227 * 4);
+    kar.set(parseHex('01 00 F8 48'), 232 * 4);
+    kar.set(parseHex('08 01 00 00'), 233 * 4);
+    kar.set(parseHex('02 00 71 B8'), 240 * 4);
+    const impKar = importRawBinary(kar, 'kirby_i2c.bin');
+    assert.equal(impKar.header_layout, 'nt3h_i2c_block0');
+    assert.equal(impKar.uid_compact, '042A352AAB1F90');
+    assert.equal(impKar.used_bytes, 0);
+    assert.equal(impKar.hidden_data.detected, false);
+    assert.equal(impKar.pages[232].region, 'registers');
+    assert.equal(impKar.pages[240].region, 'sram');
+    assert.ok(impKar.proprietary_tag.binary.shannonEntropy >= 6.5);
+    assert.equal(impKar.proprietary_tag.binary.asciiStrings.length, 0);
+
+    // 2. Corrupt BCC1 + non-NXP mfr byte (like Pikmin.bin)
+    const badHdr = new Uint8Array(540);
+    badHdr.set(parseHex('64 24 93 5B 2F DB F7 3E 58 48 0F E0 F1 10 FF EE'), 0);
+    badHdr.set(parseHex('03 05 FE 11 22 33 44 55'), 16); // incidental 0x03/0xFE inside Amiibo payload
+    const parsedBad = parseType2Header(badHdr);
+    assert.equal(parsedBad.headerLayout, 'corrupt_bcc');
+    assert.ok(parsedBad.warnings.some((w) => w.includes('BCC1')));
+    assert.ok(parsedBad.warnings.some((w) => w.includes('0x64')));
+    const impBad = importRawBinary(badHdr, 'pikmin_bad_bcc.bin');
+    assert.equal(impBad.header_layout, 'corrupt_bcc');
+    assert.equal(impBad.used_bytes, 0);
+    assert.equal(impBad.hidden_data.detected, false);
+  });
+
+  it('encrypts, decrypts, verifies, re-keys, and gates uninitialized Amiibo metadata in amiibo_crypto.js', () => {
+    // Build synthetic 160B test keyset (zero copyrighted keys)
+    const key160 = new Uint8Array(160);
+    for (let i = 0; i < 16; i++) { key160[i] = 0x10 + i; key160[80 + i] = 0x90 + i; }
+    key160.set(new TextEncoder().encode('unfixed infos'), 0x10);
+    key160[0x1F] = 14;
+    key160.set(new TextEncoder().encode('locked secret'), 80 + 0x10);
+    key160[80 + 0x1F] = 16;
+    for (let i = 0; i < 32; i++) { key160[0x30 + i] = (i * 7 + 3) & 0xFF; key160[80 + 0x30 + i] = (i * 11 + 5) & 0xFF; }
+
+    const keys = loadAmiiboKeys(key160);
+    assert.equal(keys.swapped, false);
+    // Swapped order auto-detection
+    const swappedKeys = loadAmiiboKeys(key160.slice(80, 160), key160.slice(0, 80));
+    assert.equal(swappedKeys.swapped, true);
+    assert.equal(swappedKeys.fingerprintSha256, keys.fingerprintSha256);
+
+    // 1. Factory-uninitialized tag with random non-zero bytes (writeCounter=0) must NOT parse garbage nicknames/AppIDs
+    const uidA = parseHex('04 12 34 56 78 9A BC');
+    const { bcc0, bcc1 } = computeBcc(uidA);
+    const plainUninit = new Uint8Array(540);
+    plainUninit[0x000] = bcc1;
+    plainUninit.set([0x48, 0x0F, 0xE0, 0xF1, 0x10, 0xFF, 0xEE], 0x001);
+    plainUninit[0x028] = 0xA5;
+    plainUninit[0x02C] = 0x92; // random garbage byte in flags when writeCounter === 0
+    for (let i = 0x038; i < 0x1B4; i++) plainUninit[i] = (i * 37 + 13) & 0xFF;
+    plainUninit.set([uidA[0], uidA[1], uidA[2], bcc0, uidA[3], uidA[4], uidA[5], uidA[6]], 0x1D4);
+    plainUninit.set(parseHex('02 82 00 01 01 D6 05 02'), 0x1DC);
+
+    const encUninit = encryptAmiibo(plainUninit, keys);
+    const decUninit = decryptAmiibo(encUninit.tag540, keys);
+    assert.equal(decUninit.verified, true);
+    assert.equal(decUninit.parsed.usageState, 'factory_uninitialized');
+    assert.equal(decUninit.parsed.isInitialized, false);
+    assert.equal(decUninit.parsed.hasAppData, false);
+    assert.equal(decUninit.parsed.nickname, '');
+    assert.equal(decUninit.parsed.appIdHex, '');
+
+    // 2. App-data-only tag (flags=0x20, writeCounter=1, App ID 0x00188B00 Mario Sports Superstars)
+    const plainAppOnly = plainUninit.slice();
+    plainAppOnly[0x02A] = 1; // writeCounter = 1
+    plainAppOnly[0x02C] = 0x20; // hasAppData only, no owner/Mii
+    plainAppOnly.set(parseHex('00 18 8B 00'), 0x0B6);
+    const parsedAppOnly = parseDecryptedAmiibo(plainAppOnly);
+    assert.equal(parsedAppOnly.usageState, 'app_data_no_owner');
+    assert.equal(parsedAppOnly.nickname, '');
+    assert.equal(parsedAppOnly.appIdHex, '00188B00');
+    assert.equal(parsedAppOnly.appName, 'Mario Sports Superstars');
+    assert.equal(AMIIBO_APP_NAMES['00188B00'], 'Mario Sports Superstars');
+
+    // 3. Re-key to a new UID and verify tamper detection
+    const uidB = parseHex('04 FE DC BA 98 76 54');
+    const rekeyed = rekeyAmiiboUid(encUninit.tag540, uidB, keys);
+    const verRekeyed = verifyAmiibo(rekeyed.tag540, keys);
+    assert.equal(verRekeyed.verified, true);
+    assert.equal(verRekeyed.uidHex, '04 FE DC BA 98 76 54');
+    assert.equal(verRekeyed.passwordMatchesDerived, true);
+
+    const tampered = rekeyed.tag540.slice();
+    tampered[0x0B0] ^= 0x01;
+    assert.equal(verifyAmiibo(tampered, keys).verified, false);
   });
 });
