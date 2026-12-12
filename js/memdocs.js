@@ -1315,7 +1315,143 @@ function describeBPrimeByte(tag, pageNum, byteIdx = null) {
   };
 }
 
+function resolveType5Blocks(tag) {
+  if (Array.isArray(tag?.pages) && tag.pages.length > 0) return tag.pages;
+  const iso = tag?.iso15693;
+  if (!iso || !iso.data_hex) return [];
+  const raw = parseHex(iso.data_hex);
+  if (!raw.length) return [];
+  const blkSize = Math.max(1, Number(iso.block_size) || 4);
+  const secBytes = iso.security_status_hex ? parseHex(iso.security_status_hex) : new Uint8Array(0);
+  const out = [];
+  const total = Math.ceil(raw.length / blkSize);
+  for (let i = 0; i < total; i++) {
+    const slice = raw.subarray(i * blkSize, Math.min((i + 1) * blkSize, raw.length));
+    const hex = Array.from(slice, (v) => v.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+    out.push({
+      page: i,
+      hex,
+      locked: i < secBytes.length ? secBytes[i] !== 0 : Boolean(tag?.locked),
+    });
+  }
+  return out;
+}
+
+function describeType5Byte(tag, blockNum, byteIdx = null) {
+  const pages = resolveType5Blocks(tag);
+  const po = pages.find((p) => p.page === blockNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  const b0Row = pages.find((p) => p.page === 0);
+  const b0Bytes = b0Row && b0Row.hex && !b0Row.hex.includes('--') ? parseHex(b0Row.hex) : null;
+  const hasValidCc = Boolean(b0Bytes && b0Bytes.length >= 4 && (b0Bytes[0] === 0xE1 || b0Bytes[0] === 0xE2));
+  const isExtendedCc = Boolean(hasValidCc && b0Bytes[2] === 0x00);
+  const ccBlockCount = hasValidCc ? (isExtendedCc ? 2 : 1) : 0;
+
+  let title = `Type 5 Block ${blockNum} (${hex2(blockNum)})`;
+  let pageDesc = '';
+  let byteName = byteIdx !== null ? `Byte ${byteIdx}` : 'Full Block (4 bytes)';
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  let bits = [];
+
+  if (hasValidCc && blockNum === 0) {
+    title += ` - NFC Forum Type 5 Capability Container (${isExtendedCc ? '8B Extended CC, Part 1' : '4-Byte CC'})`;
+    pageDesc = 'NFC Forum Type 5 Tag Capability Container (ISO/IEC 15693 Block 0): declares NDEF magic (0xE1/0xE2), mapping version, read/write access conditions, NDEF area size (MLEN * 8 bytes), and optional command support flags.';
+    if (byteIdx === 0) {
+      byteName = 'CC0 (Type 5 NDEF Magic Number)';
+      byteDesc = b === 0xE1
+        ? '0xE1 = Valid NFC Forum Type 5 NDEF Capability Container (1-byte block addressing).'
+        : (b === 0xE2
+            ? '0xE2 = Valid NFC Forum Type 5 NDEF Capability Container (2-byte extended block addressing for >256 blocks).'
+            : `${hex2(b ?? 0)} = Non-NDEF or unformatted Block 0 byte 0 (expected 0xE1 or 0xE2).`);
+    } else if (byteIdx === 1 && b !== null) {
+      const maj = (b >>> 6) & 0x03;
+      const min = (b >>> 4) & 0x03;
+      const rdAcc = (b >>> 2) & 0x03;
+      const wrAcc = b & 0x03;
+      byteName = 'CC1 (Mapping Version & R/W Access Conditions)';
+      byteDesc = `Type 5 Mapping Version ${maj}.${min}; Read Access = ${rdAcc === 0 ? 'Unrestricted (00b)' : `Restricted (${rdAcc.toString(2).padStart(2, '0')}b)`}; Write Access = ${wrAcc === 0 ? 'Unrestricted (00b)' : (wrAcc === 3 ? 'Read-Only / Prohibited (11b)' : `Proprietary (${wrAcc.toString(2).padStart(2, '0')}b)`)}.`;
+      bits = makeBitRows(b, [
+        { hi: 7, lo: 6, name: 'VER_MAJOR', explain: (v) => `Type 5 Mapping Major Version = ${v}` },
+        { hi: 5, lo: 4, name: 'VER_MINOR', explain: (v) => `Type 5 Mapping Minor Version = ${v}` },
+        { hi: 3, lo: 2, name: 'READ_ACC', explain: (v) => v === 0 ? '00b = Always unrestricted read access' : `${v.toString(2).padStart(2, '0')}b = Proprietary / password-protected read` },
+        { hi: 1, lo: 0, name: 'WRITE_ACC', explain: (v) => v === 0 ? '00b = Unrestricted write access' : (v === 3 ? '11b = Write prohibited (Read-Only)' : `${v.toString(2).padStart(2, '0')}b = Password / proprietary write`) },
+      ]);
+    } else if (byteIdx === 2 && b !== null) {
+      byteName = 'CC2 (MLEN - NDEF Memory Length / 8)';
+      byteDesc = b === 0x00
+        ? '0x00 = Extended 8-byte Capability Container active; 16-bit MLEN is stored in Block 1 Bytes 2..3.'
+        : `${b} * 8 = ${b * 8} bytes allocated for the Type 5 NDEF TLV area.`;
+    } else if (byteIdx === 3 && b !== null) {
+      byteName = 'CC3 (Type 5 Feature & Command Support Flags)';
+      byteDesc = 'Indicates optional ISO/IEC 15693 / Type 5 commands supported by this vicinity IC.';
+      bits = makeBitRows(b, [
+        { hi: 7, lo: 5, name: 'RFU', explain: (v) => `Reserved (${v})` },
+        { bit: 4, name: 'SPECIAL_FRAME', zero: '0 = Standard WRITE_SINGLE_BLOCK timing', one: '1 = Option flag / Special Frame required for writes & locks' },
+        { bit: 3, name: 'LOCK_BLOCK', zero: '0 = LOCK_SINGLE_BLOCK (0x22) not supported', one: '1 = LOCK_SINGLE_BLOCK (0x22) permanent OTP lock supported' },
+        { hi: 2, lo: 1, name: 'RFU_LOW', explain: (v) => `Reserved (${v})` },
+        { bit: 0, name: 'MBREAD', zero: '0 = Single-block reads only (0x20)', one: '1 = READ_MULTIPLE_BLOCKS (0x23) supported' },
+      ]);
+    }
+  } else if (hasValidCc && isExtendedCc && blockNum === 1) {
+    const extMlen = bytes && bytes.length >= 4 ? ((bytes[2] << 8) | bytes[3]) : 0;
+    title += ' - NFC Forum Type 5 Extended Capability Container (Bytes 4..7)';
+    pageDesc = `Second 4-byte block of 8-byte Type 5 Capability Container: Bytes 0..1 reserved (0x00), Bytes 2..3 store 16-bit big-endian MLEN (${extMlen} * 8 = ${extMlen * 8} bytes).`;
+    if (byteIdx === 2 || byteIdx === 3) {
+      byteName = `Extended MLEN[${byteIdx - 2}] (16-bit BE)`;
+      byteDesc = `Extended NDEF area capacity = ${extMlen * 8} bytes (MLEN = ${extMlen}).`;
+    } else if (byteIdx !== null) {
+      byteName = `CC Reserved Byte ${4 + byteIdx}`;
+      byteDesc = 'Reserved byte in 8-byte Extended Type 5 Capability Container (0x00).';
+    }
+  } else {
+    // Decode Type 5 NDEF TLV user area starting at ccBlockCount
+    const userStartBlk = ccBlockCount;
+    const chunks = [];
+    for (const p of pages) {
+      if (p.page >= userStartBlk && p.hex && !p.hex.includes('--')) {
+        chunks.push(parseHex(p.hex));
+      }
+    }
+    const userStream = chunks.length ? concatBytes(...chunks) : null;
+    const stride = bytes ? bytes.length : 4;
+    const userOff = (blockNum - userStartBlk) * stride + (byteIdx ?? 0);
+    const loc = (userStream && byteIdx !== null && blockNum >= userStartBlk)
+      ? locateTlvAndNdefByte(userStream, userOff)
+      : null;
+    const ndefDoc = loc ? describeLocatedNdefByte(loc, b, tag) : null;
+    if (ndefDoc) {
+      title += ` - ${ndefDoc.titleSuffix}`;
+      pageDesc = ndefDoc.pageDesc;
+      byteName = `${ndefDoc.byteName} (User +${userOff})`;
+      byteDesc = ndefDoc.byteDesc;
+      bits = ndefDoc.bits || [];
+    } else {
+      title += ' - ISO 15693 / Type 5 User Memory Block';
+      pageDesc = `4-byte vicinity EEPROM block (card byte offset ${blockNum * 4}..${blockNum * 4 + 3})${po && po.locked ? ' · Permanently OTP Write-Locked' : ''}.`;
+      if (byteIdx !== null) {
+        byteName = `Block ${blockNum} Byte ${byteIdx} (User +${Math.max(0, userOff)})`;
+      }
+    }
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: byteIdx !== null ? `Blk ${blockNum} +${byteIdx}` : `Blk ${blockNum} (4B)`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits,
+  };
+}
+
 export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
+  if (tag?.family === 'type5') {
+    return describeType5Byte(tag, pageNum, byteIdx);
+  }
   if (tag?.family === 'type1') {
     return describeTopazType1Byte(tag, pageNum, byteIdx);
   }
@@ -2684,6 +2820,17 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
 
 export function describeType2PageRole(tag, pageNum, fallbackRegion = 'user') {
   if (!tag) return fallbackRegion;
+  if (tag.family === 'type5') {
+    const blks = resolveType5Blocks(tag);
+    const b0 = blks.find((p) => p.page === 0);
+    const b0Bytes = b0 && b0.hex && !b0.hex.includes('--') ? parseHex(b0.hex) : null;
+    const hasCc = Boolean(b0Bytes && b0Bytes.length >= 4 && (b0Bytes[0] === 0xE1 || b0Bytes[0] === 0xE2));
+    if (hasCc && pageNum === 0) return 'cc · Type 5 CC';
+    if (hasCc && b0Bytes[2] === 0x00 && pageNum === 1) return 'cc · Ext MLEN';
+    const cur = blks.find((p) => p.page === pageNum);
+    if (cur && cur.locked) return 'lock · 15693 OTP';
+    return 'user · 15693 Blk';
+  }
   if (tag.family === 'type1') {
     if (pageNum === 0) return 'HR0/1 + UID';
     if (pageNum === 1) return 'UID2..3';
@@ -3388,9 +3535,81 @@ export function buildStructuredMemorySections(tag) {
     return sections;
   }
 
+  // --- TYPE 5 (ISO/IEC 15693 / ICODE SLIX Vicinity Dump) ---
+  if (tag.family === 'type5') {
+    const uidBytes = parseHex(tag.uid_compact || tag.uid || '');
+    const iso = tag.iso15693 || {};
+    if (uidBytes.length === 8) {
+      const metaParts = [];
+      if (iso.dsfid) metaParts.push(`DSFID 0x${iso.dsfid}`);
+      if (iso.afi) metaParts.push(`AFI 0x${iso.afi}`);
+      if (iso.ic_reference) metaParts.push(`IC Ref 0x${iso.ic_reference}`);
+      sections.push({
+        id: 't5_uid',
+        platform: 'type5',
+        title: 'ISO/IEC 15693 · 64-Bit Vicinity Inventory UID',
+        badge: metaParts.length ? metaParts.join(' · ') : '8 bytes (E0..)',
+        badgeClass: 'pill-blue',
+        badgeTip: '64-bit ISO/IEC 15693 unique identifier: 0xE0 vicinity allocation header + ISO 7816-6 IC Manufacturer code + 48-bit chip type & serial number.',
+        subtitle: 'Byte 0 = 0xE0 vicinity magic; Byte 1 = ISO/IEC 7816-6 IC Manufacturer (0x04 NXP, 0x02 STMicro, 0x07/0x16 TI); Bytes 2..7 = IC product code & unique serial.',
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(uidBytes, {
+          stride: 8,
+          labelFn: () => '64b UID',
+          rowClassFn: () => 'reg-uid',
+          roleFn: () => 'ISO 15693 UID',
+          roleTipFn: () => 'Factory-lasered 64-bit ISO/IEC 15693 inventory identifier',
+          byteMetaFn: (off) => ({
+            cssClass: off === 0 ? 'byte-t4-nlen' : (off === 1 ? 'byte-sdm-ctr' : 'byte-sdm-picc'),
+            tip: off === 0 ? 'UID[0]: 0xE0 ISO 15693 header' : (off === 1 ? 'UID[1]: IC Manufacturer Code' : `UID[${off}]: Serial byte`),
+          }),
+        }),
+      });
+    }
+    const blks = resolveType5Blocks(tag);
+    if (blks.length > 0) {
+      const rows = [];
+      blks.forEach((blk, idx) => {
+        const bSlice = parseHex(blk.hex || '');
+        if (!bSlice.length) return;
+        const role = describeType2PageRole(tag, blk.page, 'user');
+        const isCc = role.startsWith('cc');
+        const built = chunkBytesIntoRows(bSlice, {
+          stride: Math.max(4, bSlice.length),
+          labelFn: () => `Blk ${String(blk.page).padStart(2, '0')} (0x${blk.page.toString(16).toUpperCase().padStart(2, '0')})`,
+          rowClassFn: () => isCc ? 'reg-cc' : (blk.locked ? 'reg-lock' : ''),
+          roleFn: () => role,
+          roleTipFn: () => `ISO/IEC 15693 Block ${blk.page} (${bSlice.length} bytes)${blk.locked ? ' · Permanently OTP Locked' : ''}`,
+          byteMetaFn: (off) => ({
+            cssClass: isCc ? 'byte-t4-nlen' : '',
+            tip: `Block ${blk.page} Byte +${off}`,
+          }),
+        });
+        built[0].rowIdx = rows.length;
+        built[0].blockNum = blk.page;
+        rows.push(built[0]);
+      });
+      if (rows.length) {
+        sections.push({
+          id: 't5_blocks',
+          platform: 'type5',
+          title: `${tag.chip || 'ISO/IEC 15693 (Type 5)'} · Vicinity Memory Blocks`,
+          badge: `${rows.length} block(s) (${tag.user_bytes || 0}B)`,
+          badgeClass: tag.locked ? 'pill-amber' : 'pill-green',
+          badgeTip: 'NFC Forum Type 5 / ISO 15693 vicinity EEPROM blocks: Block 0 Capability Container (0xE1/0xE2) followed by NDEF TLV user blocks.',
+          subtitle: 'Hover or click any block byte to decode the Type 5 Capability Container (CC0..CC3) and NDEF TLV record fields.',
+          sdmSpans: [],
+          rows,
+        });
+      }
+    }
+    return sections;
+  }
+
   // --- TYPE 4 (ISO 14443-4 / DESFire NDEF / NTAG 424 DNA) ---
   const isType4Candidate = tag.family === 'type4' || tag.family === 'desfire' || Boolean(tag.desfire) || Boolean(tag.security_card);
-  if (!isType4Candidate) return [];
+  const isLayer3Candidate = tag.family === 'iso14443_3b' || tag.family === 'iso14443_3a' || Boolean(tag.atqb_hex);
+  if (!isType4Candidate && !isLayer3Candidate) return [];
 
   const ccBytes = tag.cc_hex ? parseHex(tag.cc_hex) : new Uint8Array(0);
   const ndefBytes = tag.ndef_hex ? parseHex(tag.ndef_hex) : new Uint8Array(0);
@@ -3713,6 +3932,112 @@ export function buildStructuredMemorySections(tag) {
           });
         }
       }
+    }
+  }
+
+  // --- Layer-3 ISO/IEC 14443-3B Answer To Request Type B (ATQB + ATTRIB) ---
+  if (!sections.length && (tag.family === 'iso14443_3b' || tag.atqb_hex)) {
+    const atqb = tag.atqb_hex ? parseHex(tag.atqb_hex) : new Uint8Array(0);
+    if (atqb.length > 0) {
+      sections.push({
+        id: 't3b_atqb',
+        platform: 'layer3',
+        title: 'ISO/IEC 14443-3B · Answer To Request Type B (ATQB)',
+        badge: `${atqb.length} bytes`,
+        badgeClass: 'pill-blue',
+        badgeTip: '12-byte ISO/IEC 14443-3B ATQB: 0x50 header + 4-byte PUPI + 4-byte Application Data + 3-byte Protocol_Info.',
+        subtitle: 'Byte 0 = 0x50 response marker; Bytes 1..4 = 4B PUPI; Bytes 5..8 = Application Data (AFI, CRC_B, #Apps); Bytes 9..11 = Protocol_Info (Bit Rates, Max Frame Size, Protocol Type, FWI, ADC, FO).',
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(atqb, {
+          stride: 12,
+          labelFn: () => 'ATQB',
+          rowClassFn: () => 'reg-uid',
+          roleFn: () => '14443-3B ATQB',
+          roleTipFn: () => 'ISO/IEC 14443-3B Answer To Request Type B',
+          byteMetaFn: (off) => ({
+            cssClass: off === 0 ? 'byte-t4-nlen' : (off <= 4 ? 'byte-sdm-picc' : (off <= 8 ? 'byte-sdm-ctr' : 'byte-sdm-mac')),
+            tip: `ATQB[${off}]`,
+          }),
+        }),
+      });
+    }
+    const attrib = tag.attrib_hex ? parseHex(tag.attrib_hex) : new Uint8Array(0);
+    if (attrib.length > 0) {
+      sections.push({
+        id: 't3b_attrib',
+        platform: 'layer3',
+        title: 'ISO/IEC 14443-3B · Answer To ATTRIB Response',
+        badge: `${attrib.length} byte${attrib.length === 1 ? '' : 's'}`,
+        badgeClass: 'pill-purple',
+        badgeTip: 'PICC response to ATTRIB selection command: Byte 0 bits 7:4 = MBLI (Maximum Buffer Length Index), bits 3:0 = CID.',
+        subtitle: 'Byte 0 encodes MBLI (bits 7:4) and assigned logical Card Identifier CID (bits 3:0), followed by optional Higher-Layer Response bytes.',
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(attrib, {
+          stride: 16,
+          labelFn: (_, s) => `ATTRIB +${s}`,
+          rowClassFn: () => 'reg-config',
+          roleFn: () => 'ATTRIB Resp',
+          roleTipFn: () => 'ISO/IEC 14443-3B ATTRIB response',
+          byteMetaFn: (off) => ({ cssClass: 'byte-t4-nlen', tip: `ATTRIB[${off}]` }),
+        }),
+      });
+    }
+  }
+
+  // --- Layer-3 ISO/IEC 14443-3A Anti-Collision & Select Registers (ATQA + SAK + UID + ATS) ---
+  if (!sections.length && tag.family === 'iso14443_3a') {
+    const atqaBytes = tag.atqa ? parseHex(tag.atqa) : new Uint8Array(0);
+    const sakVal = tag.sak ? parseInt(String(tag.sak).replace(/^0x/i, ''), 16) : null;
+    const uidBytes = parseHex(tag.uid_compact || tag.uid || '');
+    const hdrBytes = concatBytes(
+      atqaBytes.length === 2 ? atqaBytes : new Uint8Array([0x00, 0x04]),
+      new Uint8Array([Number.isFinite(sakVal) ? (sakVal & 0xFF) : 0x00]),
+      uidBytes,
+    );
+    if (hdrBytes.length > 0) {
+      sections.push({
+        id: 't3a_anticoll',
+        platform: 'layer3',
+        uidLen: uidBytes.length,
+        title: 'ISO/IEC 14443-3A · Anti-Collision & Select Registers (ATQA + SAK + UID)',
+        badge: `${hdrBytes.length} bytes`,
+        badgeClass: 'pill-blue',
+        badgeTip: 'Layer-3 ISO/IEC 14443-3A activation registers: 2-byte ATQA + 1-byte SAK + 4/7/10-byte UID.',
+        subtitle: `Bytes 0..1 = ATQA (${tag.atqa || '-'}); Byte 2 = SAK (${tag.sak || '-'}); Bytes 3..${2 + uidBytes.length} = ${uidBytes.length}-byte UID (${tag.uid || '-'}).`,
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(hdrBytes, {
+          stride: 16,
+          labelFn: () => '14443-3A',
+          rowClassFn: () => 'reg-uid',
+          roleFn: () => 'ATQA+SAK+UID',
+          roleTipFn: () => 'ISO/IEC 14443-3A anti-collision & select response bytes',
+          byteMetaFn: (off) => ({
+            cssClass: off < 2 ? 'byte-t4-nlen' : (off === 2 ? 'byte-sdm-ctr' : 'byte-sdm-picc'),
+            tip: off < 2 ? `ATQA[${off}]` : (off === 2 ? 'SAK' : `UID[${off - 3}]`),
+          }),
+        }),
+      });
+    }
+    const atsBytes = tag.ats_hex ? parseHex(tag.ats_hex) : new Uint8Array(0);
+    if (atsBytes.length > 0) {
+      sections.push({
+        id: 't3a_ats',
+        platform: 'layer3',
+        title: 'ISO/IEC 14443-4A · Answer To Select (ATS)',
+        badge: `${atsBytes.length} bytes`,
+        badgeClass: 'pill-purple',
+        badgeTip: 'ISO/IEC 14443-4A RATS response: TL length byte, T0 format byte (TA1/TB1/TC1 presence & FSCI), interface bytes, and historical bytes.',
+        subtitle: 'Returned in response to RATS (0xE0): defines maximum frame size (FSCI), bit-rate divisors (TA1), FWI/SFGI timing (TB1), CID/NAD support (TC1), and historical bytes.',
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(atsBytes, {
+          stride: 16,
+          labelFn: () => 'ATS',
+          rowClassFn: () => 'reg-config',
+          roleFn: () => 'RATS -> ATS',
+          roleTipFn: () => 'ISO/IEC 14443-4A Answer To Select',
+          byteMetaFn: (off) => ({ cssClass: off <= 1 ? 'byte-t4-nlen' : '', tip: `ATS[${off}]` }),
+        }),
+      });
     }
   }
 
@@ -4219,6 +4544,178 @@ export function describeStructuredMemoryByte(tag, sectionId, rowIdx = 0, byteIdx
           byteDesc = `${pkt.annotation} · Hex ${hex2(b)} · ASCII ${asciiChar(b)}.`;
         }
       }
+    }
+  }
+
+  // 12a. ISO/IEC 15693 (NFC Forum Type 5) 64-Bit Vicinity UID & Block Inspector
+  else if (sec.id === 't5_uid' && hasByte) {
+    offsetBadge = `UID[${absOff}]`;
+    const mfg15693 = {
+      0x01: 'Motorola (0x01)',
+      0x02: 'STMicroelectronics (0x02 - ST25TV / LRi)',
+      0x04: 'NXP Semiconductors (0x04 - ICODE SLI / SLIX / SLIX2 / DNA)',
+      0x05: 'Infineon Technologies (0x05)',
+      0x07: 'Texas Instruments (0x07 - Tag-it HF-I)',
+      0x08: 'Fujitsu (0x08)',
+      0x16: 'EM Microelectronic (0x16)',
+    };
+    if (absOff === 0) {
+      byteName = 'ISO/IEC 15693 UID MSB (0xE0 Allocation Header)';
+      byteDesc = b === 0xE0
+        ? '0xE0 = Mandatory ISO/IEC 15693-3 Vicinity Card allocation class header byte (bits 63:56).'
+        : `Non-standard ISO 15693 MSB ${hex2(b)} (standard vicinity ICs use 0xE0).`;
+    } else if (absOff === 1) {
+      byteName = 'IC Manufacturer Code (ISO/IEC 7816-6)';
+      byteDesc = mfg15693[b] ? `${mfg15693[b]}.` : `ISO/IEC 7816-6 IC Manufacturer ID ${hex2(b)}.`;
+    } else if (absOff === 2) {
+      const uAll = parseHex(tag.uid_compact || tag.uid || '');
+      const nxpTypes = { 0x01: 'ICODE SLI / SLIX (0x01)', 0x02: 'ICODE SLI-S / SLIX-S (0x02)', 0x03: 'ICODE SLI-L / SLIX-L (0x03)' };
+      byteName = 'IC Type / Product Family Byte (Bits 47:40)';
+      byteDesc = (uAll[1] === 0x04 && nxpTypes[b]) ? `NXP ${nxpTypes[b]}.` : `Manufacturer-defined IC family / wafer byte ${hex2(b)}.`;
+    } else {
+      byteName = `Vicinity Serial Number Byte [${absOff - 2}/5]`;
+      byteDesc = `Factory-lasered 40-bit unique die serial byte (${hex2(b)}).`;
+    }
+  } else if (sec.id === 't5_blocks') {
+    return describeType5Byte(tag, row.blockNum ?? rowIdx, byteIdx);
+  }
+
+  // 12b. ISO/IEC 14443-3B ATQB (12-Byte Answer To Request Type B) & ATTRIB
+  else if (sec.id === 't3b_atqb' && hasByte) {
+    const fsciTable = [16, 24, 32, 40, 48, 64, 96, 128, 256];
+    offsetBadge = `ATQB[${absOff}]`;
+    if (absOff === 0) {
+      byteName = 'ATQB Header Byte (0x50)';
+      byteDesc = b === 0x50 ? '0x50 = Standard ISO/IEC 14443-3B ATQB start-of-response identifier.' : `Non-standard ATQB start byte ${hex2(b)} (expected 0x50).`;
+    } else if (absOff >= 1 && absOff <= 4) {
+      byteName = `PUPI[${absOff - 1}] (Pseudo-Unique PICC Identifier)`;
+      byteDesc = `Byte ${absOff - 1}/3 of 4-byte Type-B anti-collision identifier (${tag.uid || '-'}), fixed or randomly generated per RF power-up.`;
+    } else if (absOff === 5) {
+      byteName = 'AppData[0] - AFI (Application Family Identifier)';
+      byteDesc = b === 0x00 ? '0x00 = All application families / general multi-purpose card.' : `AFI ${hex2(b)} (high nibble = family 0x${((b >>> 4) & 0x0F).toString(16).toUpperCase()}, low nibble = sub-family 0x${(b & 0x0F).toString(16).toUpperCase()}).`;
+    } else if (absOff === 6 || absOff === 7) {
+      byteName = `AppData[${absOff - 5}] - CRC_B(AID)[${absOff - 6}]`;
+      byteDesc = 'ISO/IEC 14443-3B 16-bit CRC_B digest identifying the primary application AID on the PICC.';
+    } else if (absOff === 8) {
+      byteName = 'AppData[3] - Number of Applications';
+      byteDesc = `Total applications matching AFI = ${(b >>> 4) & 0x0F} (upper nibble) / ${b & 0x0F} total on PICC.`;
+    } else if (absOff === 9) {
+      byteName = 'Protocol_Info[0] - Bit_Rate_Capability';
+      byteDesc = 'Declares supported Type-B high bit rates (212 / 424 / 848 kbps) in both PCD->PICC and PICC->PCD directions.';
+      bits = makeBitRows(b, [
+        { bit: 7, name: 'SAME_D', zero: '0 = Asymmetric bit rates allowed', one: '1 = Same bit rate required in both directions' },
+        { bit: 6, name: 'PICC_848K', zero: '848 kbps PICC->PCD not supported', one: '848 kbps (DS=8) PICC->PCD supported' },
+        { bit: 5, name: 'PICC_424K', zero: '424 kbps PICC->PCD not supported', one: '424 kbps (DS=4) PICC->PCD supported' },
+        { bit: 4, name: 'PICC_212K', zero: '212 kbps PICC->PCD not supported', one: '212 kbps (DS=2) PICC->PCD supported' },
+        { bit: 3, name: 'RFU', zero: '0 (Reserved)', one: '1 (Reserved)' },
+        { bit: 2, name: 'PCD_848K', zero: '848 kbps PCD->PICC not supported', one: '848 kbps (DR=8) PCD->PICC supported' },
+        { bit: 1, name: 'PCD_424K', zero: '424 kbps PCD->PICC not supported', one: '424 kbps (DR=4) PCD->PICC supported' },
+        { bit: 0, name: 'PCD_212K', zero: '212 kbps PCD->PICC not supported', one: '212 kbps (DR=2) PCD->PICC supported' },
+      ]);
+    } else if (absOff === 10) {
+      const mfsCode = (b >>> 4) & 0x0F;
+      const mfsBytes = fsciTable[mfsCode] || 256;
+      const pType = b & 0x0F;
+      byteName = 'Protocol_Info[1] - Max_Frame_Size & Protocol_Type';
+      byteDesc = `Maximum frame size PICC can receive = ${mfsBytes} bytes (code ${mfsCode}); Protocol_Type = 0x${pType.toString(16).toUpperCase()} (${(pType & 0x01) ? 'ISO/IEC 14443-4 ISO-DEP compliant' : 'Layer-3 non-ISO-DEP'}).`;
+      bits = makeBitRows(b, [
+        { hi: 7, lo: 4, name: 'MAX_FRAME', explain: (v) => `Code ${v} -> ${fsciTable[v] || 256} bytes maximum RX frame` },
+        { hi: 3, lo: 0, name: 'PROT_TYPE', explain: (v) => (v & 1) ? `0x${v.toString(16).toUpperCase()} = PICC compliant with ISO/IEC 14443-4` : `0x${v.toString(16).toUpperCase()} = PICC not compliant with ISO/IEC 14443-4` },
+      ]);
+    } else if (absOff === 11) {
+      const fwi = (b >>> 4) & 0x0F;
+      const fwtMs = ((256 * 16 / 13560000) * (1 << fwi) * 1000).toFixed(2);
+      byteName = 'Protocol_Info[2] - FWI, ADC & Frame Options (FO)';
+      byteDesc = `Frame Waiting Time Integer FWI = ${fwi} (FWT = ${fwtMs} ms); NAD = ${(b & 0x02) ? 'Supported' : 'No'}; CID = ${(b & 0x01) ? 'Supported' : 'No'}.`;
+      bits = makeBitRows(b, [
+        { hi: 7, lo: 4, name: 'FWI', explain: (v) => `FWI ${v} -> Frame Waiting Time ~${((256 * 16 / 13560000) * (1 << v) * 1000).toFixed(2)} ms` },
+        { hi: 3, lo: 2, name: 'ADC', explain: (v) => v === 1 ? '01b = AppData coded per ISO/IEC 14443-3B CRC_B(AID)' : `0x${v.toString(16)} = Proprietary AppData coding` },
+        { bit: 1, name: 'FO_NAD', zero: '0 = Node Address (NAD) not supported', one: '1 = Node Address (NAD) supported' },
+        { bit: 0, name: 'FO_CID', zero: '0 = Card Identifier (CID) not supported', one: '1 = Card Identifier (CID) supported' },
+      ]);
+    }
+  } else if (sec.id === 't3b_attrib' && hasByte) {
+    offsetBadge = `ATTRIB[${absOff}]`;
+    if (absOff === 0) {
+      byteName = 'ATTRIB Answer Byte 0 (MBLI | CID)';
+      byteDesc = `Maximum Buffer Length Index MBLI = ${(b >>> 4) & 0x0F}; Logical Card Identifier CID = ${b & 0x0F}.`;
+      bits = makeBitRows(b, [
+        { hi: 7, lo: 4, name: 'MBLI', explain: (v) => v === 0 ? '0 = PICC provides no internal buffer limit hint' : `MBLI = ${v}` },
+        { hi: 3, lo: 0, name: 'CID', explain: (v) => `Assigned logical CID = ${v}` },
+      ]);
+    } else {
+      byteName = `Higher-Layer Response Byte +${absOff - 1}`;
+    }
+  }
+
+  // 13. ISO/IEC 14443-3A Anti-Collision & Select Registers (ATQA + SAK + UID + ATS)
+  else if (sec.id === 't3a_anticoll' && hasByte) {
+    if (absOff === 0 || absOff === 1) {
+      offsetBadge = `ATQA[${absOff}]`;
+      if (absOff === 0) {
+        byteName = 'ATQA[0] (Proprietary Coding / Upper Byte)';
+        byteDesc = 'Upper byte of 16-bit Answer To Request Type A (bits 11:8 encode proprietary coding such as 0x0C for Type 1 Jewel/Topaz).';
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 4, name: 'RFU', explain: (v) => `Reserved (${v})` },
+          { hi: 3, lo: 0, name: 'PROP_CODING', explain: (v) => v === 0x0C ? '0xC = Innovision / NFC Forum Type 1 (Topaz/Jewel)' : `Proprietary coding nibble 0x${v.toString(16).toUpperCase()}` },
+        ]);
+      } else {
+        const uidSzNames = ['Single (4-byte UID)', 'Double (7-byte UID)', 'Triple (10-byte UID)', 'RFU'];
+        byteName = 'ATQA[1] (UID Size & Bit-Frame Anticollision)';
+        byteDesc = `UID size = ${uidSzNames[(b >>> 6) & 0x03]}; Bit-frame anticollision mask = 0x${(b & 0x1F).toString(16).toUpperCase().padStart(2, '0')}.`;
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 6, name: 'UID_SIZE', explain: (v) => uidSzNames[v] },
+          { bit: 5, name: 'RFU', zero: '0 (Standard)', one: '1 (Reserved)' },
+          { hi: 4, lo: 0, name: 'BIT_ANTICOLL', explain: (v) => v ? `Bit-frame anticollision supported (0x${v.toString(16).toUpperCase()})` : 'No bit-frame anticollision (e.g. Type 1 Topaz)' },
+        ]);
+      }
+    } else if (absOff === 2) {
+      offsetBadge = 'SAK';
+      byteName = `SAK (Select Acknowledge, ${hex2(b)})`;
+      byteDesc = `Final cascade Select Acknowledge byte classifying higher-layer protocol compliance.`;
+      bits = makeBitRows(b, [
+        { bit: 6, name: 'ISO18092_DEP', zero: '0 = Not NFCIP-1 NFC-DEP compliant', one: '1 = ISO/IEC 18092 (NFC-DEP P2P) transport supported' },
+        { bit: 5, name: 'ISO14443_4', zero: '0 = Not ISO/IEC 14443-4 compliant (Layer-3 / Type 2 / Classic)', one: '1 = ISO/IEC 14443-4 (ISO-DEP / Type 4) transport supported' },
+        { bit: 3, name: 'MIFARE_1K_PLUS', zero: '0', one: '1 = MIFARE Classic 1K / Plus family bit set' },
+        { bit: 2, name: 'UID_INCOMPLETE', zero: '0 = Complete UID cascaded', one: '1 = UID not complete (more cascade levels follow)' },
+      ]);
+    } else {
+      const uIdx = absOff - 3;
+      offsetBadge = `UID[${uIdx}]`;
+      if (uIdx === 0) {
+        const mfgNames = {
+          0x02: 'STMicroelectronics (0x02)',
+          0x04: 'NXP Semiconductors (0x04)',
+          0x05: 'Infineon Technologies (0x05)',
+          0x08: 'Random / Dynamically Generated UID (0x08)',
+          0x16: 'Texas Instruments (0x16)',
+          0x2A: 'Fudan Microelectronics (0x2A / FM11RF)',
+        };
+        byteName = (sec.uidLen >= 7 || b === 0x08) ? 'UID0 (ISO/IEC 7816-6 IC Manufacturer / Random ID)' : 'UID0 (4-Byte NUID / Serial Byte 0)';
+        byteDesc = mfgNames[b] ? `${mfgNames[b]}.` : `Serial / manufacturer byte ${hex2(b)}.`;
+      } else {
+        byteName = `UID[${uIdx}] (Serial Number Byte ${uIdx})`;
+        byteDesc = `Byte ${uIdx} of ${sec.uidLen}-byte ISO 14443-3A UID (${tag.uid || '-'}).`;
+      }
+    }
+  } else if (sec.id === 't3a_ats' && hasByte) {
+    const fsciTable = [16, 24, 32, 40, 48, 64, 96, 128, 256];
+    offsetBadge = `ATS[${absOff}]`;
+    if (absOff === 0) {
+      byteName = 'ATS TL (Total Length Byte)';
+      byteDesc = `ATS total byte length (including TL, excluding 2-byte CRC_A) = ${b} bytes.`;
+    } else if (absOff === 1) {
+      byteName = 'ATS T0 (Format Byte: Interface Presence & FSCI)';
+      byteDesc = `TA1=${(b & 0x10) ? 'Present' : 'Absent'}, TB1=${(b & 0x20) ? 'Present' : 'Absent'}, TC1=${(b & 0x40) ? 'Present' : 'Absent'}; Max frame size = ${fsciTable[b & 0x0F] || 256} bytes (FSCI=${b & 0x0F}).`;
+      bits = makeBitRows(b, [
+        { bit: 6, name: 'TC1_PRESENT', zero: '0 = TC1 omitted', one: '1 = TC1 (NAD/CID support) follows' },
+        { bit: 5, name: 'TB1_PRESENT', zero: '0 = TB1 omitted', one: '1 = TB1 (FWI/SFGI timing) follows' },
+        { bit: 4, name: 'TA1_PRESENT', zero: '0 = TA1 omitted', one: '1 = TA1 (bit-rate divisors DS/DR) follows' },
+        { hi: 3, lo: 0, name: 'FSCI', explain: (v) => `FSCI ${v} -> ${fsciTable[v] || 256} bytes maximum frame size` },
+      ]);
+    } else {
+      byteName = `ATS Interface / Historical Byte +${absOff}`;
+      byteDesc = `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.`;
     }
   }
 

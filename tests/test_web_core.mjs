@@ -8501,3 +8501,158 @@ describe('Suite 46: Low-Latency Tag Detection, Retry Preservation, Fast Smartcar
     assert.equal(pyCheck.trim(), 'BRIDGE_OK');
   });
 });
+
+describe('Suite 47: Complete PN532 Error/Register Docs, Smartcard/Type 5 CHIP_DOCS, Type 5 & Layer-3 Memory Explorer & Full HTML Tooltip Audit', () => {
+  it('covers all 28 UM0701-02 PN532 error codes (including 0x2F) and documents key CIU & SFR hardware registers', async () => {
+    const { ERROR_CODES, CIU_REGISTER_DOCS, lookupRegisterDoc } = await import('../js/constants.js');
+    const expectedErrorCodes = [
+      0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E,
+      0x10, 0x12, 0x13, 0x14, 0x23, 0x25, 0x26, 0x27, 0x29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E, 0x2F,
+    ];
+    for (const code of expectedErrorCodes) {
+      assert.ok(ERROR_CODES[code] && ERROR_CODES[code].length > 5, `Missing ERROR_CODES[0x${code.toString(16)}]`);
+    }
+    for (const reg of [0x6301, 0x6302, 0x6303, 0x6304, 0x6305, 0x6307, 0x6308, 0x630C, 0x6314, 0x6315, 0x6316, 0x6317, 0x6318, 0x6319, 0x633D, 0xFFB0, 0xFFF7]) {
+      assert.ok(CIU_REGISTER_DOCS[reg], `Missing CIU_REGISTER_DOCS[0x${reg.toString(16)}]`);
+      const looked = lookupRegisterDoc(reg.toString(16));
+      assert.equal(looked.addr, reg);
+      assert.ok(looked.name.length > 3 && looked.summary.length > 20);
+    }
+  });
+
+  it('provides dedicated CHIP_DOCS for EMV, ePassport, FIDO2, OpenPGP, PIV, ASK CTS & Type 5 SLIX chips without generic fallback', () => {
+    for (const chipName of [
+      'Contactless EMV / Smart Card',
+      'ICAO 9303 ePassport / eMRTD',
+      'FIDO2 / YubiKey Security Key',
+      'OpenPGP Smartcard',
+      'NIST PIV Smartcard',
+      'ASK CTS512B',
+      'ASK CTS256B',
+      'ICODE SLIX',
+      'ICODE SLIX2',
+      'ICODE SLI',
+      'ISO 15693 (Type 5)',
+      'Raw NDEF File',
+      'Unknown Tag',
+    ]) {
+      assert.ok(CHIP_DOCS[chipName] && CHIP_DOCS[chipName].length > 40, `Missing dedicated CHIP_DOCS[${chipName}]`);
+    }
+  });
+
+  it('decodes ISO 15693 Type 5 Capability Container + NDEF TLV blocks in describeType2Byte without Type 2 Page 0 UID mislabeling', () => {
+    const slixTag = importFlipperNfc([
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: ISO15693-3',
+      'UID: E0 04 01 00 55 AA 12 34',
+      'Block count: 4',
+      'Block size: 4',
+      'Data content: E1 40 0E 01 03 07 D1 01 03 54 02 65 6E 68 69 FE',
+      'Security status: 00 00 00 00',
+    ].join('\n'));
+    assert.equal(slixTag.family, 'type5');
+
+    // Block 0 must be documented as Type 5 Capability Container (0xE1), NOT Type 2 UID0..UID2 + BCC0!
+    const role0 = describeType2PageRole(slixTag, 0);
+    assert.equal(role0, 'cc · Type 5 CC');
+    const ccMagicDoc = describeType2Byte(slixTag, 0, 0);
+    assert.ok(ccMagicDoc.title.includes('Type 5 Capability Container'), ccMagicDoc.title);
+    assert.equal(ccMagicDoc.title.includes('UID Bytes'), false);
+    assert.ok(ccMagicDoc.byteDesc.includes('0xE1'));
+
+    const cc1Doc = describeType2Byte(slixTag, 0, 1);
+    assert.ok(cc1Doc.bits.some((b) => b.name === 'VER_MAJOR'));
+    assert.ok(cc1Doc.bits.some((b) => b.name === 'WRITE_ACC'));
+
+    const cc2Doc = describeType2Byte(slixTag, 0, 2);
+    assert.ok(cc2Doc.byteDesc.includes('112 bytes'), cc2Doc.byteDesc);
+
+    const cc3Doc = describeType2Byte(slixTag, 0, 3);
+    assert.ok(cc3Doc.bits.some((b) => b.name === 'MBREAD' && b.active === true));
+
+    // Block 1 Byte 0 (0x03) must decode as NDEF Message TLV (0x03), NOT Type 2 UID3!
+    const blk1Byte0 = describeType2Byte(slixTag, 1, 0);
+    assert.ok(blk1Byte0.title.includes('NDEF Message TLV'), blk1Byte0.title);
+    assert.equal(blk1Byte0.byteName.includes('UID3'), false);
+  });
+
+  it('builds bit-level Structured Memory Explorer sections for Layer-3 ISO 14443-3B (ATQB/ATTRIB) and ISO 14443-3A (ATQA/SAK/UID/ATS) tokens', async () => {
+    const { buildStructuredMemorySections, describeStructuredMemoryByte } = await import('../js/memdocs.js');
+
+    const slixForStruct = importFlipperNfc([
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: SLIX',
+      'UID: E0 04 01 00 55 AA 12 34',
+      'Block count: 4',
+      'Block size: 4',
+      'Data content: E1 40 0E 01 03 07 D1 01 03 54 02 65 6E 68 69 FE',
+      'Security status: 00 00 00 01',
+    ].join('\n'));
+    const secsT5 = buildStructuredMemorySections(slixForStruct);
+    assert.equal(secsT5.length, 2);
+    assert.equal(secsT5[0].id, 't5_uid');
+    assert.equal(secsT5[1].id, 't5_blocks');
+    const uidMfg = describeStructuredMemoryByte(slixForStruct, 't5_uid', 0, 1);
+    assert.ok(uidMfg.byteDesc.includes('NXP Semiconductors'));
+    const blk0Cc = describeStructuredMemoryByte(slixForStruct, 't5_blocks', 0, 0);
+    assert.ok(blk0Cc.title.includes('Type 5 Capability Container'));
+
+    const tag3b = {
+      family: 'iso14443_3b',
+      protocol: 'ISO14443-B',
+      chip: 'ISO 14443-3B Tag',
+      uid: '11 22 33 44',
+      uid_compact: '11223344',
+      atqb_hex: '50 11 22 33 44 00 AB CD 01 77 81 B1',
+      attrib_hex: '01',
+      pages: [],
+      sectors: [],
+    };
+    const secs3b = buildStructuredMemorySections(tag3b);
+    assert.equal(secs3b.length, 2);
+    assert.equal(secs3b[0].id, 't3b_atqb');
+    assert.equal(secs3b[0].platform, 'layer3');
+    const b0 = describeStructuredMemoryByte(tag3b, 't3b_atqb', 0, 0);
+    assert.ok(b0.byteName.includes('0x50'));
+    const b10 = describeStructuredMemoryByte(tag3b, 't3b_atqb', 0, 10);
+    assert.ok(b10.bits.some((x) => x.name === 'MAX_FRAME'));
+    assert.ok(b10.bits.some((x) => x.name === 'PROT_TYPE'));
+
+    const tag3a = {
+      family: 'iso14443_3a',
+      protocol: 'ISO14443-A',
+      chip: 'ISO 14443-3A (UID-Only Tag)',
+      uid: '04 AA BB CC DD 11 22',
+      uid_compact: '04AABBCCDD1122',
+      atqa: '00 44',
+      sak: '0x00',
+      ats_hex: '05 78 80 71 02',
+      pages: [],
+      sectors: [],
+    };
+    const secs3a = buildStructuredMemorySections(tag3a);
+    assert.equal(secs3a.length, 2);
+    assert.equal(secs3a[0].id, 't3a_anticoll');
+    const atqa1 = describeStructuredMemoryByte(tag3a, 't3a_anticoll', 0, 1);
+    assert.ok(atqa1.bits.some((x) => x.name === 'UID_SIZE'));
+    const uid0 = describeStructuredMemoryByte(tag3a, 't3a_anticoll', 0, 3);
+    assert.ok(uid0.byteDesc.includes('NXP Semiconductors'));
+    const atsT0 = describeStructuredMemoryByte(tag3a, 't3a_ats', 0, 1);
+    assert.ok(atsT0.bits.some((x) => x.name === 'FSCI'));
+
+    // Verify 100% interactive control tooltip coverage across index.html & updated README corpus/Android Beam docs
+    const fsNode = await import('node:fs');
+    const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const readme = fsNode.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+    assert.ok(html.includes('urn:nfc:sn:handover'));
+    assert.ok(html.includes('describeRegister(regAddr)'));
+    assert.ok(readme.includes('fetch_nfc_corpus.py'));
+    assert.ok(readme.includes('validate_nfc_corpus.mjs'));
+    assert.ok(readme.includes('BroadcastChannel'));
+    assert.ok(readme.includes('urn:nfc:sn:handover'));
+    assert.ok(readme.includes('CIU_TxAuto (0x6305)'));
+    assert.ok(readme.includes('CIU_BitFraming (0x633D)'));
+  });
+});

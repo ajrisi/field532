@@ -117,7 +117,52 @@ export const ERROR_CODES = {
   0x2C: 'NFCID3 initiator/target mismatch in DEP 212/424 kbps',
   0x2D: 'Over-current event detected',
   0x2E: 'NAD missing in DEP frame',
+  0x2F: 'ISO/IEC 14443-3B / Initiator or NAD context invalid',
 };
+
+// PN532 Contactless Interface Unit (CIU 0x6301..0x633D) & 80C51 SFR Register Reference (NXP PN532 C106 §8.6.23 & UM0701-02)
+export const CIU_REGISTER_DOCS = {
+  0x6301: { name: 'CIU_Command', summary: 'Starts and stops CIU transceiver execution (0x00=Idle, 0x03=Transceive, 0x0E=MFAuthent, 0x0F=SoftReset).' },
+  0x6302: { name: 'CIU_TxMode', summary: 'Controls TX bit rate (bits 6:4: 000=106k, 001=212k, 010=424k, 011=848k), TxCRCEn (bit 7), and modulation framing (bits 1:0: 00=ISO14443A Miller, 10=FeliCa, 11=ISO14443B NRZ).' },
+  0x6303: { name: 'CIU_RxMode', summary: 'Controls RX bit rate (bits 6:4), RxCRCEn (bit 7), RxNoErr (bit 3), RxMultiple (bit 2), and RX framing (bits 1:0: 00=ISO14443A Manchester, 10=FeliCa, 11=ISO14443B BPSK).' },
+  0x6304: { name: 'CIU_TxControl', summary: 'Controls antenna driver pins TX1RFEn (bit 0), TX2RFEn (bit 1), InvTx2RFOn (bit 7), and differential vs single-ended carrier drive.' },
+  0x6305: { name: 'CIU_TxAuto', summary: 'Controls automatic RF field switching (AutoRFOFF bit 7, Force100ASK bit 6 for ISO 14443-A 100% ASK vs 0 for Type-B 10% ASK, AutoWakeUp bit 5, InitialRFOn bit 2).' },
+  0x6306: { name: 'CIU_TxSel', summary: 'Selects internal signal sources routed to the TX1/TX2 modulation driver and MFIN/MFOUT test pins.' },
+  0x6307: { name: 'CIU_Status1', summary: 'Live RF & FIFO status flags: CRCOk (bit 6), CRCReady (bit 5), IRq (bit 4), TRunning (bit 3), RFOnDet (bit 2 external 13.56 MHz carrier detector), HiAlert (bit 1), LoAlert (bit 0).' },
+  0x6308: { name: 'CIU_Status2', summary: 'Transceiver state machine (bits 2:0 ModemState), MFCrypto1On (bit 3 active MIFARE Classic Crypto1 cipher), and TempSensClear (bit 7).' },
+  0x6309: { name: 'CIU_FIFOData', summary: '64-byte CIU transmit/receive FIFO data port.' },
+  0x630A: { name: 'CIU_FIFOLevel', summary: 'Number of bytes currently buffered in the 64-byte CIU FIFO (bits 6:0); writing bit 7=1 flushes the FIFO immediately.' },
+  0x630C: { name: 'CIU_Control', summary: 'Miscellaneous CIU control: TStopNow (bit 7), TStartNow (bit 6), WrNFCIDtoFIFO (bit 5), Initiator (bit 4: 1=Initiator/Reader, 0=Target/Card), RxLastBits (bits 2:0).' },
+  0x630D: { name: 'CIU_BitFraming_Coll', summary: 'Bit-oriented framing / collision mirror depending on CIU page mapping (use 0x633D CIU_BitFraming for TxLastBits[2:0] and RxAlign[6:4]).' },
+  0x6314: { name: 'CIU_Mode', summary: 'General transceiver mode flags including MSBFirst CRC endianness (bit 7), TxWaitRF (bit 5), PolSIGIN (bit 3), and CRC preset selection (bits 1:0: 01=6363h Type A, 11=FFFFh Type B).' },
+  0x6315: { name: 'CIU_TxASK', summary: 'Transmit ASK modulation override (Force100ASK bit 6: 1=100% ASK Modified Miller for Type A, 0=10% ASK NRZ for Type B / PicoPass / ST25TB).' },
+  0x6316: { name: 'CIU_RFCfg', summary: 'Receiver gain & RF level detector sensitivity: RxGain bits 6:4 (0x00=18dB, 0x10=23dB, 0x20=18dB, 0x30=23dB, 0x40=33dB default, 0x50=38dB, 0x60=43dB, 0x70=48dB max) and RFLevelAmp bit 7.' },
+  0x6317: { name: 'CIU_GsNOn', summary: 'Conductance of the antenna N-driver when the RF carrier is ON: CWGsNOn (bits 7:4) and ModGsNOn (bits 3:0).' },
+  0x6318: { name: 'CIU_CWGsP', summary: 'Conductance of the antenna P-driver during unmodulated continuous-wave carrier (6-bit value 0x00..0x3F; scales 13.56 MHz TX field strength).' },
+  0x6319: { name: 'CIU_ModGsP', summary: 'Conductance of the antenna P-driver during 10% ASK modulation pulses (6-bit value 0x00..0x3F; sets Type-B / FeliCa modulation index).' },
+  0x631A: { name: 'CIU_TMode', summary: 'Internal CIU timer auto-start (TAuto bit 7), gating (TGated bits 6:5), auto-restart (TAutoRestart bit 4), and upper 4 bits of 12-bit TPrescaler.' },
+  0x631B: { name: 'CIU_TPrescaler', summary: 'Lower 8 bits of the 12-bit internal CIU timer prescaler.' },
+  0x6326: { name: 'CIU_RxThreshold', summary: 'Receiver bit-decoder thresholds: MinLevel (bits 7:4 minimum signal strength) and CollLevel (bits 2:0 bit-collision threshold).' },
+  0x6327: { name: 'CIU_Demod', summary: 'Demodulator settings: AddIQ (bits 7:6 I/Q channel selection), FixIQ (bit 5), TPrescalEven (bit 4), TauRcv (bits 3:2), and TauSync (bits 1:0).' },
+  0x6338: { name: 'CIU_Version', summary: 'Read-only PN532 hardware CIU silicon revision byte.' },
+  0x633D: { name: 'CIU_BitFraming', summary: 'Sub-byte bit framing: StartSend (bit 7), RxAlign (bits 6:4 bit offset of first received bit), and TxLastBits (bits 2:0: 7 for short REQA 0x26 / WUPA 0x52 / Gen1a 0x40, 0 or 8 for full bytes).' },
+  0xFFB0: { name: 'SFR_P3', summary: '80C51 Special Function Register Port 3 latch (P30..P35 3.3V GPIO lines).' },
+  0xFFF7: { name: 'SFR_P7', summary: '80C51 Special Function Register Port 7 latch (P71/P72 3.3V GPIO lines, routed to J1-4 MISO / J1-3 SCK on NULLLAB PCBs).' },
+};
+
+export function lookupRegisterDoc(addrInput) {
+  const num = typeof addrInput === 'number'
+    ? addrInput
+    : parseInt(String(addrInput || '').trim().replace(/^0x/i, ''), 16);
+  if (!Number.isFinite(num)) return null;
+  const info = CIU_REGISTER_DOCS[num & 0xFFFF];
+  if (!info) return null;
+  return {
+    addr: num & 0xFFFF,
+    addrHex: `0x${(num & 0xFFFF).toString(16).toUpperCase().padStart(4, '0')}`,
+    ...info,
+  };
+}
 
 export const BAUD_RATE_CODES = {
   9600: 0x00,

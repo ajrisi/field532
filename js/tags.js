@@ -6374,16 +6374,16 @@ export function importFlipperNfc(text) {
       iso15LockDsfid = line.slice(11).trim().toLowerCase() === 'true';
     } else if (line.startsWith('Lock AFI:')) {
       iso15LockAfi = line.slice(9).trim().toLowerCase() === 'true';
-    } else if (line.startsWith('Block Count:')) {
+    } else if (/^Block Count:/i.test(line)) {
       const parsedCnt = Number(line.slice(12).trim());
       if (Number.isFinite(parsedCnt) && parsedCnt >= 0) iso15BlockCountDeclared = parsedCnt;
-    } else if (line.startsWith('Block Size:')) {
+    } else if (/^Block Size:/i.test(line)) {
       const parsedSz = parseInt(line.slice(11).trim(), 16);
       if (Number.isFinite(parsedSz) && parsedSz > 0) iso15BlockSize = parsedSz;
-    } else if (line.startsWith('Data Content:')) {
+    } else if (/^Data Content:/i.test(line)) {
       const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(13), { allowUnknown: true });
       if (hasKnownByte && bytes.length) iso15DataBytes = bytes;
-    } else if (line.startsWith('Security Status:')) {
+    } else if (/^Security Status:/i.test(line)) {
       const { bytes } = parseFlipperHexTokens(line.slice(16), { allowUnknown: true });
       if (bytes.length) iso15SecurityBytes = bytes;
     } else if (line.startsWith('Capabilities:')) {

@@ -4,7 +4,7 @@ import {
   URI_PREFIXES, TERMINAL_PRESETS, COMMAND_NAMES,
   CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_TG_GET_DATA, CMD_TG_SET_DATA,
   CMD_IN_RELEASE, CMD_IN_DESELECT, CMD_IN_SELECT,
-  BOARD_PROFILES, decodeDipSwitchI0I1,
+  BOARD_PROFILES, CIU_REGISTER_DOCS, lookupRegisterDoc, decodeDipSwitchI0I1,
   fmtHex, parseHex, errorName, sleep,
 } from './constants.js';
 import { InteractionLog } from './logger.js';
@@ -666,6 +666,12 @@ window.pn532App = function () {
           document.querySelectorAll('label[title] > input[type="checkbox"]').forEach((cb) => {
             if (!cb.getAttribute('title')) cb.setAttribute('title', cb.parentElement.getAttribute('title'));
           });
+          document.querySelectorAll('label[title]').forEach((lbl) => {
+            const sib = lbl.nextElementSibling;
+            if (sib && ['INPUT', 'SELECT', 'TEXTAREA'].includes(sib.tagName) && !sib.getAttribute('title')) {
+              sib.setAttribute('title', lbl.getAttribute('title'));
+            }
+          });
         };
         setTimeout(propagateTips, 0);
       }
@@ -1226,7 +1232,7 @@ window.pn532App = function () {
             tag.security_card.seos?.fciHex || '',
           ].join(':')
         : '';
-      const key = `${tag.uid_compact || ''}|${tag.family || ''}|${tag.cc_hex || ''}|${tag.ndef_hex || ''}|${fsHex}|${dfSig}|${scSig}|${tag.felica?.attribute_block_hex || ''}|${tag.felica?.ndef_blocks?.length || 0}|${svcCount}|${lastSvcLen}`;
+      const key = `${tag.uid_compact || ''}|${tag.family || ''}|${tag.atqa || ''}|${tag.sak || ''}|${tag.ats_hex || ''}|${tag.atqb_hex || ''}|${tag.attrib_hex || ''}|${tag.iso15693?.data_hex || ''}|${tag.iso15693?.security_status_hex || ''}|${tag.cc_hex || ''}|${tag.ndef_hex || ''}|${fsHex}|${dfSig}|${scSig}|${tag.felica?.attribute_block_hex || ''}|${tag.felica?.ndef_blocks?.length || 0}|${svcCount}|${lastSvcLen}`;
       if (this._structuredCacheKey !== key) {
         this._structuredCacheKey = key;
         this._structuredCacheSections = buildStructuredMemorySections(tag);
@@ -1250,6 +1256,8 @@ window.pn532App = function () {
       if (secs[0].platform === 'type3') return 'type3';
       if (secs[0].platform === 'p2p_snep') return 'p2p_snep';
       if (secs[0].platform === 'rf_trace') return 'rf_trace';
+      if (secs[0].platform === 'layer3') return 'layer3';
+      if (secs[0].platform === 'type5') return 'type5';
       return 'type4';
     },
 
@@ -1704,7 +1712,11 @@ window.pn532App = function () {
       if (!tag) return '';
       const c = String(tag.chip || '');
       if (c && CHIP_DOCS[c]) return CHIP_DOCS[c];
+      if (tag.security_card && tag.security_card.fido2) {
+        return `${c}: ${CHIP_DOCS['FIDO2 / YubiKey Security Key']}`;
+      }
       if (tag.family === 'rf_trace' || c.startsWith('RF Trace:')) return TAG_FAMILY_DOCS.rf_trace;
+      if (tag.family === 'type5' || c.includes('SLIX') || c.includes('15693')) return CHIP_DOCS['ISO 15693 (Type 5)'] || TAG_FAMILY_DOCS.type5;
       if (c.startsWith('MIFARE DESFire EV3')) return CHIP_DOCS['MIFARE DESFire EV3'] || TAG_FAMILY_DOCS.desfire;
       if (c.startsWith('MIFARE DESFire EV2')) return CHIP_DOCS['MIFARE DESFire EV2'] || TAG_FAMILY_DOCS.desfire;
       if (c.startsWith('MIFARE DESFire EV1')) return CHIP_DOCS['MIFARE DESFire EV1'] || TAG_FAMILY_DOCS.desfire;
@@ -1713,6 +1725,7 @@ window.pn532App = function () {
       if (c.startsWith('MIFARE Plus')) {
         return 'NXP MIFARE Plus (SL0 / SL1 / SL2 / SL3, ISO 14443-A / ISO 14443-4A, 2KB or 4KB): Drop-in Crypto1-to-AES-128 migration smartcard audited across Security Levels SL0-SL3.';
       }
+      if (c.startsWith('ASK CTS')) return CHIP_DOCS['ASK CTS C-Ticket'] || TAG_FAMILY_DOCS.cts;
       if (c.startsWith('HID iCLASS') || c.startsWith('HID PicoPass')) return TAG_FAMILY_DOCS.picopass;
       if (c.startsWith('ST25TB') || c.startsWith('SRI')) return TAG_FAMILY_DOCS.st25tb;
       if (c.startsWith('Innovatron ISO 14443-B')) return TAG_FAMILY_DOCS.b_prime;
@@ -4825,6 +4838,11 @@ window.pn532App = function () {
       catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
+    describeRegister(addrInput) {
+      const doc = lookupRegisterDoc(addrInput);
+      if (doc) return `${doc.addrHex} (${doc.name}): ${doc.summary}`;
+      return '16-bit PN532 CIU (0x6301..0x633D) or 80C51 SFR (0xFFxx) register address in hex (e.g. 6302=CIU_TxMode, 6303=CIU_RxMode, 6305=CIU_TxAuto, 6307=CIU_Status1, 6316=CIU_RFCfg, 6318=CIU_CWGsP, 633D=CIU_BitFraming).';
+    },
     async readReg() {
       if (!this.connected || this.busy) return;
       await this._stopEmuIfRunning();
@@ -4833,7 +4851,9 @@ window.pn532App = function () {
         const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
         const vals = await driver.readRegister([a]);
         this.regVal = (vals[a] ?? 0).toString(16).toUpperCase().padStart(2, '0');
-        this.hwResult = `Register 0x${a.toString(16).toUpperCase()} = 0x${this.regVal}`;
+        const doc = lookupRegisterDoc(a);
+        const namePart = doc ? ` (${doc.name})` : '';
+        this.hwResult = `Register 0x${a.toString(16).toUpperCase().padStart(4, '0')}${namePart} = 0x${this.regVal}${doc ? ` - ${doc.summary}` : ''}`;
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -4841,13 +4861,15 @@ window.pn532App = function () {
       if (!this.connected || this.busy) return;
       const a = parseInt(this.regAddr.replace(/^0x/i, ''), 16);
       const v = parseInt(this.regVal.replace(/^0x/i, ''), 16);
-      const msg = `WARNING: Writing PN532 hardware register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}.\n\nWriting invalid CIU or SFR registers can hang the PN532 until power-cycled or put the RF transmitter out of spec. Continue?`;
+      const doc = lookupRegisterDoc(a);
+      const namePart = doc ? ` (${doc.name})` : '';
+      const msg = `WARNING: Writing PN532 hardware register 0x${a.toString(16).toUpperCase().padStart(4, '0')}${namePart} = 0x${v.toString(16).toUpperCase().padStart(2, '0')}.\n\nWriting invalid CIU or SFR registers can hang the PN532 until power-cycled or put the RF transmitter out of spec. Continue?`;
       if (!window.confirm(msg)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
         await driver.writeRegister([[a, v]]);
-        this.hwResult = `Wrote Register 0x${a.toString(16).toUpperCase()} = 0x${v.toString(16).toUpperCase()}`;
+        this.hwResult = `Wrote Register 0x${a.toString(16).toUpperCase().padStart(4, '0')}${namePart} = 0x${v.toString(16).toUpperCase().padStart(2, '0')}`;
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
