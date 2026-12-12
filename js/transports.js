@@ -10,6 +10,7 @@ import {
   CMD_TG_INIT_AS_TARGET, CMD_TG_GET_DATA, CMD_TG_SET_DATA, CMD_TG_GET_TARGET_STATUS,
   MIFARE_CMD_READ, MIFARE_CMD_UL_WRITE, NTAG_CMD_GET_VERSION, NTAG_CMD_FAST_READ,
   NTAG_CMD_PWD_AUTH, NTAG_CMD_READ_CNT, NTAG_CMD_READ_SIG,
+  BOARD_PROFILES, detectBoardProfile,
   concatBytes, equalBytes, parseHex, fmtHexCompact,
 } from './constants.js';
 import { buildPn532Frame, parsePn532Frame } from './pn532.js';
@@ -84,6 +85,9 @@ export class WebSerialTransport extends BufferedTransport {
     this._reader = null;
     this._writer = null;
     this._readLoopPromise = null;
+    this.usbInfo = { vid: '', pid: '' };
+    this.boardProfile = { ...BOARD_PROFILES.generic };
+    this.baudRate = 115200;
   }
 
   static isSupported() {
@@ -101,9 +105,14 @@ export class WebSerialTransport extends BufferedTransport {
       await serialPort.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none' });
     }
     const info = typeof serialPort.getInfo === 'function' ? serialPort.getInfo() : {};
-    const vid = info.usbVendorId ? info.usbVendorId.toString(16).padStart(4, '0') : '';
-    const pid = info.usbProductId ? info.usbProductId.toString(16).padStart(4, '0') : '';
-    this.label = vid ? `Web Serial (${vid}:${pid})` : 'Web Serial';
+    const vid = info.usbVendorId ? info.usbVendorId.toString(16).toLowerCase().padStart(4, '0') : '';
+    const pid = info.usbProductId ? info.usbProductId.toString(16).toLowerCase().padStart(4, '0') : '';
+    this.usbInfo = { vid, pid };
+    this.boardProfile = detectBoardProfile({ vid, pid });
+    this.baudRate = Number(baudrate) || 115200;
+    this.label = this.boardProfile.isNulllab
+      ? `Web Serial (NULLLAB CH343P · ${vid}:${pid})`
+      : (vid ? `Web Serial (${vid}:${pid})` : 'Web Serial');
     this._writer = serialPort.writable.getWriter();
     this._reader = serialPort.readable.getReader();
     this.connected = true;
@@ -139,6 +148,7 @@ export class WebSerialTransport extends BufferedTransport {
     this._writer = null;
     try { await port.close(); } catch {}
     await port.open({ baudRate: Number(baudrate), dataBits: 8, stopBits: 1, parity: 'none' });
+    this.baudRate = Number(baudrate);
     this._writer = port.writable.getWriter();
     this._reader = port.readable.getReader();
     this.connected = true;
@@ -165,6 +175,9 @@ export class PythonBridgeTransport extends BufferedTransport {
     super('Python Serial Bridge');
     this.baseUrl = baseUrl;
     this._es = null;
+    this.usbInfo = { vid: '', pid: '' };
+    this.boardProfile = { ...BOARD_PROFILES.generic };
+    this.baudRate = 115200;
   }
 
   static async probe(baseUrl = '') {
@@ -185,7 +198,12 @@ export class PythonBridgeTransport extends BufferedTransport {
     });
     const data = await r.json();
     if (!r.ok || !data.ok) throw new Error(data.error || 'Failed to open Python bridge serial port');
-    this.label = `Python Bridge (${data.port})`;
+    this.usbInfo = { vid: data.vid || '', pid: data.pid || '' };
+    this.boardProfile = detectBoardProfile({ vid: data.vid, pid: data.pid, description: data.description });
+    this.baudRate = Number(baudrate) || 115200;
+    this.label = this.boardProfile.isNulllab
+      ? `Python Bridge (NULLLAB CH343P · ${data.port})`
+      : `Python Bridge (${data.port})`;
     this.connected = true;
 
     this._es = new EventSource(`${this.baseUrl}/bridge/stream`);
@@ -224,6 +242,7 @@ export class PythonBridgeTransport extends BufferedTransport {
     });
     const data = await r.json();
     if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge baud change failed');
+    this.baudRate = Number(baudrate);
   }
 
   async close() {
@@ -340,10 +359,23 @@ export class MockPN532Transport extends BufferedTransport {
     this.rfField = true;
     this.tgApduQueue = [];
     this.tgReplies = [];
+    this.usbInfo = { vid: '', pid: '' };
+    this.boardProfile = { ...BOARD_PROFILES.generic };
+    this.baudRate = 115200;
+    this.pn532BaudRate = 115200;
   }
 
-  async open() {
+  async open({ baudrate = 115200, usbInfo = null } = {}) {
+    this.baudRate = Number(baudrate) || 115200;
+    if (usbInfo) {
+      this.usbInfo = { vid: usbInfo.vid || '', pid: usbInfo.pid || '' };
+      this.boardProfile = detectBoardProfile(usbInfo);
+    }
     this.connected = true;
+  }
+
+  async setBaudRate(baudrate) {
+    this.baudRate = Number(baudrate);
   }
 
   async close() {
@@ -376,7 +408,11 @@ export class MockPN532Transport extends BufferedTransport {
       this._enqueue(cmd, new Uint8Array([0x32, 0x01, 0x06, 0x07]));
     } else if (cmd === CMD_GET_GENERAL_STATUS) {
       this._enqueue(cmd, new Uint8Array([0x00, 0x00, this.tag ? 0x01 : 0x00, 0x01, 0x00, 0x00, 0x00, 0x80]));
-    } else if (cmd === CMD_SAM_CONFIGURATION || cmd === CMD_SET_PARAMETERS || cmd === CMD_SET_SERIAL_BAUD_RATE) {
+    } else if (cmd === CMD_SET_SERIAL_BAUD_RATE) {
+      const codeToBaud = { 0x00: 9600, 0x01: 19200, 0x02: 38400, 0x03: 57600, 0x04: 115200, 0x05: 230400, 0x06: 460800, 0x07: 921600, 0x08: 1288000 };
+      if (params.length && codeToBaud[params[0]]) this.pn532BaudRate = codeToBaud[params[0]];
+      this._enqueue(cmd, new Uint8Array(0));
+    } else if (cmd === CMD_SAM_CONFIGURATION || cmd === CMD_SET_PARAMETERS) {
       this._enqueue(cmd, new Uint8Array(0));
     } else if (cmd === CMD_POWER_DOWN) {
       this._enqueue(cmd, new Uint8Array([0x00]));

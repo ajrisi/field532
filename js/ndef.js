@@ -175,6 +175,15 @@ export const FACTORY_LOCK_CONTROL_TLVS = {
   'NTAG 223 DNA StatusDetect': new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
   'NTAG 224 DNA': new Uint8Array([0x01, 0x03, 0xE0, 0x0A, 0x44]),
   'NTAG 224 DNA StatusDetect': new Uint8Array([0x01, 0x03, 0xE0, 0x0A, 0x44]),
+  'MIFARE Ultralight AES': new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
+  'NTAG213 TT': new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
+  NTAG213F: new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
+  NTAG216F: new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
+  'NTAG I2C 1K': new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
+  'NTAG I2C 2K': new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
+  'Infineon my-d move': new Uint8Array([0x01, 0x03, 0x90, 0x0A, 0x34]),
+  'Infineon my-d NFC': new Uint8Array([0x01, 0x03, 0xF8, 0x0E, 0x66]),
+  ST25TN01K: new Uint8Array([0x01, 0x03, 0xB0, 0x08, 0x34]),
 };
 
 export const LOCK_CONTROL_TLV_PRESETS = [
@@ -210,7 +219,14 @@ export function getFactoryLockControlTlv(chipOrCapacity = 'NTAG213', customHex =
     return parseCustomLockControlTlv(customHex);
   }
   if (typeof chipOrCapacity === 'string') {
-    if (chipOrCapacity === 'NTAG210' || chipOrCapacity === 'MIFARE Ultralight' || chipOrCapacity === 'MIFARE Ultralight EV1 (48B)') {
+    if (
+      chipOrCapacity === 'NTAG210'
+      || chipOrCapacity === 'NTAG210u'
+      || chipOrCapacity === 'MIFARE Ultralight'
+      || chipOrCapacity === 'MIFARE Ultralight Nano'
+      || chipOrCapacity === 'MIFARE Ultralight EV1 (48B)'
+      || chipOrCapacity === 'ST25TN512'
+    ) {
       return null;
     }
     const preset = FACTORY_LOCK_CONTROL_TLVS[chipOrCapacity] || FACTORY_LOCK_CONTROL_TLVS.NTAG213;

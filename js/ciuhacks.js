@@ -149,8 +149,135 @@ export async function unlockGen1aMagic(drv) {
 /**
  * Write a new 4-byte UID (+ auto-calculated BCC, SAK, ATQA) to Block 0 of a Gen1a or Gen2 (CUID) Magic Card.
  */
-export async function writeMagicUid(drv, { mode = 'gen2', uidHex, sakHex = '08', atqaHex = '0400', keyHex = 'FFFFFFFFFFFF' } = {}) {
-  const block0 = buildBlock0(uidHex, sakHex, atqaHex);
+export function buildGen4Block0(uidHex, sakHex = '08', atqaHex = '0400') {
+  const uid = parseHex(uidHex);
+  if (uid.length === 4) return buildBlock0(uidHex, sakHex, atqaHex);
+  if (uid.length !== 7) throw new Error('Gen4 GTU Magic Card UID must be 4 bytes (8 hex) or 7 bytes (14 hex)');
+  const sak = parseHex(sakHex);
+  const atqa = parseHex(atqaHex);
+  if (sak.length !== 1 || atqa.length !== 2) throw new Error('SAK must be 1 byte and ATQA must be 2 bytes');
+  // 7-byte UID MIFARE Block 0 layout: UID[0..6] (7B) + SAK(1B) + ATQA(2B) + Mfg(6B)
+  const mfg = new Uint8Array([0x62, 0x63, 0x64, 0x65, 0x66, 0x67]);
+  return concatBytes(uid, sak, atqa, mfg);
+}
+
+/**
+ * Non-destructively probe a MIFARE card to detect Gen4 GTU (CF <pwd> 33), Gen3 APDU (30 00 without Crypto1), or Gen1a (0x40/0x43).
+ */
+export async function probeMagicCardCapabilities(drv, { gen4PasswordHex = '00000000' } = {}) {
+  const pwd = parseHex(gen4PasswordHex || '00000000');
+  if (pwd.length !== 4) throw new Error('Gen4 GTU password must be 4 bytes (8 hex chars)');
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 800).catch(() => []);
+  if (targets.length) {
+    const t = targets[0];
+    // 1. Test Gen4 GTU GetConfig / Revision: CF <pwd4> 33
+    const g4Cmd = concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0x33]));
+    const r4 = await drv.inDataExchange(t.tg, g4Cmd, 400).catch(() => ({ status: 1, data: new Uint8Array(0) }));
+    if (r4.status === 0 && r4.data.length >= 2 && (r4.data[0] === 0x00 || (r4.data[r4.data.length - 2] === 0x90 && r4.data[r4.data.length - 1] === 0x00))) {
+      return {
+        detectedGen: 'gen4',
+        detected: 'gen4',
+        label: 'Magic Gen4 GTU (Ultimate Magic Card)',
+        detail: 'Magic Gen4 GTU (Ultimate Magic Card)',
+        uid: fmtHex(t.uid),
+        configHex: fmtHex(r4.data),
+      };
+    }
+    // 2. Test Gen3 Direct APDU / Unauthenticated Block 0 Read (90 F0 CC CC 00 or 30 00 without Crypto1)
+    const r3 = await drv.inDataExchange(t.tg, new Uint8Array([0x90, 0xF0, 0xCC, 0xCC, 0x00]), 350).catch(() => ({ status: 1, data: new Uint8Array(0) }));
+    if (r3.status === 0 && r3.data.length >= 16) {
+      return {
+        detectedGen: 'gen3',
+        detected: 'gen3',
+        label: 'Magic Gen3 (APDU 90F0CCCC Direct Clone Card)',
+        detail: 'Magic Gen3 (APDU 90F0CCCC Direct Clone Card)',
+        uid: fmtHex(t.uid),
+        block0Hex: fmtHex(r3.data.slice(0, 16)),
+      };
+    }
+  }
+  // 3. Test Gen1a 7-bit 0x40 + 0x43 backdoor
+  const g1 = await unlockGen1aMagic(drv).catch(() => ({ unlocked: false }));
+  if (g1.unlocked) {
+    if (g1.restore) await g1.restore();
+    return {
+      detectedGen: 'gen1a',
+      detected: 'gen1a',
+      label: 'Magic Gen1a (7-bit 0x40 + 0x43 Backdoor)',
+      detail: 'Magic Gen1a (7-bit 0x40 + 0x43 Backdoor)',
+      uid: targets[0] ? fmtHex(targets[0].uid) : '',
+    };
+  }
+  return {
+    detectedGen: 'gen2_or_standard',
+    detected: 'gen2_or_standard',
+    label: 'Standard MIFARE Classic or Gen2 (CUID / FUID)',
+    detail: 'Standard MIFARE Classic or Gen2 (CUID / FUID)',
+    uid: targets[0] ? fmtHex(targets[0].uid) : '',
+  };
+}
+
+export async function writeMagicUid(drv, {
+  mode = 'gen2',
+  uidHex,
+  sakHex = '08',
+  atqaHex = '0400',
+  keyHex = 'FFFFFFFFFFFF',
+  gen4PasswordHex = '00000000',
+  rawBlock0Hex = '',
+} = {}) {
+  const block0 = rawBlock0Hex ? parseHex(rawBlock0Hex) : (mode === 'gen4' ? buildGen4Block0(uidHex, sakHex, atqaHex) : buildBlock0(uidHex, sakHex, atqaHex));
+
+  if (mode === 'gen3') {
+    const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+    if (!targets.length) throw new PN532Error('No Gen3 Magic Card detected');
+    const t = targets[0];
+    const apdu = concatBytes(new Uint8Array([0x90, 0xF0, 0xCC, 0xCC, 0x10]), block0);
+    let wr = await drv.inDataExchange(t.tg, apdu, 600).catch(() => ({ status: 1, data: new Uint8Array(0) }));
+    if (wr.status !== 0) {
+      wr = await drv.inCommunicateThru(apdu, 600);
+    }
+    const okSw = wr.status === 0 && (
+      !wr.data.length
+      || wr.data[0] === 0x0A
+      || (wr.data.length >= 2 && wr.data[wr.data.length - 2] === 0x90 && wr.data[wr.data.length - 1] === 0x00)
+    );
+    if (!okSw) throw new PN532Error(`Gen3 APDU (90 F0 CC CC 10) Block 0 write rejected`);
+    drv.log.add(`Wrote Gen3 APDU Magic Block 0 (UID=${fmtHex(block0.slice(0, 4))})`, { level: 'warn', category: 'tag', tx: block0 });
+    return {
+      mode: 'gen3',
+      uid: fmtHex(block0.slice(0, 4)),
+      bcc: `0x${block0[4].toString(16).toUpperCase().padStart(2, '0')}`,
+      block0Hex: fmtHex(block0),
+    };
+  }
+
+  if (mode === 'gen4') {
+    const pwd = parseHex(gen4PasswordHex || '00000000');
+    if (pwd.length !== 4) throw new Error('Gen4 GTU password must be 4 bytes (8 hex chars)');
+    const uidRaw = uidHex ? parseHex(uidHex) : block0.slice(0, 4);
+    const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+    if (!targets.length) throw new PN532Error('No Gen4 GTU Magic Card detected');
+    const t = targets[0];
+    // Configure UID length (CF <pwd4> 6A <0x00=4B, 0x01=7B>) then write Block 0 (CF <pwd4> CD 00 <16B>)
+    const uidLenCode = uidRaw.length === 7 ? 0x01 : 0x00;
+    await drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0x6A, uidLenCode])), 500).catch(() => {});
+    const cmd = concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0xCD, 0x00]), block0);
+    const wr = await drv.inDataExchange(t.tg, cmd, 600);
+    const okG4 = wr.status === 0 && (
+      !wr.data.length
+      || wr.data[0] === 0x00
+      || (wr.data.length >= 2 && wr.data[wr.data.length - 2] === 0x90 && wr.data[wr.data.length - 1] === 0x00)
+    );
+    if (!okG4) throw new PN532Error('Gen4 GTU (CF <pwd> CD 00) Block 0 write rejected (check 4-byte Gen4 password)');
+    drv.log.add(`Wrote Gen4 GTU Magic Block 0 (UID=${fmtHex(uidRaw)})`, { level: 'warn', category: 'tag', tx: block0 });
+    return {
+      mode: 'gen4',
+      uid: fmtHex(uidRaw),
+      bcc: uidRaw.length === 4 ? `0x${block0[4].toString(16).toUpperCase().padStart(2, '0')}` : '7B-Cascade',
+      block0Hex: fmtHex(block0),
+    };
+  }
 
   if (mode === 'gen1a') {
     const ul = await unlockGen1aMagic(drv);
@@ -243,4 +370,72 @@ export async function writeGen1aBlock(drv, blockNum, dataHex) {
   } finally {
     if (ul.restore) await ul.restore();
   }
+}
+
+/**
+ * Dump all blocks (64 for 1K, 128 for 2K, 256 for 4K) of a Gen4 GTU Ultimate Magic Card via CF <pwd4> CE <blk>
+ * without needing any MIFARE sector keys.
+ */
+export async function readGen4MagicDump(drv, { passwordHex = '00000000', totalBlocks = 64 } = {}) {
+  const pwd = parseHex(passwordHex || '00000000');
+  if (pwd.length !== 4) throw new Error('Gen4 GTU password must be 4 bytes (8 hex chars)');
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+  if (!targets.length) throw new PN532Error('No Gen4 GTU Magic Card detected');
+  const tg = targets[0].tg;
+  const out = new Uint8Array(totalBlocks * 16);
+  for (let blk = 0; blk < totalBlocks; blk++) {
+    const cmd = concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0xCE, blk & 0xFF]));
+    const r = await drv.inDataExchange(tg, cmd, 500);
+    if (r.status !== 0 || r.data.length < 16) {
+      throw new PN532Error(`Gen4 GTU read failed at block ${blk} (check Gen4 password)`);
+    }
+    // Gen4 returns either [0x00, ...16B] or [...16B, 0x90, 0x00] or raw 16B
+    const slice = (r.data.length === 17 && r.data[0] === 0x00) ? r.data.slice(1, 17) : r.data.slice(0, 16);
+    out.set(slice, blk * 16);
+  }
+  drv.log.add(`Dumped ${totalBlocks} blocks (${out.length}B) via Gen4 GTU password`, { level: 'tag', category: 'tag' });
+  return out;
+}
+
+/**
+ * Write any 16-byte block on a Gen4 GTU Ultimate Magic Card via CF <pwd4> CD <blk> <16B> (with C1/C2/C3 trailer guard).
+ */
+export async function writeGen4MagicBlock(drv, blockNum, dataHex, { passwordHex = '00000000' } = {}) {
+  const pwd = parseHex(passwordHex || '00000000');
+  if (pwd.length !== 4) throw new Error('Gen4 GTU password must be 4 bytes (8 hex chars)');
+  const data = parseHex(dataHex);
+  if (data.length !== 16) throw new Error('MIFARE Classic block must be 16 bytes (32 hex chars)');
+  const isTrailer = (blockNum < 128 && blockNum % 4 === 3) || (blockNum >= 128 && (blockNum - 128) % 16 === 15);
+  if (isTrailer) {
+    const decoded = decodeMifareAccessBits(data[6], data[7], data[8]);
+    if (!decoded.valid) {
+      throw new PN532Error(`Refusing to write invalid MIFARE access bits (${fmtHex(data.slice(6, 9))}) to trailer block ${blockNum}`);
+    }
+  }
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+  if (!targets.length) throw new PN532Error('No Gen4 GTU Magic Card detected');
+  const cmd = concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0xCD, blockNum & 0xFF]), data);
+  const r = await drv.inDataExchange(targets[0].tg, cmd, 500);
+  const ok = r.status === 0 && (!r.data.length || r.data[0] === 0x00 || (r.data.length >= 2 && r.data[r.data.length - 2] === 0x90));
+  if (!ok) throw new PN532Error(`Gen4 GTU block ${blockNum} write rejected`);
+  drv.log.add(`Wrote block ${blockNum} via Gen4 GTU`, { level: 'warn', category: 'tag', tx: data });
+  return { block: blockNum, hex: fmtHex(data), mode: 'gen4' };
+}
+
+/**
+ * Configure Gen4 GTU shadow mode (0x00 = Standard, 0x01 = High-speed Pre-Restore, 0x02 = Read-Only Split) and UID length.
+ */
+export async function configureGen4Gtu(drv, { passwordHex = '00000000', uidLength = 4, shadowMode = 0 } = {}) {
+  const pwd = parseHex(passwordHex || '00000000');
+  if (pwd.length !== 4) throw new Error('Gen4 GTU password must be 4 bytes (8 hex chars)');
+  const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+  if (!targets.length) throw new PN532Error('No Gen4 GTU Magic Card detected');
+  const tg = targets[0].tg;
+  const uidCode = uidLength === 10 ? 0x02 : (uidLength === 7 ? 0x01 : 0x00);
+  const r1 = await drv.inDataExchange(tg, concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0x6A, uidCode])), 500);
+  if (r1.status !== 0) throw new PN532Error('Gen4 GTU UID-length configuration rejected');
+  const r2 = await drv.inDataExchange(tg, concatBytes(new Uint8Array([0xCF]), pwd, new Uint8Array([0xFE, shadowMode & 0xFF])), 500);
+  if (r2.status !== 0) throw new PN532Error('Gen4 GTU shadow-mode configuration rejected');
+  drv.log.add(`Configured Gen4 GTU (UID=${uidLength}B, ShadowMode=${shadowMode})`, { level: 'warn', category: 'tag' });
+  return { uidLength, shadowMode };
 }

@@ -24,6 +24,7 @@ const APP_SHELL = [
   './js/iso7816.js',
   './js/security_cards.js',
   './js/ciuhacks.js',
+  './js/thru_drivers.js',
   './js/selftest.js',
   './js/labs.js',
   './js/labs_strange.js',

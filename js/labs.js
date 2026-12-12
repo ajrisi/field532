@@ -237,24 +237,41 @@ export async function writeNtagI2cSram(drv, input, asHex = false) {
 // 6. ZERO-ARDUINO USB-TO-GPIO AUTOMATION RULE EVALUATOR
 // =============================================================================
 
-export async function triggerGpioRule(drv, { pinBit = 2, action = 'pulse', pulseMs = 500 } = {}) {
-  const mask = 1 << (pinBit & 0x07);
+export async function triggerGpioRule(drv, { pin = null, pinBit = 2, action = 'pulse', pulseMs = 500 } = {}) {
+  let isP7 = false;
+  let bit = Number(pinBit) & 0x07;
+  let pinLabel = `P3${bit}`;
+  if (typeof pin === 'string' && pin.trim()) {
+    const norm = pin.trim().toUpperCase();
+    if (norm === 'P71' || norm === 'P72') {
+      isP7 = true;
+      bit = Number(norm[2]);
+      pinLabel = norm;
+    } else if (/^P3[0-5]$/.test(norm)) {
+      isP7 = false;
+      bit = Number(norm[2]);
+      pinLabel = norm;
+    }
+  }
+  const mask = 1 << bit;
   const cur = await drv.readGPIO();
+  const baseVal = isP7 ? (cur.p7 & 0x06) : (cur.p3 & 0x3F);
+  const writePort = async (val) => (isP7 ? drv.writeGPIO(null, val) : drv.writeGPIO(val, null));
   if (action === 'high') {
-    await drv.writeGPIO(cur.p3 | mask, null);
+    await writePort(baseVal | mask);
   } else if (action === 'low') {
-    await drv.writeGPIO(cur.p3 & ~mask, null);
+    await writePort(baseVal & ~mask);
   } else if (action === 'toggle') {
-    await drv.writeGPIO(cur.p3 ^ mask, null);
+    await writePort(baseVal ^ mask);
   } else {
     // pulse HIGH then restore
-    await drv.writeGPIO(cur.p3 | mask, null);
+    await writePort(baseVal | mask);
     await sleep(Math.max(20, Math.min(5000, pulseMs)));
-    await drv.writeGPIO(cur.p3 & ~mask, null);
+    await writePort(baseVal & ~mask);
   }
   const after = await drv.readGPIO();
-  drv.log.add(`GPIO Automation: P3${pinBit} -> ${action}`, { level: 'info', category: 'pn532' });
-  return { pinBit, action, p3: after.p3 };
+  drv.log.add(`GPIO Automation: ${pinLabel} -> ${action}`, { level: 'info', category: 'pn532' });
+  return { pin: pinLabel, port: isP7 ? 'p7' : 'p3', pinBit: bit, action, p3: after.p3, p7: after.p7 };
 }
 
 // =============================================================================

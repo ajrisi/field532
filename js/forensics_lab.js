@@ -2,7 +2,7 @@
 // Badge Fleet Comparative Auditor, and Air-Gap Readiness / Runtime Integrity Audit.
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
-import { parseHex, concatBytes } from './constants.js';
+import { fmtHex, parseHex, concatBytes } from './constants.js';
 import { sha256Hex } from './crypto_extra.js';
 
 export const FIELD532_VERSION = '1.3.8';
@@ -71,11 +71,77 @@ export function buildPcapFromLogs(entries) {
 }
 
 /**
+ * Build a valid libpcap v2.4 binary file (DLT_USER0 = 147) from a parsed Proxmark3 .trace RF capture.
+ * Converts 13.56 MHz carrier-cycle timestamps into microsecond pcap timestamps and tags Reader (0x00) vs Tag (0x01).
+ */
+export function buildPcapFromRfTrace(traceOrTag) {
+  const trace = traceOrTag && traceOrTag.rf_trace ? traceOrTag.rf_trace : traceOrTag;
+  const pkts = Array.isArray(trace?.packets) ? trace.packets : [];
+  const baseSec = Math.floor(Date.now() / 1000);
+  const firstCycles = pkts.length ? Number(pkts[0].timestampCycles || 0) : 0;
+  const chunks = [];
+
+  for (const p of pkts) {
+    const raw = p.hex ? parseHex(p.hex) : new Uint8Array(0);
+    if (!raw.length) continue;
+    const dir = p.isResponse ? 0x01 : 0x00;
+    const payload = concatBytes(new Uint8Array([0xF5, 0x32, dir, PCAP_CAT_CODES.tag]), raw);
+    const relCycles = Math.max(0, Number(p.timestampCycles || 0) - firstCycles);
+    const totalUsec = Math.round(relCycles / 13.56);
+    const sec = (baseSec + Math.floor(totalUsec / 1000000)) >>> 0;
+    const usec = (totalUsec % 1000000) >>> 0;
+    const hdr = new Uint8Array(16);
+    const dv = new DataView(hdr.buffer);
+    dv.setUint32(0, sec, true);
+    dv.setUint32(4, usec, true);
+    dv.setUint32(8, payload.length >>> 0, true);
+    dv.setUint32(12, payload.length >>> 0, true);
+    chunks.push(hdr, payload);
+  }
+
+  const globalHdr = new Uint8Array(24);
+  const gdv = new DataView(globalHdr.buffer);
+  gdv.setUint32(0, 0xA1B2C3D4, true);
+  gdv.setUint16(4, 2, true);
+  gdv.setUint16(6, 4, true);
+  gdv.setInt32(8, 0, true);
+  gdv.setUint32(12, 0, true);
+  gdv.setUint32(16, 65535, true);
+  gdv.setUint32(20, 147, true);
+  return concatBytes(globalHdr, ...chunks);
+}
+
+/**
+ * Normalize binary TypedArray / ArrayBuffer views into spaced uppercase hex strings
+ * so in-memory objects and JSON.stringify() files hash and serialize identically.
+ */
+function _normalizeForSeal(val) {
+  if (val === undefined) return undefined;
+  if (val === null || typeof val !== 'object') return val;
+  if (val instanceof Uint8Array) return fmtHex(val);
+  if (ArrayBuffer.isView(val) && val.buffer) {
+    return fmtHex(new Uint8Array(val.buffer, val.byteOffset, val.byteLength));
+  }
+  if (val instanceof ArrayBuffer) return fmtHex(new Uint8Array(val));
+  if (Array.isArray(val)) return val.map((v) => (v === undefined ? null : _normalizeForSeal(v)));
+  const out = {};
+  for (const k of Object.keys(val)) {
+    if (val[k] !== undefined) out[k] = _normalizeForSeal(val[k]);
+  }
+  return out;
+}
+
+/**
  * Deterministic JSON serialization (recursive sorted keys) so SHA-256 seals verify identically anywhere.
  */
 function canonicalJson(val) {
   if (val === undefined) return 'null';
   if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (val instanceof Uint8Array) return JSON.stringify(fmtHex(val));
+  if (ArrayBuffer.isView(val) && val.buffer) {
+    return JSON.stringify(fmtHex(new Uint8Array(val.buffer, val.byteOffset, val.byteLength)));
+  }
+  if (val instanceof ArrayBuffer) return JSON.stringify(fmtHex(new Uint8Array(val)));
   if (Array.isArray(val)) return '[' + val.map((v) => (v === undefined ? 'null' : canonicalJson(v))).join(',') + ']';
   const keys = Object.keys(val).filter((k) => val[k] !== undefined).sort();
   return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(val[k])).join(',') + '}';
@@ -104,12 +170,12 @@ export function buildSealedEvidenceBundle({
       tool: 'Field532',
       version: FIELD532_VERSION,
     },
-    device_info: deviceInfo || null,
-    self_test_report: selfTestReport || null,
-    fleet_tags: fleetTags || [],
-    forensics_report: forensicsReport || null,
-    honeypot_sessions: honeypotSessions || [],
-    activity_logs: logs || [],
+    device_info: _normalizeForSeal(deviceInfo || null),
+    self_test_report: _normalizeForSeal(selfTestReport || null),
+    fleet_tags: _normalizeForSeal(fleetTags || []),
+    forensics_report: _normalizeForSeal(forensicsReport || null),
+    honeypot_sessions: _normalizeForSeal(honeypotSessions || []),
+    activity_logs: _normalizeForSeal(logs || []),
   };
 
   const artifactHashes = {

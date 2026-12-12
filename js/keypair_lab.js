@@ -67,8 +67,8 @@ export const F532_FLAGS = {
   HAS_PUBKEY: 0x04,
 };
 
-const textEnc = new TextEncoder();
-const textDec = new TextDecoder();
+const _kpTextEnc = new TextEncoder();
+const _kpTextDec = new TextDecoder();
 
 function getSubtle() {
   if (typeof globalThis !== 'undefined' && globalThis.crypto && globalThis.crypto.subtle) {
@@ -169,7 +169,7 @@ export function encodeF532CryptoPayload({
     ? (alg & 0xFF)
     : (F532_ALG_ID[alg] ?? 0x01);
 
-  const metaBytes = label ? textEnc.encode(String(label).slice(0, 255)) : new Uint8Array(0);
+  const metaBytes = label ? _kpTextEnc.encode(String(label).slice(0, 255)) : new Uint8Array(0);
   const bodyBytes = data instanceof Uint8Array
     ? data
     : (typeof data === 'string' ? parseHex(data) : new Uint8Array(0));
@@ -210,7 +210,7 @@ export function decodeF532CryptoPayload(bytes) {
   if (16 + metaLen > bytes.length) {
     throw new Error('Malformed field532:crypto record (meta_len exceeds payload)');
   }
-  const label = metaLen > 0 ? textDec.decode(bytes.slice(16, 16 + metaLen)) : '';
+  const label = metaLen > 0 ? _kpTextDec.decode(bytes.slice(16, 16 + metaLen)) : '';
   const dataStart = 16 + metaLen;
   const dataEnd = Math.min(bytes.length, dataStart + dataLen);
   const data = bytes.slice(dataStart, dataEnd);
@@ -328,21 +328,21 @@ function readSshString(bytes, off) {
 export function formatPublicKeySsh(alg, publicBytes, label = '') {
   const suffix = label ? ` ${label}` : '';
   if (alg === 'ed25519') {
-    const blob = concatBytes(sshString(textEnc.encode('ssh-ed25519')), sshString(publicBytes));
+    const blob = concatBytes(sshString(_kpTextEnc.encode('ssh-ed25519')), sshString(publicBytes));
     return `ssh-ed25519 ${b64Encode(blob)}${suffix}`;
   }
   if (alg === 'p256') {
     const blob = concatBytes(
-      sshString(textEnc.encode('ecdsa-sha2-nistp256')),
-      sshString(textEnc.encode('nistp256')),
+      sshString(_kpTextEnc.encode('ecdsa-sha2-nistp256')),
+      sshString(_kpTextEnc.encode('nistp256')),
       sshString(publicBytes),
     );
     return `ecdsa-sha2-nistp256 ${b64Encode(blob)}${suffix}`;
   }
   if (alg === 'p384') {
     const blob = concatBytes(
-      sshString(textEnc.encode('ecdsa-sha2-nistp384')),
-      sshString(textEnc.encode('nistp384')),
+      sshString(_kpTextEnc.encode('ecdsa-sha2-nistp384')),
+      sshString(_kpTextEnc.encode('nistp384')),
       sshString(publicBytes),
     );
     return `ecdsa-sha2-nistp384 ${b64Encode(blob)}${suffix}`;
@@ -482,7 +482,7 @@ async function derivePublicFromPrivate(alg, privateBytes) {
 
 async function parseOpenSshPrivateKey(derBytes) {
   const magic = 'openssh-key-v1\0';
-  const magicGot = textDec.decode(derBytes.slice(0, magic.length));
+  const magicGot = _kpTextDec.decode(derBytes.slice(0, magic.length));
   if (magicGot !== magic) throw new Error('Invalid OpenSSH private key magic');
   let off = magic.length;
   const cipher = readSshString(derBytes, off); off = cipher.next;
@@ -490,7 +490,7 @@ async function parseOpenSshPrivateKey(derBytes) {
   const kdfOpts = readSshString(derBytes, off); off = kdfOpts.next;
   const numKeys = readU32be(derBytes, off); off += 4;
   if (numKeys < 1) throw new Error('OpenSSH private key contains 0 keys');
-  const cipherName = textDec.decode(cipher.value);
+  const cipherName = _kpTextDec.decode(cipher.value);
   if (cipherName !== 'none') {
     throw new Error(`OpenSSH private key is passphrase-encrypted (${cipherName}). Decrypt locally first (or generate an unencrypted key) and use Field532's Private Key Card password to protect the NFC tag.`);
   }
@@ -504,7 +504,7 @@ async function parseOpenSshPrivateKey(derBytes) {
   if (check1 !== check2) throw new Error('OpenSSH private key checkint mismatch');
 
   const kt = readSshString(p, poff); poff = kt.next;
-  const keyType = textDec.decode(kt.value);
+  const keyType = _kpTextDec.decode(kt.value);
 
   if (keyType === 'ssh-ed25519') {
     const pub = readSshString(p, poff); poff = pub.next;
@@ -520,7 +520,7 @@ async function parseOpenSshPrivateKey(derBytes) {
       privateBytes: seed32,
       publicBytes: pub32,
       keyIdHex: computeKeyIdHex(pub32),
-      label: textDec.decode(comment.value),
+      label: _kpTextDec.decode(comment.value),
     };
   }
   if (keyType === 'ecdsa-sha2-nistp256' || keyType === 'ecdsa-sha2-nistp384') {
@@ -543,7 +543,7 @@ async function parseOpenSshPrivateKey(derBytes) {
       privateBytes: dFixed,
       publicBytes: q.value,
       keyIdHex: computeKeyIdHex(q.value),
-      label: textDec.decode(comment.value),
+      label: _kpTextDec.decode(comment.value),
     };
   }
   if (keyType === 'ssh-rsa') {
@@ -591,7 +591,7 @@ async function parseOpenSshPrivateKey(derBytes) {
       privateBytes: pkcs8,
       publicBytes: pubSpki,
       keyIdHex: computeKeyIdHex(pubSpki),
-      label: textDec.decode(comment.value),
+      label: _kpTextDec.decode(comment.value),
     };
   }
   throw new Error(`Unsupported OpenSSH key type: ${keyType}`);
@@ -605,7 +605,7 @@ async function parseOpenSshPublicKey(line) {
   const blob = b64Decode(b64);
   let off = 0;
   const kt = readSshString(blob, off); off = kt.next;
-  const innerType = textDec.decode(kt.value);
+  const innerType = _kpTextDec.decode(kt.value);
 
   if (innerType === 'ssh-ed25519') {
     const pub = readSshString(blob, off);
@@ -915,7 +915,7 @@ export async function generateKeypair(alg = 'ed25519', label = '') {
 
 async function derivePasswordAesKey(password, salt, usages) {
   const subtle = getSubtle();
-  const baseKey = await subtle.importKey('raw', textEnc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  const baseKey = await subtle.importKey('raw', _kpTextEnc.encode(password), 'PBKDF2', false, ['deriveKey']);
   return subtle.deriveKey(
     { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
     baseKey,
@@ -929,7 +929,7 @@ async function hkdfAes256Key(ikm, salt, infoStr, usages) {
   const subtle = getSubtle();
   const baseKey = await subtle.importKey('raw', ikm, 'HKDF', false, ['deriveKey']);
   return subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt, info: textEnc.encode(infoStr) },
+    { name: 'HKDF', hash: 'SHA-256', salt, info: _kpTextEnc.encode(infoStr) },
     baseKey,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -1126,7 +1126,7 @@ export function parsePublicKeyCardRecord(rawDecoded) {
 
 export async function buildSignedDataCardRecord({ alg, publicBytes, privateBytes, message, label = '' }) {
   const keyIdHex = computeKeyIdHex(publicBytes);
-  const msgBytes = message instanceof Uint8Array ? message : textEnc.encode(String(message || ''));
+  const msgBytes = message instanceof Uint8Array ? message : _kpTextEnc.encode(String(message || ''));
   const sig = await signBytes(alg, privateBytes, publicBytes, msgBytes);
   const body = concatBytes(u16be(sig.length), sig, msgBytes);
   return makeNdefCryptoRecord({
@@ -1148,7 +1148,7 @@ export async function verifySignedDataCardRecord(rawDecoded, pubKeyObj) {
   const sigLen = readU16be(d, 0);
   const sigBytes = d.slice(2, 2 + sigLen);
   const msgBytes = d.slice(2 + sigLen);
-  const message = textDec.decode(msgBytes);
+  const message = _kpTextDec.decode(msgBytes);
   const keyIdMatch = decoded.keyIdHex === pubKeyObj.keyIdHex;
   if (decoded.alg !== pubKeyObj.alg) {
     return { valid: false, keyIdMatch, alg: decoded.alg, keyIdHex: decoded.keyIdHex, message, sigHex: fmtHex(sigBytes), reason: `Algorithm mismatch (card=${decoded.algLabel}, pubkey=${pubKeyObj.algLabel})` };
@@ -1176,7 +1176,7 @@ export async function buildKeySealedCardRecord({ alg, publicBytes, privateBytes,
   const subtle = getSubtle();
   const keyIdBytes = computeKeyId(publicBytes);
   const keyIdHex = fmtHexCompact(keyIdBytes);
-  const msgBytes = message instanceof Uint8Array ? message : textEnc.encode(String(message || ''));
+  const msgBytes = message instanceof Uint8Array ? message : _kpTextEnc.encode(String(message || ''));
   const salt = getRandomBytes(16);
   const iv = getRandomBytes(12);
   const aesKey = await hkdfAes256Key(publicBytes, salt, 'F532-PUB-SEAL-v1', ['encrypt']);
@@ -1233,7 +1233,7 @@ export async function openKeySealedCardRecord(rawDecoded, pubKeyObj) {
       alg: decoded.alg,
       algLabel: decoded.algLabel,
       keyIdHex: decoded.keyIdHex,
-      message: textDec.decode(plain),
+      message: _kpTextDec.decode(plain),
       reason: 'Signature verified & message decoded by Public Key',
     };
   } catch {
@@ -1246,7 +1246,7 @@ export async function buildEncryptedDataCardRecord({ alg, publicBytes, message, 
   const subtle = getSubtle();
   const keyIdBytes = computeKeyId(publicBytes);
   const keyIdHex = fmtHexCompact(keyIdBytes);
-  const msgBytes = message instanceof Uint8Array ? message : textEnc.encode(String(message || ''));
+  const msgBytes = message instanceof Uint8Array ? message : _kpTextEnc.encode(String(message || ''));
   const iv = getRandomBytes(12);
   const aad = concatBytes(new Uint8Array([F532_ALG_ID[alg] || 0]), keyIdBytes);
 
@@ -1330,7 +1330,7 @@ export async function decryptEncryptedDataCardRecord(rawDecoded, privKeyObj) {
       alg: decoded.alg,
       algLabel: decoded.algLabel,
       keyIdHex: decoded.keyIdHex,
-      message: textDec.decode(plain),
+      message: _kpTextDec.decode(plain),
       reason: 'Decrypted with matching Private Key',
     };
   } catch {

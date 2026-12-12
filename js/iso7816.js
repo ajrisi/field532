@@ -146,8 +146,9 @@ export async function inspectEmvPpse(drv, tg) {
   findTag61(tlv);
   if (!apps.length) return null;
 
+  const ppseFciHex = fmtHex(r.data.slice(0, -2));
   drv.log.add(`EMV/PPSE Inspector: found ${apps.length} contactless application(s)`, { level: 'tag', category: 'tag' });
-  return { apps, raw_tlv: tlv.map((t) => `${t.tag} (${t.value.length}B)`).join(', ') };
+  return { apps, raw_tlv: tlv.map((t) => `${t.tag} (${t.value.length}B)`).join(', '), ppse_fci_hex: ppseFciHex };
 }
 
 /**
@@ -163,7 +164,7 @@ export async function readEmvPublicData(drv, tg, aidHex) {
     throw new Error('EMV SELECT AID rejected by card');
   }
 
-  const out = { aid: fmtHexCompact(aid), label: '', panMasked: '', expiry: '', cardholder: '', recordsRead: 0 };
+  const out = { aid: fmtHexCompact(aid), label: '', panMasked: '', expiry: '', cardholder: '', recordsRead: 0, select_fci_hex: fmtHex(sel.data.slice(0, -2)) };
   const extractTags = (nodes) => {
     for (const n of nodes) {
       if (n.tag === '50' && !out.label) {

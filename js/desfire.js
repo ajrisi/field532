@@ -29,8 +29,8 @@ const DESFIRE_KEY_TYPES = {
 export const NTAG424_NDEF_DF_AID = parseHex('D2760000850101');
 export const NTAG424_ZERO_KEY_HEX = '00000000000000000000000000000000';
 
-const textEnc = new TextEncoder();
-const textDec = new TextDecoder();
+const _dfTextEnc = new TextEncoder();
+const _dfTextDec = new TextDecoder();
 
 function formatKeyNib(nib) {
   const n = nib & 0x0F;
@@ -222,18 +222,57 @@ function storageSizeFromByte(b) {
   return bytes >= 1024 ? `${approx}${bytes / 1024} KB` : `${approx}${bytes} B`;
 }
 
-function identifyDesfireChip(hwType, hwSub, hwMaj, hwMin, hwStor) {
+export function identifyDesfireChip(hwType, hwSub, hwMaj, hwMin, hwStor) {
   if (hwType === 0x04 && hwMaj === 0x30) {
     return hwSub === 0x02 ? 'NTAG 424 DNA TagTamper' : 'NTAG 424 DNA';
   }
+  if (hwType === 0x04 && (hwMaj === 0x10 || hwMaj === 0x11)) {
+    return 'NTAG 413 DNA';
+  }
+  if (hwType === 0x08 || (hwType === 0x01 && (hwSub === 0x03 || hwMaj === 0x30))) {
+    return 'MIFARE DESFire Light';
+  }
   if (hwType === 0x01) {
-    if (hwMaj === 0x00) return `MIFARE DESFire EV0 (${storageSizeFromByte(hwStor)})`;
+    if (hwMaj === 0x00) return `MIFARE DESFire (MF3ICD40 ${storageSizeFromByte(hwStor)})`;
     if (hwMaj === 0x01) return `MIFARE DESFire EV1 (${storageSizeFromByte(hwStor)})`;
     if (hwMaj === 0x12) return `MIFARE DESFire EV2 (${storageSizeFromByte(hwStor)})`;
     if (hwMaj === 0x33) return `MIFARE DESFire EV3 (${storageSizeFromByte(hwStor)})`;
     return `MIFARE DESFire (HW v${hwMaj}.${hwMin}, ${storageSizeFromByte(hwStor)})`;
   }
   return `NXP ISO14443-4 Chip (Type 0x${hwType.toString(16)}, HW v${hwMaj}.${hwMin})`;
+}
+
+export function decodeNtag424TtStatus(bytes2) {
+  if (!bytes2 || bytes2.length < 2) return null;
+  const permChar = (bytes2[0] >= 32 && bytes2[0] < 127) ? String.fromCharCode(bytes2[0]) : '?';
+  const currChar = (bytes2[1] >= 32 && bytes2[1] < 127) ? String.fromCharCode(bytes2[1]) : '?';
+  const mirrorAscii = `${permChar}${currChar}`;
+  const intact = permChar === 'C' && currChar === 'C';
+  const everOpened = permChar === 'O' || currChar === 'O';
+  const uninitialized = permChar === 'I' || currChar === 'I';
+  const stateMap = {
+    CC: 'Intact (Perm=Closed, Live=Closed)',
+    CO: 'Live Open (Perm=Closed, Live=Open)',
+    OC: 'Tampered & Resealed (Perm=Opened Latch, Live=Closed)',
+    OO: 'Tampered Open (Perm=Opened Latch, Live=Open)',
+    II: 'Not Enabled (Perm=I, Live=I)',
+  };
+  const summaryLabel = stateMap[mirrorAscii] || `Perm=${permChar}, Live=${currChar} (${fmtHex(bytes2.slice(0, 2))})`;
+  return {
+    family: 'ntag424_tt',
+    rawHex: fmtHex(bytes2.slice(0, 2)),
+    permStatus: permChar,
+    currStatus: currChar,
+    permChar,
+    currChar,
+    mirrorAscii,
+    intact,
+    everOpened,
+    tampered: everOpened,
+    uninitialized,
+    label: summaryLabel,
+    summary: summaryLabel,
+  };
 }
 
 async function desfireExchange(drv, tg, cmd, params = new Uint8Array(0), autoChain = true) {
@@ -320,7 +359,9 @@ export function parseNtag424FileSettings(bytes, fileId = 2) {
     const ctrMirror = Boolean(sdmOptions & 0x40);
     const ctrLimitEnabled = Boolean(sdmOptions & 0x20);
     const encFileData = Boolean(sdmOptions & 0x10);
+    const ttMirror = Boolean(sdmOptions & 0x08);
     const asciiEncoding = Boolean(sdmOptions & 0x01);
+    const sdmTtStatusKeyNo = (sdmAr0 >>> 4) & 0x0F;
     const sdmCtrRetKeyNo = sdmAr0 & 0x0F;
     const sdmMetaReadKeyNo = (sdmAr1 >>> 4) & 0x0F;
     const sdmFileReadKeyNo = sdmAr1 & 0x0F;
@@ -336,6 +377,7 @@ export function parseNtag424FileSettings(bytes, fileId = 2) {
     let uidOffset = null;
     let ctrOffset = null;
     let piccDataOffset = null;
+    let ttStatusOffset = null;
     let sdmMacInputOffset = null;
     let sdmEncOffset = null;
     let sdmEncLength = null;
@@ -347,6 +389,9 @@ export function parseNtag424FileSettings(bytes, fileId = 2) {
       if (ctrMirror) ctrOffset = readLe24();
     } else if (sdmMetaReadKeyNo <= 0x04 && (uidMirror || ctrMirror)) {
       piccDataOffset = readLe24();
+    }
+    if (ttMirror && sdmTtStatusKeyNo !== 0x0F) {
+      ttStatusOffset = readLe24();
     }
     if (sdmFileReadKeyNo !== 0x0F) {
       sdmMacInputOffset = readLe24();
@@ -367,16 +412,20 @@ export function parseNtag424FileSettings(bytes, fileId = 2) {
       ctrMirror,
       ctrLimitEnabled,
       encFileData,
+      ttMirror,
       asciiEncoding,
+      sdmTtStatusKeyNo,
       sdmCtrRetKeyNo,
       sdmMetaReadKeyNo,
       sdmFileReadKeyNo,
+      sdmTtStatusLabel: sdmTtStatusKeyNo === 0x0E ? 'Plain ASCII (0xE)' : formatKeyNib(sdmTtStatusKeyNo),
       sdmMetaReadLabel: sdmMetaReadKeyNo === 0x0E ? 'Plain ASCII (0xE)' : formatKeyNib(sdmMetaReadKeyNo),
       sdmFileReadLabel: formatKeyNib(sdmFileReadKeyNo),
       sdmCtrRetLabel: formatKeyNib(sdmCtrRetKeyNo),
       piccDataOffset,
       uidOffset,
       ctrOffset,
+      ttStatusOffset,
       sdmMacInputOffset,
       sdmEncOffset,
       sdmEncLength,
@@ -405,7 +454,7 @@ export function parseSunParameters(records, { ndefFileSettings = null, rawNdefFi
         const qs = new URLSearchParams(url.split('?')[1]);
         for (const [k, v] of qs.entries()) {
           const lk = k.toLowerCase();
-          if (['picc_data', 'picc', 'p', 'e', 'enc', 'cmac', 'c', 'm', 'mac', 'uid', 'ctr', 'counter'].includes(lk)) {
+          if (['picc_data', 'picc', 'p', 'e', 'enc', 'cmac', 'c', 'm', 'mac', 'uid', 'ctr', 'counter', 'tt', 'tamper', 'tt_status'].includes(lk)) {
             found[k] = v;
           }
         }
@@ -414,7 +463,7 @@ export function parseSunParameters(records, { ndefFileSettings = null, rawNdefFi
     if (ndefFileSettings && ndefFileSettings.sdmEnabled && ndefFileSettings.sdm && rawNdefFileBytes && rawNdefFileBytes.length > 10) {
       const s = ndefFileSettings.sdm;
       const sliceAscii = (off, len) => (off !== null && off + len <= rawNdefFileBytes.length)
-        ? textDec.decode(rawNdefFileBytes.slice(off, off + len))
+        ? _dfTextDec.decode(rawNdefFileBytes.slice(off, off + len))
         : '';
       if (s.piccDataOffset !== null) {
         const pHex = sliceAscii(s.piccDataOffset, 32);
@@ -428,17 +477,42 @@ export function parseSunParameters(records, { ndefFileSettings = null, rawNdefFi
         const ctrHex = sliceAscii(s.ctrOffset, 6);
         if (/^[0-9A-Fa-f]{6}$/.test(ctrHex) && !found.ctr) found.ctr = ctrHex;
       }
+      if (s.ttStatusOffset !== null && s.ttStatusOffset !== undefined) {
+        const ttAsc = sliceAscii(s.ttStatusOffset, 2);
+        if (/^[COI]{2}$/.test(ttAsc) && !found.tt) found.tt = ttAsc;
+      }
       if (s.sdmMacOffset !== null) {
         const mHex = sliceAscii(s.sdmMacOffset, 16);
         if (/^[0-9A-Fa-f]{16}$/.test(mHex) && !found.cmac && !found.c) found.cmac = mHex;
       }
       if (s.sdmMacInputOffset !== null && s.sdmMacOffset !== null && s.sdmMacOffset >= s.sdmMacInputOffset && s.sdmMacOffset <= rawNdefFileBytes.length) {
-        found._mac_input_ascii = textDec.decode(rawNdefFileBytes.slice(s.sdmMacInputOffset, s.sdmMacOffset));
+        found._mac_input_ascii = _dfTextDec.decode(rawNdefFileBytes.slice(s.sdmMacInputOffset, s.sdmMacOffset));
       }
     }
     if (Object.keys(found).length) hits.push({ url, params: found });
   }
   return hits;
+}
+
+async function _readFreePlainDesfireBytes(drv, tg, readCmd, fid, totalSize, maxBytes = 4096) {
+  const targetLen = Math.min(Number(totalSize) || 0, maxBytes);
+  if (targetLen <= 0) return new Uint8Array(0);
+  const chunks = [];
+  let off = 0;
+  while (off < targetLen) {
+    const step = Math.min(48, targetLen - off);
+    const params = new Uint8Array([
+      fid & 0xFF,
+      off & 0xFF, (off >>> 8) & 0xFF, (off >>> 16) & 0xFF,
+      step & 0xFF, (step >>> 8) & 0xFF, (step >>> 16) & 0xFF,
+    ]);
+    const rd = await desfireExchange(drv, tg, readCmd, params);
+    if (!rd.ok || !rd.data.length) break;
+    chunks.push(rd.data);
+    off += rd.data.length;
+    if (rd.data.length < step) break;
+  }
+  return chunks.length ? concatBytes(...chunks) : new Uint8Array(0);
 }
 
 /**
@@ -458,12 +532,19 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
 
   const chip = identifyDesfireChip(hwType, hwSub, hwMaj, hwMin, hwStor);
   const isNtag424 = chip.startsWith('NTAG 424 DNA');
+  const isNtag413 = chip === 'NTAG 413 DNA';
+  const isDesfireLight = chip === 'MIFARE DESFire Light';
+  const storageBytes = isDesfireLight
+    ? 640
+    : (isNtag413 ? 160 : (isNtag424 ? 416 : ((hwStor >= 0x0E && hwStor <= 0x22) ? (1 << (hwStor >>> 1)) : 0)));
   const out = {
     chip,
+    versionHex: fmtHex(d),
     hwVendor: hwVendor === 0x04 ? 'NXP Semiconductors (0x04)' : `0x${hwVendor.toString(16).toUpperCase()}`,
     hwVersion: `${hwMaj}.${hwMin}`,
     swVersion: `${swMaj}.${swMin}`,
-    storage: storageSizeFromByte(hwStor),
+    storage: isDesfireLight ? '640 B' : (isNtag413 ? '160 B' : storageSizeFromByte(hwStor)),
+    storageBytes,
     uid: fmtHex(uid),
     batch: fmtHex(batch),
     production: `Week ${prodWeek.toString(16).padStart(2, '0')} / 20${prodYear.toString(16).padStart(2, '0')}`,
@@ -473,6 +554,9 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
     postureFindings: [],
     applications: [],
     ntag424: null,
+    ntag413: isNtag413 ? { maxNdefBytes: 160, sunMode: 'plain_uid_counter_aes_cmac' } : null,
+    desfireLight: isDesfireLight ? { fixedApp: true, totalUserBytes: 640 } : null,
+    ttStatus: null,
     sun: [],
   };
 
@@ -502,8 +586,29 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
         if (fs.ok && fs.data.length >= 7) {
           const parsedFs = parseNtag424FileSettings(fs.data, fid);
           if (parsedFs) {
-            files.push(parsedFs);
-            if (fid === 2) ndefFileSettings = parsedFs;
+            const setHex = fmtHex(fs.data);
+            let dataBytes = new Uint8Array(0);
+            if (fid === 2 && rawNdefFileBytes && rawNdefFileBytes.length) {
+              dataBytes = rawNdefFileBytes;
+            } else if (
+              parsedFs.commModeCode === 0x00
+              && (parsedFs.accessDecoded.readKeyNo === 0x0E || parsedFs.accessDecoded.readWriteKeyNo === 0x0E)
+              && parsedFs.size > 0
+            ) {
+              try {
+                dataBytes = await _readFreePlainDesfireBytes(drv, tg, 0xAD, fid, parsedFs.size, 1024);
+              } catch {}
+            }
+            const dHex = dataBytes.length ? fmtHex(dataBytes) : '';
+            const enrichedFs = {
+              ...parsedFs,
+              settingsHex: setHex,
+              settings_hex: setHex,
+              dataHex: dHex,
+              data_hex: dHex,
+            };
+            files.push(enrichedFs);
+            if (fid === 2) ndefFileSettings = enrichedFs;
           }
         }
       }
@@ -515,11 +620,23 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
         files,
       });
 
+      let ttStatus = null;
+      if (chip === 'NTAG 424 DNA TagTamper') {
+        try {
+          const ttResp = await desfireExchange(drv, tg, 0xF7, new Uint8Array(0), false);
+          if (ttResp.ok && ttResp.data.length >= 2) {
+            ttStatus = decodeNtag424TtStatus(ttResp.data.slice(0, 2));
+            out.ttStatus = ttStatus;
+          }
+        } catch {}
+      }
+
       out.ntag424 = {
         dfAid: 'D2760000850101',
         keyVersions,
         sdmEnabled: Boolean(ndefFileSettings && ndefFileSettings.sdmEnabled),
         ndefFileSettings,
+        ttStatus,
       };
 
       if (keyVersions[0] === '0x00') {
@@ -530,9 +647,83 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
           out.postureFindings.push('File 02 (NDEF) Write access is Free (0xE) - lock Write to Key #0 (00E0) for production anti-cloning.');
         }
         if (ndefFileSettings.sdmEnabled) {
-          out.postureFindings.push(`SDM / SUN mirroring active on File 02 (MetaRead: ${ndefFileSettings.sdm?.sdmMetaReadLabel}, FileRead MAC: ${ndefFileSettings.sdm?.sdmFileReadLabel}).`);
+          out.postureFindings.push(`SDM / SUN mirroring active on File 02 (MetaRead: ${ndefFileSettings.sdm?.sdmMetaReadLabel}, FileRead MAC: ${ndefFileSettings.sdm?.sdmFileReadLabel}${ndefFileSettings.sdm?.ttMirror ? ', TagTamper: Mirrored' : ''}).`);
         }
       }
+      if (ttStatus && ttStatus.everOpened) {
+        out.postureFindings.push(`TAMPER ALERT: NTAG 424 DNA TagTamper loop reported ${ttStatus.label}.`);
+      }
+    } catch {}
+  } else if (isNtag413) {
+    out.applications.push({
+      aid: 'D2760000850101',
+      keySettings: { keyType: 'AES-128', maxKeys: 3, allowChangeMasterKey: true, changeKeyAccess: 'Key #0' },
+      key0Version: null,
+      files: [
+        { id: 1, type: 'Standard Data (CC E103)', comm: 'Plain', size: 15, access: 'E0 FF' },
+        { id: 2, type: 'Standard Data (NDEF E104)', comm: 'Plain + SUN', size: 160, access: 'E0 E0' },
+        { id: 3, type: 'Standard Data (Prop E105)', comm: 'MACed', size: 32, access: '00 00' },
+      ],
+    });
+  } else if (isDesfireLight) {
+    try {
+      // MIFARE DESFire Light (MF2DLHX0) has a single fixed application (no 0x6A GetApplicationIDs)
+      const fidsResp = await desfireExchange(drv, tg, 0x6F);
+      const fids = (fidsResp.ok && fidsResp.data.length) ? Array.from(fidsResp.data) : [0, 1, 2, 3, 4];
+      const files = [];
+      for (const fid of fids) {
+        const fEntry = { id: fid, type: 'Unknown', comm: 'Unknown', size: null, access: '', settingsHex: '', settings_hex: '', dataHex: '', data_hex: '', value: null };
+        const fs = await desfireExchange(drv, tg, 0xF5, new Uint8Array([fid]));
+        if (fs.ok && fs.data.length >= 4) {
+          fEntry.settingsHex = fmtHex(fs.data);
+          fEntry.settings_hex = fEntry.settingsHex;
+          fEntry.type = DESFIRE_FILE_TYPES[fs.data[0]] || `0x${fs.data[0].toString(16)}`;
+          fEntry.comm = DESFIRE_COMM_MODES[fs.data[1] & 0x03] || `0x${fs.data[1].toString(16)}`;
+          fEntry.access = fmtHex(fs.data.slice(2, 4));
+          const readNib = (fs.data[3] >>> 4) & 0x0F;
+          const rwNib = (fs.data[2] >>> 4) & 0x0F;
+          const freeRead = (readNib === 0x0E || rwNib === 0x0E) && (fs.data[1] & 0x03) === 0x00;
+          if ((fs.data[0] === 0x00 || fs.data[0] === 0x01) && fs.data.length >= 7) {
+            fEntry.size = fs.data[4] | (fs.data[5] << 8) | (fs.data[6] << 16);
+            if (freeRead && fEntry.size > 0) {
+              const bytesRead = await _readFreePlainDesfireBytes(drv, tg, 0xAD, fid, fEntry.size, 4096);
+              if (bytesRead.length) {
+                fEntry.dataHex = fmtHex(bytesRead);
+                fEntry.data_hex = fEntry.dataHex;
+              }
+            }
+          } else if (fs.data[0] === 0x02 && freeRead) {
+            const gv = await desfireExchange(drv, tg, 0x6C, new Uint8Array([fid]));
+            if (gv.ok && gv.data.length >= 4) {
+              fEntry.value = new DataView(gv.data.buffer, gv.data.byteOffset, 4).getInt32(0, true);
+              fEntry.dataHex = fmtHex(gv.data.slice(0, 4));
+              fEntry.data_hex = fEntry.dataHex;
+            }
+          } else if ((fs.data[0] === 0x03 || fs.data[0] === 0x04) && fs.data.length >= 13) {
+            const recSize = fs.data[4] | (fs.data[5] << 8) | (fs.data[6] << 16);
+            const maxRecs = fs.data[7] | (fs.data[8] << 8) | (fs.data[9] << 16);
+            const curRecs = fs.data[10] | (fs.data[11] << 8) | (fs.data[12] << 16);
+            fEntry.recordSize = recSize;
+            fEntry.maxRecords = maxRecs;
+            fEntry.currentRecords = curRecs;
+            fEntry.size = recSize * maxRecs;
+            if (freeRead && curRecs > 0 && recSize > 0) {
+              const rr = await desfireExchange(drv, tg, 0xBB, new Uint8Array([fid, 0, 0, 0, 0, 0, 0]));
+              if (rr.ok && rr.data.length) {
+                fEntry.dataHex = fmtHex(rr.data);
+                fEntry.data_hex = fEntry.dataHex;
+              }
+            }
+          }
+        }
+        files.push(fEntry);
+      }
+      out.applications.push({
+        aid: 'F58540',
+        keySettings: { keyType: 'AES-128 (EV2 / LRP)', maxKeys: 5, allowChangeMasterKey: true, changeKeyAccess: 'Key #0' },
+        key0Version: null,
+        files,
+      });
     } catch {}
   } else {
     try {
@@ -583,14 +774,48 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
             const fids = await desfireExchange(drv, tg, 0x6F);
             if (fids.ok) {
               for (const fid of fids.data) {
-                const fEntry = { id: fid, type: 'Unknown', comm: 'Unknown', size: null, access: '' };
+                const fEntry = { id: fid, type: 'Unknown', comm: 'Unknown', size: null, access: '', settingsHex: '', settings_hex: '', dataHex: '', data_hex: '', value: null };
                 const fs = await desfireExchange(drv, tg, 0xF5, new Uint8Array([fid]));
                 if (fs.ok && fs.data.length >= 4) {
+                  fEntry.settingsHex = fmtHex(fs.data);
+                  fEntry.settings_hex = fEntry.settingsHex;
                   fEntry.type = DESFIRE_FILE_TYPES[fs.data[0]] || `0x${fs.data[0].toString(16)}`;
                   fEntry.comm = DESFIRE_COMM_MODES[fs.data[1] & 0x03] || `0x${fs.data[1].toString(16)}`;
                   fEntry.access = fmtHex(fs.data.slice(2, 4));
+                  const readNib = (fs.data[3] >>> 4) & 0x0F;
+                  const rwNib = (fs.data[2] >>> 4) & 0x0F;
+                  const freeRead = (readNib === 0x0E || rwNib === 0x0E) && (fs.data[1] & 0x03) === 0x00;
                   if ((fs.data[0] === 0x00 || fs.data[0] === 0x01) && fs.data.length >= 7) {
                     fEntry.size = fs.data[4] | (fs.data[5] << 8) | (fs.data[6] << 16);
+                    if (freeRead && fEntry.size > 0) {
+                      const bytesRead = await _readFreePlainDesfireBytes(drv, tg, 0xBD, fid, fEntry.size, 4096);
+                      if (bytesRead.length) {
+                        fEntry.dataHex = fmtHex(bytesRead);
+                        fEntry.data_hex = fEntry.dataHex;
+                      }
+                    }
+                  } else if (fs.data[0] === 0x02 && freeRead) {
+                    const gv = await desfireExchange(drv, tg, 0x6C, new Uint8Array([fid]));
+                    if (gv.ok && gv.data.length >= 4) {
+                      fEntry.value = new DataView(gv.data.buffer, gv.data.byteOffset, 4).getInt32(0, true);
+                      fEntry.dataHex = fmtHex(gv.data.slice(0, 4));
+                      fEntry.data_hex = fEntry.dataHex;
+                    }
+                  } else if ((fs.data[0] === 0x03 || fs.data[0] === 0x04) && fs.data.length >= 13) {
+                    const recSize = fs.data[4] | (fs.data[5] << 8) | (fs.data[6] << 16);
+                    const maxRecs = fs.data[7] | (fs.data[8] << 8) | (fs.data[9] << 16);
+                    const curRecs = fs.data[10] | (fs.data[11] << 8) | (fs.data[12] << 16);
+                    fEntry.recordSize = recSize;
+                    fEntry.maxRecords = maxRecs;
+                    fEntry.currentRecords = curRecs;
+                    fEntry.size = recSize * maxRecs;
+                    if (freeRead && curRecs > 0 && recSize > 0) {
+                      const rr = await desfireExchange(drv, tg, 0xBB, new Uint8Array([fid, 0, 0, 0, 0, 0, 0]));
+                      if (rr.ok && rr.data.length) {
+                        fEntry.dataHex = fmtHex(rr.data);
+                        fEntry.data_hex = fEntry.dataHex;
+                      }
+                    }
                   }
                 }
                 appInfo.files.push(fEntry);
@@ -603,6 +828,8 @@ export async function inspectDesfire(drv, tg, records = [], rawNdefFileBytes = n
     } catch {}
   }
 
+  out.aids = out.applications.map((a) => a.aid);
+  out.apps = out.applications;
   out.sun = parseSunParameters(records, { ndefFileSettings, rawNdefFileBytes });
   drv.log.add(`DESFire/424 Inspector: ${out.chip} (${out.applications.length} app(s))`, { level: 'tag', category: 'tag' });
   return out;
@@ -897,6 +1124,34 @@ export async function ntag424GetCardUid(drv, tg, { session = null, keyNo = 0, ke
 }
 
 /**
+ * Read NTAG 424 DNA TagTamper permanent & live loop status via GetTTStatus (0xF7).
+ * Supports EV2 CommMode.Full (encrypted 2B + 8B CMACt) and plain unauthenticated mode when TTStatusAccess = 0xE.
+ */
+export async function ntag424GetTtStatus(drv, tg, {
+  session = null,
+  keyNo = 0,
+  keyHex = NTAG424_ZERO_KEY_HEX,
+  plain = false,
+} = {}) {
+  if (plain) {
+    await ntag424SelectNdefApp(drv, tg);
+    const r = await desfireExchange(drv, tg, 0xF7, new Uint8Array(0), false);
+    if (!r.ok || r.data.length < 2) {
+      throw new Error(`NTAG 424 DNA TagTamper plain GetTTStatus (0xF7) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+    }
+    return decodeNtag424TtStatus(r.data.slice(0, 2));
+  }
+  const activeSession = session || await ntag424AuthEv2First(drv, tg, { keyNo, keyHex, selectApp: true });
+  const framed = buildEv2MacCommand({ cmd: 0xF7, cmdHeader: new Uint8Array(0), cmdData: new Uint8Array(0), session: activeSession });
+  const r = await desfireExchange(drv, tg, 0xF7, framed.apduPayload, false);
+  if (!r.ok) {
+    throw new Error(`NTAG 424 DNA TagTamper EV2 GetTTStatus (0xF7) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  }
+  const unwrapped = verifyAndUnwrapEv2Response({ sw: 0x00, data: r.data, session: activeSession, expectEncrypted: true });
+  return decodeNtag424TtStatus(unwrapped.payload);
+}
+
+/**
  * Rotate an NTAG 424 DNA AES-128 Application Key (0..4) via EV2 CommMode.Full ChangeKey (0xC4) per NXP AN12196 Section 5.16.
  * Requires prior or inline Key #0 authentication.
  */
@@ -963,14 +1218,17 @@ export function buildNtag424SdmSettings({
   sdmEnabled = true,
   uidMirror = true,
   ctrMirror = true,
+  ttMirror = false,
   asciiEncoding = true,
   piccDataOffset = 32,
   uidOffset = null,
   ctrOffset = null,
+  ttStatusOffset = null,
   sdmMacInputOffset = 64,
   sdmMacOffset = 64,
   sdmMetaReadKeyNo = 0x00,
   sdmFileReadKeyNo = 0x00,
+  sdmTtStatusKeyNo = 0x0F,
   sdmCtrRetKeyNo = 0x0F,
 } = {}) {
   const access = parseHex(accessHex);
@@ -1005,9 +1263,10 @@ export function buildNtag424SdmSettings({
   }
 
   const fileOption = (commMode & 0x03) | 0x40;
-  const sdmOptions = (uidMirror ? 0x80 : 0x00) | (ctrMirror ? 0x40 : 0x00) | (asciiEncoding ? 0x01 : 0x00);
+  const effTtKeyNo = ttMirror ? ((sdmTtStatusKeyNo === 0x0F ? 0x0E : sdmTtStatusKeyNo) & 0x0F) : 0x0F;
+  const sdmOptions = (uidMirror ? 0x80 : 0x00) | (ctrMirror ? 0x40 : 0x00) | (ttMirror ? 0x08 : 0x00) | (asciiEncoding ? 0x01 : 0x00);
   const sdmAccess = new Uint8Array([
-    0xF0 | (sdmCtrRetKeyNo & 0x0F),
+    (effTtKeyNo << 4) | (sdmCtrRetKeyNo & 0x0F),
     ((sdmMetaReadKeyNo & 0x0F) << 4) | (sdmFileReadKeyNo & 0x0F),
   ]);
   const le3 = (v) => new Uint8Array([v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF]);
@@ -1026,6 +1285,12 @@ export function buildNtag424SdmSettings({
   } else if (sdmMetaReadKeyNo <= 0x04 && (uidMirror || ctrMirror)) {
     if (piccDataOffset + 32 > 256) throw new Error('PICCDataOffset + 32 exceeds 256B File 02 limit');
     dataParts.push(le3(piccDataOffset));
+  }
+  if (ttMirror && effTtKeyNo !== 0x0F) {
+    if (ttStatusOffset === null || ttStatusOffset < 0 || ttStatusOffset + 2 > 256) {
+      throw new Error('TTStatusOffset (2B) out of File 02 bounds');
+    }
+    dataParts.push(le3(ttStatusOffset));
   }
   if (sdmFileReadKeyNo !== 0x0F) {
     if (sdmMacOffset + 16 > 256) throw new Error('SDMMACOffset + 16 exceeds 256B File 02 limit');
@@ -1108,6 +1373,7 @@ export function buildNtag424SunTemplate({
   const hasPicc = tpl.includes('{PICC}');
   const hasUid = tpl.includes('{UID}');
   const hasCtr = tpl.includes('{CTR}');
+  const hasTt = tpl.includes('{TT}');
   const hasCmac = tpl.includes('{CMAC}');
 
   const isPlainMeta = sdmMetaReadKeyNo === 0x0E || (!hasPicc && (hasUid || hasCtr));
@@ -1131,10 +1397,11 @@ export function buildNtag424SunTemplate({
   const SENTINEL_PICC = 'P'.repeat(32);
   const SENTINEL_UID = 'U'.repeat(14);
   const SENTINEL_CTR = 'T'.repeat(6);
+  const SENTINEL_TT = 'S'.repeat(2);
   const SENTINEL_CMAC = 'M'.repeat(16);
 
   const countToken = (s, tok) => s.split(tok).length - 1;
-  for (const tok of ['{PICC}', '{UID}', '{CTR}', '{CMAC}']) {
+  for (const tok of ['{PICC}', '{UID}', '{CTR}', '{TT}', '{CMAC}']) {
     if (countToken(tpl, tok) > 1) throw new Error(`Placeholder ${tok} may only appear once in the URL template`);
   }
 
@@ -1142,12 +1409,14 @@ export function buildNtag424SunTemplate({
     .replace('{PICC}', SENTINEL_PICC)
     .replace('{UID}', SENTINEL_UID)
     .replace('{CTR}', SENTINEL_CTR)
+    .replace('{TT}', SENTINEL_TT)
     .replace('{CMAC}', SENTINEL_CMAC);
 
   const zeroUrl = tpl
     .replace('{PICC}', '0'.repeat(32))
     .replace('{UID}', '0'.repeat(14))
     .replace('{CTR}', '0'.repeat(6))
+    .replace('{TT}', '0'.repeat(2))
     .replace('{CMAC}', '0'.repeat(16));
 
   const sentinelNdef = encodeRecords([{ kind: 'uri', prefix: '', uri: sentinelUrl }]);
@@ -1175,6 +1444,7 @@ export function buildNtag424SunTemplate({
   const piccDataOffset = hasPicc ? findOff(SENTINEL_PICC, '{PICC}') : 0;
   const uidOffset = hasUid ? findOff(SENTINEL_UID, '{UID}') : null;
   const ctrOffset = hasCtr ? findOff(SENTINEL_CTR, '{CTR}') : null;
+  const ttStatusOffset = hasTt ? findOff(SENTINEL_TT, '{TT}') : null;
   const sdmMacOffset = hasCmac ? findOff(SENTINEL_CMAC, '{CMAC}') : 0;
 
   // Header + 1-byte URI identifier code sits immediately before the compressed URI remainder:
@@ -1185,6 +1455,7 @@ export function buildNtag424SunTemplate({
     hasPicc ? piccDataOffset : null,
     hasUid ? uidOffset : null,
     hasCtr ? ctrOffset : null,
+    hasTt ? ttStatusOffset : null,
   ].filter((v) => v !== null);
   const firstDynamicOffset = firstDynamicCandidates.length ? Math.min(...firstDynamicCandidates) : uriAsciiStartOffset;
 
@@ -1212,6 +1483,9 @@ export function buildNtag424SunTemplate({
     if (hasCtr && sdmMacOffset < ctrOffset + 6) {
       throw new Error('{CMAC} overlaps {CTR} - place {CMAC} after {CTR}');
     }
+    if (hasTt && sdmMacOffset < ttStatusOffset + 2) {
+      throw new Error('{CMAC} overlaps {TT} - place {CMAC} after {TT}');
+    }
   }
 
   const sdmSettings = buildNtag424SdmSettings({
@@ -1221,14 +1495,17 @@ export function buildNtag424SunTemplate({
     sdmEnabled: true,
     uidMirror: isPlainMeta ? hasUid : true,
     ctrMirror: isPlainMeta ? hasCtr : true,
+    ttMirror: hasTt,
     asciiEncoding: true,
     piccDataOffset,
     uidOffset,
     ctrOffset,
+    ttStatusOffset,
     sdmMacInputOffset,
     sdmMacOffset,
     sdmMetaReadKeyNo: effMetaKeyNo,
     sdmFileReadKeyNo: effFileReadKeyNo,
+    sdmTtStatusKeyNo: hasTt ? 0x0E : 0x0F,
     sdmCtrRetKeyNo,
   });
 
@@ -1239,6 +1516,7 @@ export function buildNtag424SunTemplate({
     hasPicc,
     hasUid,
     hasCtr,
+    hasTt,
     hasCmac,
     macInputScope,
     ndefBytes: zeroNdef,
@@ -1250,6 +1528,7 @@ export function buildNtag424SunTemplate({
     piccDataOffset: hasPicc ? piccDataOffset : null,
     uidOffset,
     ctrOffset,
+    ttStatusOffset,
     sdmMacInputOffset: hasCmac ? sdmMacInputOffset : null,
     sdmMacOffset: hasCmac ? sdmMacOffset : null,
     sdmMetaReadKeyNo: effMetaKeyNo,
@@ -1273,7 +1552,7 @@ export function computeNtag424SunMac({ uidBytes, counter = 1, sdmMacKeyBytes, ma
   const sv2 = new Uint8Array(16);
   sv2.set(sv2Raw.slice(0, 16));
   const sesMacKey = aes128Cmac(sdmMacKeyBytes, sv2);
-  const fullMac = aes128Cmac(sesMacKey, textEnc.encode(macInputAscii || ''));
+  const fullMac = aes128Cmac(sesMacKey, _dfTextEnc.encode(macInputAscii || ''));
   return fmtHexCompact(truncateEv2Mac(fullMac));
 }
 
@@ -1285,6 +1564,7 @@ export function mirrorSdmIntoFileBytes({
   sdm,
   uidHex = '04112233445566',
   counter = 1,
+  ttStatusAscii = 'CC',
   sdmEncKeyHex = NTAG424_ZERO_KEY_HEX,
   sdmMacKeyHex = NTAG424_ZERO_KEY_HEX,
   randomPadHex = '',
@@ -1300,12 +1580,12 @@ export function mirrorSdmIntoFileBytes({
   let piccDataHex = '';
   if (sdm.sdmMetaReadKeyNo === 0x0E) {
     if (sdm.uidMirror && sdm.uidOffset !== null && sdm.uidOffset + 14 <= out.length) {
-      out.set(textEnc.encode(fmtHexCompact(uid)), sdm.uidOffset);
+      out.set(_dfTextEnc.encode(fmtHexCompact(uid)), sdm.uidOffset);
     }
     if (sdm.ctrMirror && sdm.ctrOffset !== null && sdm.ctrOffset + 6 <= out.length) {
       // NXP TechSupport / AN12196: ASCII counter on contactless interface is MSB-first, while SV2 is LSB-first!
       const ctrAsciiMsb = ctr.toString(16).toUpperCase().padStart(6, '0');
-      out.set(textEnc.encode(ctrAsciiMsb), sdm.ctrOffset);
+      out.set(_dfTextEnc.encode(ctrAsciiMsb), sdm.ctrOffset);
     }
   } else if (sdm.sdmMetaReadKeyNo <= 0x04 && sdm.piccDataOffset !== null && sdm.piccDataOffset + 32 <= out.length) {
     const encKey = parseHex(sdmEncKeyHex);
@@ -1322,7 +1602,12 @@ export function mirrorSdmIntoFileBytes({
     plain16.set(pad, prefix.length);
     const enc16 = aes128CbcEncrypt(plain16, encKey, new Uint8Array(16));
     piccDataHex = fmtHexCompact(enc16);
-    out.set(textEnc.encode(piccDataHex), sdm.piccDataOffset);
+    out.set(_dfTextEnc.encode(piccDataHex), sdm.piccDataOffset);
+  }
+
+  const ttClean = String(ttStatusAscii || 'CC').toUpperCase().padEnd(2, 'C').slice(0, 2);
+  if (sdm.ttMirror && sdm.ttStatusOffset !== null && sdm.ttStatusOffset !== undefined && sdm.ttStatusOffset + 2 <= out.length) {
+    out.set(_dfTextEnc.encode(ttClean), sdm.ttStatusOffset);
   }
 
   let cmacHex = '';
@@ -1331,7 +1616,7 @@ export function mirrorSdmIntoFileBytes({
     const macKey = parseHex(sdmMacKeyHex);
     if (macKey.length !== 16) throw new Error('SDM FileRead MAC Key must be 16 bytes (32 hex chars)');
     const inStart = sdm.sdmMacInputOffset ?? sdm.sdmMacOffset;
-    macInputAscii = textDec.decode(out.slice(inStart, sdm.sdmMacOffset));
+    macInputAscii = _dfTextDec.decode(out.slice(inStart, sdm.sdmMacOffset));
     cmacHex = computeNtag424SunMac({
       uidBytes: uid,
       counter: ctr,
@@ -1340,12 +1625,12 @@ export function mirrorSdmIntoFileBytes({
       hasUid: sdm.uidMirror,
       hasCtr: sdm.ctrMirror,
     });
-    out.set(textEnc.encode(cmacHex), sdm.sdmMacOffset);
+    out.set(_dfTextEnc.encode(cmacHex), sdm.sdmMacOffset);
   }
 
   const nlen = out.length >= 2 ? ((out[0] << 8) | out[1]) : 0;
   const ndefBytes = out.slice(2, 2 + nlen);
-  return { fileBytes: out, ndefBytes, piccDataHex, cmacHex, macInputAscii };
+  return { fileBytes: out, ndefBytes, piccDataHex, ttStatusAscii: ttClean, cmacHex, macInputAscii };
 }
 
 /**
@@ -1355,6 +1640,7 @@ export function generateNtag424SunTap({
   urlTemplate = 'https://example.com/tap?p={PICC}&c={CMAC}',
   uidHex = '04112233445566',
   counter = 1,
+  ttStatusAscii = 'CC',
   sdmEncKeyHex = NTAG424_ZERO_KEY_HEX,
   sdmMacKeyHex = NTAG424_ZERO_KEY_HEX,
   sdmMetaReadKeyNo = 0x00,
@@ -1379,6 +1665,7 @@ export function generateNtag424SunTap({
     sdm: parsedFs.sdm,
     uidHex,
     counter,
+    ttStatusAscii,
     sdmEncKeyHex,
     sdmMacKeyHex,
     randomPadHex,
@@ -1389,6 +1676,7 @@ export function generateNtag424SunTap({
     .replace('{PICC}', mirrored.piccDataHex)
     .replace('{UID}', uidClean)
     .replace('{CTR}', ctrClean)
+    .replace('{TT}', mirrored.ttStatusAscii)
     .replace('{CMAC}', mirrored.cmacHex);
 
   return {
@@ -1397,6 +1685,7 @@ export function generateNtag424SunTap({
     uid: fmtHex(parseHex(uidHex)),
     uidCompact: uidClean,
     piccDataHex: mirrored.piccDataHex,
+    ttStatusAscii: mirrored.ttStatusAscii,
     cmacHex: mirrored.cmacHex,
     macInputAscii: mirrored.macInputAscii,
     ndefBytes: mirrored.ndefBytes,
@@ -1494,6 +1783,7 @@ export function extractSunFromUrl(urlStr) {
   let piccDataHex = '';
   let uidHex = '';
   let ctrAsciiHex = '';
+  let ttStatusAscii = '';
   let cmacHex = '';
   let firstDynPos = -1;
   let cmacValPos = -1;
@@ -1519,8 +1809,11 @@ export function extractSunFromUrl(urlStr) {
         } else if (['uid', 'u'].includes(k) && /^[0-9a-fA-F]{14}$/.test(v)) {
           uidHex = v.toUpperCase();
           if (firstDynPos < 0 || valPos < firstDynPos) firstDynPos = valPos;
-        } else if (['ctr', 'counter', 'cnt'].includes(k) && /^[0-9a-fA-F]{6}$/.test(v)) {
+        } else if (['ctr', 'counter', 'cnt', 'n'].includes(k) && /^[0-9a-fA-F]{6}$/.test(v)) {
           ctrAsciiHex = v.toUpperCase();
+          if (firstDynPos < 0 || valPos < firstDynPos) firstDynPos = valPos;
+        } else if (['tt', 'tamper', 'tt_status'].includes(k) && /^[cCoOiI]{2}$/.test(v)) {
+          ttStatusAscii = v.toUpperCase();
           if (firstDynPos < 0 || valPos < firstDynPos) firstDynPos = valPos;
         }
       }
@@ -1572,6 +1865,10 @@ export function extractSunFromUrl(urlStr) {
     piccDataHex,
     uidHex,
     counter: ctrAsciiHex ? parseInt(ctrAsciiHex, 16) : null,
+    ttStatusAscii,
+    ttDecoded: ttStatusAscii.length === 2
+      ? decodeNtag424TtStatus(new Uint8Array([ttStatusAscii.charCodeAt(0), ttStatusAscii.charCodeAt(1)]))
+      : null,
     cmacHex,
     macCandidates: candidates,
   };
@@ -1649,6 +1946,9 @@ export function verifyNtag424SunUrl(urlStr, {
     ...chosen,
     url: extracted.url,
     cmacHex: extracted.cmacHex,
+    ttStatus: extracted.ttStatusAscii,
+    ttStatusAscii: extracted.ttStatusAscii,
+    ttDecoded: extracted.ttDecoded,
     previousCounter,
     replayStatus,
   };
@@ -1710,14 +2010,17 @@ export async function provisionNtag424Sun(drv, tg, {
     sdmEnabled: true,
     uidMirror: built.isPlainMeta ? built.hasUid : true,
     ctrMirror: built.isPlainMeta ? built.hasCtr : true,
+    ttMirror: built.hasTt,
     asciiEncoding: true,
     piccDataOffset: built.piccDataOffset ?? 0,
     uidOffset: built.uidOffset,
     ctrOffset: built.ctrOffset,
+    ttStatusOffset: built.ttStatusOffset,
     sdmMacInputOffset: built.sdmMacInputOffset ?? 0,
     sdmMacOffset: built.sdmMacOffset ?? 0,
     sdmMetaReadKeyNo: built.sdmMetaReadKeyNo,
     sdmFileReadKeyNo: built.sdmFileReadKeyNo,
+    sdmTtStatusKeyNo: built.hasTt ? 0x0E : 0x0F,
     sdmCtrRetKeyNo: built.sdmCtrRetKeyNo,
     session: changeSession,
   });
@@ -1758,8 +2061,12 @@ export async function disableNtag424Sdm(drv, tg, {
  * WriteData (0x8D), ReadData (0xAD), ChangeKey (0xC4, Case 1 & Case 2), GetCardUID (0x51), and live on-tap SUN mirroring.
  */
 export class MockNTAG424DNA {
-  constructor(uid = parseHex('04112233445566')) {
+  constructor(uid = parseHex('04112233445566'), opts = {}) {
     this.uid = uid.length === 7 ? uid : parseHex('04112233445566');
+    this.tagTamper = Boolean(opts.tagTamper);
+    this.ttPerm = String(opts.ttPerm || 'C').slice(0, 1).toUpperCase();
+    this.ttCurr = String(opts.ttCurr || 'C').slice(0, 1).toUpperCase();
+    this.ttPlainAllowed = opts.ttPlainAllowed !== false;
     this.atqa = new Uint8Array([0x03, 0x44]);
     this.sak = 0x20;
     this.ats = parseHex('06 75 77 81 02 80');
@@ -1821,6 +2128,7 @@ export class MockNTAG424DNA {
       sdm: fs.sdm,
       uidHex: fmtHexCompact(this.uid),
       counter: this.sdmReadCtr,
+      ttStatusAscii: `${this.ttPerm}${this.ttCurr}`,
       sdmEncKeyHex: fmtHexCompact(this.keys[metaKeyIdx]),
       sdmMacKeyHex: fmtHexCompact(this.keys[macKeyIdx]),
     });
@@ -1929,7 +2237,8 @@ export class MockNTAG424DNA {
     // GetVersion (0x60 -> 0xAF -> 0xAF): hwType=0x04, hwSub=0x01, hwMaj=0x30 (48), hwMin=0x00, hwStor=0x11 (416B)
     if (ins === 0x60) {
       this.pendingVerStage = 1;
-      return { status: 0x00, data: new Uint8Array([0x04, 0x04, 0x01, 0x30, 0x00, 0x11, 0x05, 0x91, 0xAF]) };
+      const hwSub = this.tagTamper ? 0x02 : 0x01;
+      return { status: 0x00, data: new Uint8Array([0x04, 0x04, hwSub, 0x30, 0x00, 0x11, 0x05, 0x91, 0xAF]) };
     }
     if (ins === 0xAF && this.pendingVerStage === 1) {
       this.pendingVerStage = 2;
@@ -2082,6 +2391,19 @@ export class MockNTAG424DNA {
       const ok = this._verifyEv2MacCmd(0x51, new Uint8Array(0), data);
       if (!ok) return { status: 0x00, data: new Uint8Array([0x91, 0x1E]) };
       return { status: 0x00, data: this._buildEv2Response(0x00, this.uid) };
+    }
+
+    // GetTTStatus (0xF7) on NTAG 424 DNA TagTamper
+    if (ins === 0xF7) {
+      if (!this.tagTamper) return { status: 0x00, data: new Uint8Array([0x91, 0x1C]) };
+      const ttBytes = new Uint8Array([this.ttPerm.charCodeAt(0), this.ttCurr.charCodeAt(0)]);
+      if (!data.length && this.ttPlainAllowed) {
+        return { status: 0x00, data: concatBytes(ttBytes, new Uint8Array([0x91, 0x00])) };
+      }
+      if (!this.session) return { status: 0x00, data: new Uint8Array([0x91, 0xAE]) };
+      const ok = this._verifyEv2MacCmd(0xF7, new Uint8Array(0), data);
+      if (!ok) return { status: 0x00, data: new Uint8Array([0x91, 0x1E]) };
+      return { status: 0x00, data: this._buildEv2Response(0x00, ttBytes) };
     }
 
     // ChangeKey (0xC4) in EV2 CommMode.Full (requires Key #0 session)

@@ -69,7 +69,7 @@ function computeAmiiboUidPwdHex(getPageBytes) {
 // NDEF TLV & Filament Payload Byte Locators (OpenTag3D, OpenSpool, OpenPrintTag)
 // =============================================================================
 
-const TNF_NAMES = [
+const _MEM_TNF_NAMES = [
   '0x00 Empty',
   '0x01 Well-Known RTD',
   '0x02 MIME Media',
@@ -87,7 +87,7 @@ function makeNdefHeaderBits(hdr) {
     { bit: 5, name: 'CF', zero: 'Complete record', one: 'Chunk Flag (chunked payload continues)' },
     { bit: 4, name: 'SR', zero: '32-bit Payload Length (4 bytes)', one: 'Short Record (1-byte Payload Length, 0-255B)' },
     { bit: 3, name: 'IL', zero: 'No ID Length / Record ID field', one: 'ID Length & Record ID present' },
-    { hi: 2, lo: 0, name: 'TNF', explain: (v) => TNF_NAMES[v] || `TNF ${v}` },
+    { hi: 2, lo: 0, name: 'TNF', explain: (v) => _MEM_TNF_NAMES[v] || `TNF ${v}` },
   ]);
 }
 
@@ -236,7 +236,7 @@ function locateTlvAndNdefByte(stream, targetOffset) {
   return null;
 }
 
-function readU16BE(buf, off) {
+function _memReadU16BE(buf, off) {
   if (!buf || off + 1 >= buf.length) return 0;
   return ((buf[off] << 8) | buf[off + 1]) >>> 0;
 }
@@ -247,9 +247,9 @@ function describeOpenTag3DPayloadByte(payload, off, b, ft) {
   let detail = `OpenTag3D binary payload byte at ${offHex}.`;
 
   if (off <= 0x01) {
-    const v = (readU16BE(payload, 0x00) / 1000).toFixed(3);
+    const v = (_memReadU16BE(payload, 0x00) / 1000).toFixed(3);
     field = `Spec Version[${off}] (BE uint16 / 1000)`;
-    detail = `OpenTag3D specification version = v${v} (raw ${readU16BE(payload, 0x00)}).`;
+    detail = `OpenTag3D specification version = v${v} (raw ${_memReadU16BE(payload, 0x00)}).`;
   } else if (off >= 0x02 && off <= 0x06) {
     field = `Base Material[${off - 0x02}] (5B ASCII)`;
     detail = `ASCII ${asciiChar(b)} · Base polymer = "${ft?.material || 'PLA'}".`;
@@ -282,7 +282,7 @@ function describeOpenTag3DPayloadByte(payload, off, b, ft) {
     field = `Manufacture Timestamp: ${parts[off - 0x84]}`;
     detail = `Manufacture date = ${ft?.production_date || 'unset'} (raw byte ${b ?? 0}).`;
   } else if (off === 0x8C || off === 0x8D) {
-    const um = readU16BE(payload, 0x8C);
+    const um = _memReadU16BE(payload, 0x8C);
     field = `Filament Diameter[${off - 0x8C}] (um BE uint16)`;
     detail = `Nominal filament diameter = ${(um / 1000).toFixed(2)} mm (${um} um).`;
   } else if (off === 0x8E) {
@@ -319,21 +319,21 @@ function describeOpenTag3DPayloadByte(payload, off, b, ft) {
     field = 'Drying Time (hours uint8)';
     detail = `Recommended drying duration = ${b ?? 0} hours.`;
   } else if (off === 0x9C || off === 0x9D) {
-    const mg = readU16BE(payload, 0x9C);
+    const mg = _memReadU16BE(payload, 0x9C);
     field = `Material Density[${off - 0x9C}] (mg/cm3 BE uint16)`;
     detail = `Polymer density = ${(mg / 1000).toFixed(3)} g/cm3 (${mg} mg/cm3).`;
   } else if (off === 0x9E || off === 0x9F) {
     field = `Target Spool Weight[${off - 0x9E}] (g BE uint16)`;
-    detail = `Full spool net filament weight = ${readU16BE(payload, 0x9E)} g.`;
+    detail = `Full spool net filament weight = ${_memReadU16BE(payload, 0x9E)} g.`;
   } else if (off === 0xA0 || off === 0xA1) {
     field = `Empty Spool Tare[${off - 0xA0}] (g BE uint16)`;
-    detail = `Empty spool tare weight = ${readU16BE(payload, 0xA0)} g.`;
+    detail = `Empty spool tare weight = ${_memReadU16BE(payload, 0xA0)} g.`;
   } else if (off === 0xA2 || off === 0xA3) {
     field = `Filament Length[${off - 0xA2}] (m BE uint16)`;
-    detail = `Measured / remaining filament length = ${readU16BE(payload, 0xA2)} m.`;
+    detail = `Measured / remaining filament length = ${_memReadU16BE(payload, 0xA2)} m.`;
   } else if (off === 0xA4 || off === 0xA5) {
     field = `Measured Net Weight[${off - 0xA4}] (g BE uint16)`;
-    detail = `Measured / remaining net filament weight = ${readU16BE(payload, 0xA4)} g.`;
+    detail = `Measured / remaining net filament weight = ${_memReadU16BE(payload, 0xA4)} g.`;
   }
   return {
     sectionTitle: `OpenTag3D Binary Payload (${offHex})`,
@@ -516,10 +516,10 @@ function describeLocatedNdefByte(loc, b, tag) {
   }
   if (loc.kind === 'ndef_hdr') {
     return {
-      titleSuffix: `NDEF Record #${loc.recIdx + 1} Header (${loc.typeStr || TNF_NAMES[loc.tnf]})`,
+      titleSuffix: `NDEF Record #${loc.recIdx + 1} Header (${loc.typeStr || _MEM_TNF_NAMES[loc.tnf]})`,
       pageDesc: `Bit-packed NDEF record flags and Type Name Format (${loc.payloadLen}-byte payload).`,
       byteName: `NDEF Header (${hex2(loc.hdr)})`,
-      byteDesc: `TNF=${TNF_NAMES[loc.tnf]} · ${loc.sr ? 'Short Record (1B len)' : 'Normal Record (4B len)'}${loc.typeStr ? ` · Type "${loc.typeStr}"` : ''}.`,
+      byteDesc: `TNF=${_MEM_TNF_NAMES[loc.tnf]} · ${loc.sr ? 'Short Record (1B len)' : 'Normal Record (4B len)'}${loc.typeStr ? ` · Type "${loc.typeStr}"` : ''}.`,
       bits: b !== null ? makeNdefHeaderBits(b) : [],
     };
   }
@@ -533,7 +533,7 @@ function describeLocatedNdefByte(loc, b, tag) {
     return { titleSuffix: `NDEF Record #${loc.recIdx + 1} ID Length`, pageDesc: 'Length of optional NDEF Record ID (IL=1).', byteName: 'ID Length', byteDesc: `Record ID length = ${loc.idLen} bytes.`, bits: [] };
   }
   if (loc.kind === 'ndef_type') {
-    return { titleSuffix: `NDEF Record #${loc.recIdx + 1} Type ("${loc.typeStr}")`, pageDesc: `NDEF Type identifier (${TNF_NAMES[loc.tnf]}).`, byteName: `Type String[${loc.offsetInType}]`, byteDesc: `ASCII ${asciiChar(b)} in NDEF Type "${loc.typeStr}".`, bits: [] };
+    return { titleSuffix: `NDEF Record #${loc.recIdx + 1} Type ("${loc.typeStr}")`, pageDesc: `NDEF Type identifier (${_MEM_TNF_NAMES[loc.tnf]}).`, byteName: `Type String[${loc.offsetInType}]`, byteDesc: `ASCII ${asciiChar(b)} in NDEF Type "${loc.typeStr}".`, bits: [] };
   }
   if (loc.kind === 'ndef_id') {
     return { titleSuffix: `NDEF Record #${loc.recIdx + 1} Record ID`, pageDesc: 'Optional NDEF Record ID used for cross-references.', byteName: `Record ID[${loc.offsetInId}]`, byteDesc: `ASCII ${asciiChar(b)} in Record ID.`, bits: [] };
@@ -674,8 +674,8 @@ function describeLocatedNdefByte(loc, b, tag) {
       return { titleSuffix: 'Field532 Crypto Payload Data', pageDesc: `Cryptographic key material, signature, or ciphertext (${pb.length - labelEnd} bytes).`, byteName: `Crypto Data[${off - labelEnd}]`, byteDesc: `Binary payload byte ${hex2(b ?? 0)}.`, bits: [] };
     }
     return {
-      titleSuffix: `NDEF Record #${loc.recIdx + 1} Payload (${loc.typeStr || TNF_NAMES[loc.tnf]})`,
-      pageDesc: `NDEF payload body (${loc.payloadLen} bytes, ${TNF_NAMES[loc.tnf]}).`,
+      titleSuffix: `NDEF Record #${loc.recIdx + 1} Payload (${loc.typeStr || _MEM_TNF_NAMES[loc.tnf]})`,
+      pageDesc: `NDEF payload body (${loc.payloadLen} bytes, ${_MEM_TNF_NAMES[loc.tnf]}).`,
       byteName: `Payload Byte +${loc.payloadOffset}`,
       byteDesc: `Hex ${hex2(b ?? 0)} · ASCII ${asciiChar(b)}.`,
       bits: [],
@@ -962,9 +962,383 @@ function describeType2MirrorAtOffset(mirror, userOff) {
 /**
  * Return rich documentation for a Type 2 (or Type 1 Topaz) page and optional byte index (0..3).
  */
+function describeSt25tbByte(tag, blockNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === blockNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  const u32 = (bytes && bytes.length === 4)
+    ? (((bytes[0]) | (bytes[1] << 8) | (bytes[2] << 16) | (bytes[3] << 24)) >>> 0)
+    : null;
+  let title = blockNum === 255 ? 'Block 255 (0xFF) - ST25TB System OTP & Write-Lock Register' : `Block ${blockNum} (${hex2(blockNum)})`;
+  let pageDesc = '';
+  let byteName = byteIdx !== null ? `Byte ${byteIdx}` : 'Full Block (4 bytes)';
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  let bits = [];
+
+  if (blockNum === 255) {
+    pageDesc = '32-bit System Area at address 0xFF: bits 0..15 permanently write-lock EEPROM blocks (0 = locked, 1 = writable); upper bits hold ST reload/OTP flags.';
+    if (byteIdx === 0 || byteIdx === 1) {
+      byteName = `Block Lock Mask[${byteIdx}] (Active-Low OTP)`;
+      byteDesc = 'Each bit cleared to 0 permanently write-protects the corresponding ST25TB block group (factory 0xFF = unlocked).';
+      if (b !== null) {
+        bits = makeBitRows(b, [7, 6, 5, 4, 3, 2, 1, 0].map((i) => ({
+          bit: i,
+          name: `L_${byteIdx * 8 + i}`,
+          zero: `Block group ${byteIdx * 8 + i} PERMANENTLY LOCKED (0)`,
+          one: `Block group ${byteIdx * 8 + i} writable (1)`,
+        })));
+      }
+    } else if (byteIdx !== null) {
+      byteName = `System OTP Flag[${byteIdx - 2}]`;
+      byteDesc = `ST25TB system configuration / reload counter byte (${hex2(b ?? 0xFF)}).`;
+    }
+  } else if (blockNum <= 4) {
+    title += ' - Resettable OTP / Boolean Flag Area';
+    pageDesc = 'Blocks 0..4 behave as bitwise-AND One-Time Programmable flags (bits clear 1 -> 0 until an erase/reload cycle decrements Counter Block 5).';
+    if (byteIdx !== null) {
+      byteName = `Resettable OTP Byte ${byteIdx}`;
+      byteDesc = `Bitwise-AND OTP byte (${hex2(b ?? 0xFF)}; 0xFF = unprogrammed).`;
+    }
+  } else if (blockNum === 5 || blockNum === 6) {
+    title += ` - 32-Bit Hardware Down-Counter${u32 !== null ? ` (0x${u32.toString(16).toUpperCase().padStart(8, '0')} = ${u32})` : ''}`;
+    pageDesc = 'Monotonic 32-bit little-endian countdown register: hardware rejects writes whose unsigned 32-bit value is greater than or equal to the current stored value.';
+    if (byteIdx !== null) {
+      byteName = `Counter${blockNum}[${byteIdx}] (LE uint32)`;
+      byteDesc = u32 !== null ? `32-bit remaining count = ${u32} (0x${u32.toString(16).toUpperCase().padStart(8, '0')}).` : byteDesc;
+    }
+  } else {
+    title += ' - ST25TB User EEPROM Block';
+    pageDesc = `4-byte ISO 14443-2B user EEPROM word (byte offsets ${blockNum * 4}..${blockNum * 4 + 3}).`;
+    if (byteIdx !== null) {
+      byteName = `EEPROM Byte +${blockNum * 4 + byteIdx}`;
+    }
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: blockNum === 255
+      ? (byteIdx !== null ? `Sys 0xFF +${byteIdx}` : 'Sys Block 0xFF (4B)')
+      : (byteIdx !== null ? `Blk ${blockNum} +${byteIdx}` : `Blk ${blockNum} (4B)`),
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits,
+  };
+}
+
+function describePicopassByte(tag, blockNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === blockNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  let title = `PicoPass Block ${blockNum} (${hex2(blockNum)})`;
+  let pageDesc = '';
+  let byteName = byteIdx !== null ? `Byte ${byteIdx}` : 'Full Block (8 bytes)';
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  let bits = [];
+
+  if (blockNum === 0) {
+    title += ' - Card Serial Number (CSN, 8 Bytes)';
+    pageDesc = 'Factory-programmed 64-bit PicoPass / HID iCLASS anti-collision Card Serial Number (used as input to diversified key derivation). Bytes 5..7 encode manufacturer/silicon ID (FE FF 12 E0 = HID iCLASS).';
+    if (byteIdx !== null) {
+      byteName = byteIdx >= 5 ? `CSN[${byteIdx}] (HID / Inside Silicon Marker)` : `CSN[${byteIdx}] (Unique Serial)`;
+    }
+  } else if (blockNum === 1) {
+    title += ' - PicoPass Configuration Block';
+    pageDesc = 'Defines application Area 1 limit (byte 0), OTP bytes (bytes 1..2), block write-lock mask, chip fuse/personalization mode (byte 7), and memory split.';
+    if (byteIdx === 0) {
+      byteName = 'App Limit (Application 1 End Block)';
+      byteDesc = `Application 1 spans up to Block ${b ?? 0x12} (${hex2(b ?? 0x12)}).`;
+    } else if (byteIdx === 7 && b !== null) {
+      byteName = 'Fuse / Personalization Byte';
+      byteDesc = 'Controls Personalization vs Application mode and cryptographic key lock fuses.';
+      bits = makeBitRows(b, [
+        { bit: 7, name: 'FUSE_PERS', zero: 'LOCKED in Application Mode (0)', one: 'Open Personalization Mode (1)' },
+        { bit: 6, name: 'FUSE_CRYPT1', zero: 'Crypt1 fuse blown (0)', one: 'Crypt1 fuse intact (1)' },
+        { bit: 5, name: 'FUSE_CRYPT0', zero: 'Crypt0 fuse blown (0)', one: 'Crypt0 fuse intact (1)' },
+        { bit: 4, name: 'RA', zero: 'Read access requires authentication (0)', one: 'Anonymous / open read enabled (1)' },
+      ]);
+    }
+  } else if (blockNum === 2) {
+    title += ' - e-Purse / Monotonic Anti-Replay Counter';
+    pageDesc = '8-byte PicoPass debit e-purse / transaction counter participating in 64-bit mutual MAC authentication.';
+  } else if (blockNum === 3 || blockNum === 4) {
+    const kName = blockNum === 3 ? 'Kd (Debit Key, App 1)' : 'Kc (Credit Key, App 2)';
+    title += ` - ${kName} (Write-Only / Diversified 8B Key)`;
+    pageDesc = `64-bit secret ${kName} derived from master key + CSN (masked on unauthenticated dumps).`;
+  } else if (blockNum === 5) {
+    title += ' - Application Issuer Area (AIA)';
+    pageDesc = '8-byte Application Issuer Area metadata block.';
+  } else if (blockNum === 6) {
+    title += ' - HID iCLASS Access Control Header / PIN Config';
+    pageDesc = 'HID iCLASS Block 6 access-control descriptor preceding the encrypted Wiegand credential in Block 7.';
+  } else if (blockNum >= 7 && blockNum <= 9) {
+    title += ' - HID iCLASS Encrypted Wiegand Credential Block';
+    pageDesc = '3DES/DES-encrypted HID iCLASS physical access credential (Facility Code + Card Number).';
+  } else {
+    title += ' - Application Data Block (8 Bytes)';
+    pageDesc = `PicoPass user application block ${blockNum} (card byte offsets ${blockNum * 8}..${blockNum * 8 + 7}).`;
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: byteIdx !== null ? `Blk ${blockNum} +${byteIdx}` : `Blk ${blockNum} (8B)`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits,
+  };
+}
+
+function describeKovioByte(tag, pageNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === pageNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  const totalPages = tag?.pages?.length || 4;
+  const totalBytes = totalPages * 4;
+  const absOff = pageNum * 4 + (byteIdx ?? 0);
+  const kv = tag?.kovio || {};
+  let title = `Kovio Word ${pageNum} (Bytes ${pageNum * 4}..${pageNum * 4 + 3})`;
+  let pageDesc = `Kovio / Thinfilm NFC Barcode ${totalBytes * 8}-bit mask/laser-programmed Type-A ROM bitstream (transmitted continuously on RF power-up without REQ/WUPA anticollision).`;
+  let byteName = byteIdx !== null ? `Barcode Byte +${absOff}` : `Word ${pageNum} (4 bytes)`;
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  let bits = [];
+
+  if (pageNum === 0 && byteIdx === 0) {
+    const mfg = b !== null ? (b & 0x7F) : 0x37;
+    byteName = 'Start Bit (Bit 7) + ISO 7816-6 Manufacturer ID (Bits 6:0)';
+    byteDesc = `Bit 7 = ${(b !== null && (b & 0x80)) ? '1 (Valid NFC Barcode framing start bit)' : '0 (Non-standard)'}; Mfg ID = ${hex2(mfg)} (${mfg === 0x37 ? 'Kovio / Thinfilm Electronics' : 'Custom IC Vendor'}).`;
+    if (b !== null) {
+      bits = makeBitRows(b, [
+        { bit: 7, name: 'START_BIT', zero: '0 = Missing framing MSB', one: '1 = Valid NFC Forum Type NFC Barcode start marker' },
+        { hi: 6, lo: 0, name: 'MFG_ID', explain: (v) => `0x${v.toString(16).toUpperCase().padStart(2, '0')} = ${v === 0x37 ? 'Kovio / Thinfilm (0x37)' : 'ISO/IEC 7816-6 Manufacturer ID'}` },
+      ]);
+    }
+  } else if (pageNum === 0 && byteIdx === 1) {
+    const pfxMap = { 0x01: 'http://www.', 0x02: 'https://www.', 0x03: 'http://', 0x04: 'https://', 0x05: 'EPC / GS1 Identifier', 0xFE: 'Custom / Raw Payload' };
+    byteName = 'URI Prefix / Data Format Code (Byte 1)';
+    byteDesc = `${hex2(b ?? 0)} = ${pfxMap[b] || 'Proprietary Barcode Format'}${kv.decodedUri ? ` (Full URI: ${kv.decodedUri})` : ''}.`;
+  } else if (byteIdx !== null && absOff >= totalBytes - 2) {
+    const crcIdx = absOff - (totalBytes - 2);
+    byteName = `16-Bit Barcode CRC[${crcIdx}] (${crcIdx === 0 ? 'MSB' : 'LSB'})`;
+    byteDesc = `Stored CRC = ${kv.crcStoredHex || '-'} (${kv.crcValid ? `VALID OK via ${kv.crcScheme || 'CRC-16'}` : `Expected CCITT ${kv.crcExpectedCcittHex || '-'}`}).`;
+  } else if (byteIdx !== null && absOff >= 2) {
+    byteName = `URI / Payload Body[${absOff - 2}]`;
+    byteDesc = b === 0x00
+      ? '0x00 = Null terminator / zero padding before 16-bit CRC.'
+      : `ASCII '${asciiChar(b)}' (${hex2(b)})${kv.decodedUri ? ` in "${kv.decodedUri}"` : ''}.`;
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: byteIdx !== null ? `ROM +${absOff} (${hex2(absOff)})` : `Word ${pageNum} (+${pageNum * 4}..+${pageNum * 4 + 3})`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits,
+  };
+}
+
+function describeSr176Byte(tag, blockNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === blockNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  let title = `SR176 Block ${blockNum} (${hex2(blockNum)})`;
+  let pageDesc = '';
+  let byteName = byteIdx !== null ? `Byte ${byteIdx}` : 'Full Block (2 bytes)';
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  let bits = [];
+
+  if (blockNum <= 3) {
+    title += ` - 64-Bit Factory UID Word ${blockNum} (Read-Only)`;
+    pageDesc = 'STMicroelectronics SR176 Blocks 0..3 store the immutable 64-bit ISO/IEC 14443-2B UID (Block 3 MSB = 0xE0, ST Mfg = 0x02).';
+    if (byteIdx !== null) {
+      byteName = `UID[${blockNum * 2 + byteIdx}] (${byteIdx === 0 ? 'LSB' : 'MSB'})`;
+    }
+  } else if (blockNum === 15) {
+    title += ' - Chip_ID & Block-Pair OTP Write-Protection Register';
+    pageDesc = 'Block 15 Byte 0 holds the 4-bit anti-collision Chip_ID; Byte 1 holds 8 irreversible OTP lock bits protecting block pairs (0..1) through (14..15).';
+    if (byteIdx === 0) {
+      byteName = 'Chip_ID (4-Bit Slot Identifier)';
+      byteDesc = `Active 4-bit SR176 Chip_ID = 0x${((b ?? 0) & 0x0F).toString(16).toUpperCase()} (used by SELECT 0x0E <Chip_ID>).`;
+    } else if (byteIdx === 1) {
+      byteName = 'LockReg (OTP Block-Pair Protection Mask)';
+      byteDesc = 'Each bit set to 1 permanently write-protects a 2-block (32-bit) pair on SR176.';
+      if (b !== null) {
+        bits = makeBitRows(b, [7, 6, 5, 4, 3, 2, 1, 0].map((i) => ({
+          bit: i,
+          name: `L_${i * 2}_${i * 2 + 1}`,
+          zero: `Blocks ${i * 2}..${i * 2 + 1} writable (0)`,
+          one: `Blocks ${i * 2}..${i * 2 + 1} PERMANENTLY LOCKED (1)`,
+        })));
+      }
+    }
+  } else {
+    title += ' - SR176 User EEPROM Word (2 Bytes)';
+    pageDesc = `Writable 16-bit EEPROM block ${blockNum} (user byte offsets ${(blockNum - 4) * 2}..${(blockNum - 4) * 2 + 1} of 22B user memory). Written via 0x09 <blk> <b0> <b1>.`;
+    if (byteIdx !== null) {
+      byteName = `User Word ${blockNum}[${byteIdx}]`;
+    }
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: byteIdx !== null ? `Blk ${blockNum} +${byteIdx}` : `Blk ${blockNum} (2B)`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits,
+  };
+}
+
+function describeAskCtsByte(tag, pageNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === pageNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  const wordAddr = pageNum * 2 + (byteIdx !== null ? Math.floor(byteIdx / 2) : 0);
+  let title = `ASK CTS Row ${pageNum} (16-Bit Words ${pageNum * 2}..${pageNum * 2 + 1})`;
+  let pageDesc = '';
+  let byteName = byteIdx !== null ? `Word ${wordAddr} ${byteIdx % 2 === 0 ? 'MSB' : 'LSB'}` : `Row ${pageNum} (2 x 16-bit Words)`;
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+
+  if (pageNum === 0) {
+    title += ' - Transit Network / Issuer System Code & OTP Header';
+    pageDesc = 'ASK CTS256B / CTS512B C-Ticket Row 0: identifies transit operator network code and factory/issuer configuration.';
+  } else if (pageNum === 1) {
+    title += ' - C-Ticket Serial & Batch Word';
+    pageDesc = 'Unique paper ticket batch / serial words read via MultiRead (0x62) after 0x40 wakeup.';
+  } else if (pageNum <= 3) {
+    title += ' - Decrementing Ride Counter / Validation Zone';
+    pageDesc = 'Monotonic fare-gate ride counter and anti-tearing backup words written with complemented integrity bytes (0xA0 <addr> <d0> <d1> <~d0> <~d1>).';
+  } else {
+    title += ' - Transit Contract & Validation Timestamp Data';
+    pageDesc = `Writable CTS C-Ticket user words ${pageNum * 2}..${pageNum * 2 + 1} (byte offsets ${pageNum * 4}..${pageNum * 4 + 3}).`;
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: byteIdx !== null ? `Word ${wordAddr}[${byteIdx % 2}]` : `Words ${pageNum * 2}..${pageNum * 2 + 1}`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits: [],
+  };
+}
+
+function describeCryptoRfByte(tag, pageNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === pageNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  let title = '';
+  let pageDesc = '';
+  let byteName = byteIdx !== null ? `Byte ${byteIdx}` : 'Row (4 bytes)';
+  let byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  let bits = [];
+
+  if (pageNum >= 64) {
+    const sysOff = (pageNum - 64) * 4 + (byteIdx ?? 0);
+    title = `CryptoRF System Zone Row ${pageNum - 64} (0xB6 +0x${((pageNum - 64) * 4).toString(16).toUpperCase().padStart(2, '0')})`;
+    pageDesc = 'Atmel / Microchip AT88RF04C 16-byte System Configuration Zone (Read System Zone 0xB6): Access Registers AR0..AR3, Password/Crypto Key Set mapping, Answer-to-Reset ID, and OTP Fuses.';
+    if (pageNum === 64 && byteIdx !== null) {
+      byteName = `AR${byteIdx} (User Zone ${byteIdx} Access Register)`;
+      byteDesc = b === 0xFF
+        ? `0xFF = User Zone ${byteIdx} open read/write (no CryptoMemory mutual authentication or password required).`
+        : `Access mode register ${hex2(b)} governing password / stream-cipher authentication on User Zone ${byteIdx}.`;
+      if (b !== null) {
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 6, name: 'PM', explain: (v) => `Password Mode (${v === 3 ? 'Free' : `Mode ${v}`})` },
+          { bit: 5, name: 'ENC', zero: '0 = Ciphertext channel required', one: '1 = Plaintext channel allowed' },
+          { bit: 4, name: 'AUTH', zero: '0 = CryptoMemory auth required', one: '1 = Open without auth' },
+          { hi: 3, lo: 0, name: 'PW_SET', explain: (v) => `Password / Key Set selector (0x${v.toString(16).toUpperCase()})` },
+        ]);
+      }
+    } else if (byteIdx !== null) {
+      byteName = `System Zone[0x${sysOff.toString(16).toUpperCase().padStart(2, '0')}]`;
+    }
+  } else {
+    const zone = Math.floor(pageNum / 16);
+    const zoneOff = (pageNum % 16) * 4 + (byteIdx ?? 0);
+    title = `CryptoRF User Zone ${zone} · Row ${pageNum % 16} (+${(pageNum % 16) * 4}..+${(pageNum % 16) * 4 + 3})`;
+    pageDesc = `AT88RF04C 64-byte User Zone ${zone} (selected via Set User Zone 0xB4 0${zone}, read via 0xB2, written via 0xB0).`;
+    if (byteIdx !== null) {
+      byteName = `Zone ${zone} Byte +${zoneOff}`;
+    }
+  }
+
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: pageNum >= 64
+      ? `Sys +${(pageNum - 64) * 4 + (byteIdx ?? 0)}`
+      : `Z${Math.floor(pageNum / 16)} +${(pageNum % 16) * 4 + (byteIdx ?? 0)}`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits,
+  };
+}
+
+function describeBPrimeByte(tag, pageNum, byteIdx = null) {
+  const po = (tag?.pages || []).find((p) => p.page === pageNum);
+  const bytes = po && po.hex && !po.hex.includes('--') ? parseHex(po.hex) : null;
+  const b = (bytes && byteIdx !== null && byteIdx < bytes.length) ? bytes[byteIdx] : null;
+  const title = `Innovatron ISO 14443-B' Row ${pageNum}${po?.label ? ` · ${po.label}` : ''}`;
+  const pageDesc = "Legacy Innovatron ISO 14443-B' (B-Prime) frame captured via APGEN (01 0F FF FF 00 10) over PN532 Type-B 10% ASK / BPSK InCommunicateThru (Calypso CD97 / GTML / CTS).";
+  const byteName = byteIdx !== null ? `${po?.label || `Row ${pageNum}`} Byte +${byteIdx}` : (po?.label || `Row ${pageNum}`);
+  const byteDesc = b !== null ? `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.` : (po ? po.hex : '-');
+  return {
+    title,
+    pageDesc,
+    byteName,
+    byteDesc,
+    offsetBadge: byteIdx !== null ? `B' Row ${pageNum} +${byteIdx}` : `B' Row ${pageNum}`,
+    hex: b !== null ? hex2(b) : (po ? po.hex : '-'),
+    bin: b !== null ? toBin8(b) : '',
+    dec: b !== null ? b : null,
+    bits: [],
+  };
+}
+
 export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
   if (tag?.family === 'type1') {
     return describeTopazType1Byte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'st25tb') {
+    return describeSt25tbByte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'picopass') {
+    return describePicopassByte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'kovio') {
+    return describeKovioByte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'sr176') {
+    return describeSr176Byte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'cts') {
+    return describeAskCtsByte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'cryptorf') {
+    return describeCryptoRfByte(tag, pageNum, byteIdx);
+  }
+  if (tag?.family === 'b_prime') {
+    return describeBPrimeByte(tag, pageNum, byteIdx);
   }
   const chip = tag?.chip || 'NTAG215';
   const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
@@ -988,6 +1362,7 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
   const prop = tag?.proprietary_tag;
   const isAmiibo = prop && prop.kind === 'gaming_amiibo';
   const isLego = prop && prop.kind === 'gaming_lego_dimensions';
+  const isRumbleU = prop && prop.kind === 'gaming_pokemon_rumble_u';
 
   let pageTitle = `Page ${pageNum} (${hex2(pageNum)})`;
   let pageDesc = '';
@@ -1002,7 +1377,11 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
       byteName = 'UID0 (Manufacturer ID)';
       byteDesc = b === 0x04
         ? '0x04 = NXP Semiconductors (ISO/IEC 7816-6 manufacturer code).'
-        : 'Manufacturer ID byte (0x04 is NXP Semiconductors).';
+        : (b === 0x02
+            ? '0x02 = STMicroelectronics (ISO/IEC 7816-6 manufacturer code, e.g. ST25TN512 / ST25TN01K).'
+            : (b === 0x05
+                ? '0x05 = Infineon Technologies (ISO/IEC 7816-6 manufacturer code, e.g. SLE 66R01P my-d move / SLE 66R32P my-d NFC).'
+                : 'Manufacturer ID byte per ISO/IEC 7816-6 (0x04 = NXP, 0x02 = STMicroelectronics, 0x05 = Infineon).'));
     } else if (byteIdx === 1 || byteIdx === 2) {
       byteName = `UID${byteIdx} (Serial Number)`;
       byteDesc = `Factory-assigned unique serial number byte ${byteIdx} (immutable).`;
@@ -1204,8 +1583,19 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
         ]);
       }
     } else if (byteIdx === 1) {
-      byteName = 'RFUI';
-      byteDesc = 'Reserved byte (keep 0x00).';
+      if (profile.hasTagTamper213) {
+        byteName = 'TT_CFG (NTAG213 TT Enable & Permanent Lock)';
+        byteDesc = 'Controls NTAG213 TT conductive loop sampling, mirror injection, and TT_MSG write locking.';
+        if (b !== null) {
+          bits = makeBitRows(b, [
+            { bit: 3, name: 'TT_LOCK', zero: 'TT_MSG (Page 45) & TT config writable', one: 'TT_MSG & TT config PERMANENTLY LOCKED' },
+            { hi: 2, lo: 1, name: 'TT_MIRROR / EN', explain: (v) => v === 0 ? 'Tag Tamper disabled' : `Tag Tamper active (mode ${v})` },
+          ]);
+        }
+      } else {
+        byteName = 'RFUI';
+        byteDesc = 'Reserved byte (keep 0x00).';
+      }
     } else if (byteIdx === 2) {
       byteName = 'AUTHLIM0 (AUTH_LIM[7:0])';
       byteDesc = `Low 8 bits of 10-bit failed-authentication limit (combined 10-bit AUTH_LIM = ${lim10 === 0 ? '0 = disabled' : `${lim10} max failed attempts; each success decrements counter by 16`}).`;
@@ -1299,8 +1689,26 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
       else if (byteIdx === 2) { byteName = 'CTT_LOWER_LIMIT'; byteDesc = `Lower capacitive tamper threshold (${b ?? 0} counts).`; }
       else if (byteIdx === 3) { byteName = 'RFUI'; byteDesc = 'Reserved byte (keep 0x00).'; }
     }
+  } else if (profile.isUltralightAes && pageNum >= 48 && pageNum <= 59) {
+    const slotIdx = Math.floor((pageNum - 48) / 4);
+    const slotNames = ['DataProtKey (Key #0: Memory Access & CMAC_PROT)', 'UIDRetrKey (Key #1: Random-ID UID Retrieval)', 'OriginalityKey (Key #2: NXP Originality Check)'];
+    const pOff = (pageNum - 48) % 4;
+    pageTitle += ` - ${slotNames[slotIdx]} Word ${pOff} (Write-Only 128-bit AES Key)`;
+    pageDesc = `16-byte AES-128 key stored in reversed byte order across Pages ${48 + slotIdx * 4}..${51 + slotIdx * 4} (K15..K00). Hardware masks reads as 00 00 00 00.`;
+    if (byteIdx !== null) {
+      const kIdx = 15 - (pOff * 4 + byteIdx);
+      byteName = `Key#${slotIdx}[K${String(kIdx).padStart(2, '0')}] (Write-Only)`;
+      byteDesc = `Reversed AES-128 key byte K${String(kIdx).padStart(2, '0')} (unreadable over RF).`;
+    }
+  } else if (profile.hasTagTamper213 && pageNum === 45) {
+    pageTitle += ' - TT_MSG (NTAG213 TT 4-Byte Custom Tag Tamper Message)';
+    pageDesc = '4-byte custom Tag Tamper ASCII/hex message returned by READ_TT_STATUS (0xA4 0x00) and mirrored into NDEF when TT_EN=1.';
+    if (byteIdx !== null) {
+      byteName = `TT_MSG[${byteIdx}]`;
+      byteDesc = `Custom Tag Tamper message byte ${byteIdx} (${asciiChar(b)}).`;
+    }
   } else if (pageNum === profile.cfg0Page) {
-    pageTitle += ' - CFG0 (Mirroring & AUTH0)';
+    pageTitle += ` - CFG0 (Mirroring${profile.hasFieldDetect ? ', Field Detect' : ''}${profile.hasTagTamper213 ? ', Tag Tamper' : ''} & AUTH0)`;
     pageDesc = 'Controls ASCII UID/NFC-Counter mirroring into user memory and sets AUTH0 (first page requiring password auth).';
     if (byteIdx === 0) {
       byteName = 'MIRROR (Mirroring & Modulation Config)';
@@ -1337,9 +1745,15 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
         bits = makeBitRows(b, [
           { bit: 7, name: 'PROT', zero: 'Write-only protection (reads stay open)', one: 'Read AND Write protection (from AUTH0)' },
           { bit: 6, name: 'CFGLCK', zero: 'Config pages writable', one: 'CONFIG PAGES PERMANENTLY LOCKED!' },
+          ...(profile.isUltralightAes ? [{
+            bit: 5,
+            name: 'CMAC_PROT',
+            zero: 'Plain commands/responses after 0x1A AES auth',
+            one: 'CMAC_PROT ENABLED: 8-byte odd-truncated AES-CMAC required on commands & multi-byte responses',
+          }] : []),
           { bit: 4, name: 'NFC_CNT_EN', zero: '24-bit NFC tap counter disabled', one: '24-bit NFC tap counter ENABLED' },
-          { bit: 3, name: 'NFC_CNT_PWD_PROT', zero: 'READ_CNT open without password', one: 'READ_CNT requires password auth' },
-          { hi: 2, lo: 0, name: 'AUTHLIM', explain: (v) => v === 0 ? 'Unlimited password attempts' : `Max ${v} failed PWD attempts before permanent lock!` },
+          { bit: 3, name: 'NFC_CNT_PWD_PROT', zero: 'READ_CNT open without auth', one: 'READ_CNT requires authentication' },
+          { hi: 2, lo: 0, name: 'AUTHLIM', explain: (v) => v === 0 ? 'Unlimited auth attempts (or 10-bit AUTHLIM in bytes 2-3 on UL-AES)' : `Max ${v} failed auth attempts before permanent lock!` },
         ]);
       }
     } else if (byteIdx === 1) {
@@ -1740,6 +2154,46 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
         pageDesc = 'Trailing user page (Page 39) prior to NTAG213 Dynamic Lock (Page 40).';
         if (byteIdx !== null) { byteName = `Page 39 Byte ${byteIdx}`; byteDesc = `Hex ${hex2(b ?? 0)}.`; }
       }
+    } else if (isRumbleU) {
+      const ru = prop.pokemon_rumble_u || {};
+      if (pageNum >= 4 && pageNum <= 7) {
+        const sigOff = (pageNum - 4) * 4 + (byteIdx || 0);
+        pageTitle += ' - Pokemon Rumble U Figure Signature ("PKMN-RUMBLE-U")';
+        pageDesc = '16-byte Pokemon Rumble U figure signature block across Pages 4-7 ("PKMN-RUMBLE-U\0\0\0" on 48-page MIFARE Ultralight C).';
+        if (byteIdx !== null) {
+          byteName = sigOff < 13 ? `Rumble U Magic[${sigOff}]` : `Header Zero Pad[${sigOff - 13}]`;
+          byteDesc = sigOff < 13
+            ? `ASCII ${asciiChar(b)} · Figure identification magic "PKMN-RUMBLE-U".`
+            : 'Null-padding byte following 13-byte ASCII magic.';
+        }
+      } else if (pageNum === 8) {
+        pageTitle += ` - Pokemon Rumble U Species & Variant (${ru.species_name || 'Pokemon'})`;
+        pageDesc = `Bytes 0-1 = 16-bit BE National Dex / Species ID (0x${(ru.species_id ?? 0).toString(16).toUpperCase().padStart(4, '0')} = ${ru.species_name || 'Unknown'}); Bytes 2-3 = 16-bit BE Variant/Form ID (0x${(ru.variant ?? 0).toString(16).toUpperCase().padStart(4, '0')}).`;
+        if (byteIdx === 0 || byteIdx === 1) {
+          byteName = `Species / Dex ID[${byteIdx}] (BE uint16)`;
+          byteDesc = `National Dex / Species ID = ${ru.species_id ?? 0} (${ru.species_name || 'Pokemon'}).`;
+        } else if (byteIdx === 2 || byteIdx === 3) {
+          byteName = `Figure Variant / Form[${byteIdx - 2}] (BE uint16)`;
+          byteDesc = `Figure Variant / Special Form code = 0x${(ru.variant ?? 0).toString(16).toUpperCase().padStart(4, '0')}.`;
+        }
+      } else if (pageNum === 9) {
+        pageTitle += ` - Pokemon Rumble U Power Rating & Move/Trait (Power ${ru.power ?? 0})`;
+        pageDesc = `Bytes 0-1 = 16-bit BE Figure Power Level (${ru.power ?? 0}); Bytes 2-3 = 16-bit BE Special Trait / Move slot (0x${(ru.trait ?? 0).toString(16).toUpperCase().padStart(4, '0')}).`;
+        if (byteIdx === 0 || byteIdx === 1) {
+          byteName = `Power Rating[${byteIdx}] (BE uint16)`;
+          byteDesc = `Figure Power Rating = ${ru.power ?? 0} (0x${(ru.power ?? 0).toString(16).toUpperCase().padStart(4, '0')}).`;
+        } else if (byteIdx === 2 || byteIdx === 3) {
+          byteName = `Move / Special Trait[${byteIdx - 2}] (BE uint16)`;
+          byteDesc = `Special Trait / Move code = 0x${(ru.trait ?? 0).toString(16).toUpperCase().padStart(4, '0')}.`;
+        }
+      } else {
+        pageTitle += ' - Pokemon Rumble U User / Save Slot Page';
+        pageDesc = `MIFARE Ultralight C figure user page ${pageNum} (customizable power-up & battle stats area, Pages 10-39).`;
+        if (byteIdx !== null) {
+          byteName = `Rumble U Save Byte +${userOffset}`;
+          byteDesc = `Hex ${hex2(b ?? 0)} · ASCII ${asciiChar(b)}.`;
+        }
+      }
     } else {
       const hiddenStart = tag?.hidden_data?.detected ? tag.hidden_data.startByte : null;
       const inHidden = hiddenStart !== null && userOffset >= hiddenStart;
@@ -1876,6 +2330,8 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
         : ` Skylanders Sector ${sectorNum} uses MD5(UID || Sector) diversified Key A.`;
     } else if (prop?.kind === 'gaming_disney_infinity') {
       keyOriginNote = ' Disney Infinity uses SHA-1 PRNG UID-diversified Key A across all 5 MIFARE Mini sectors.';
+    } else if (prop?.kind === 'gaming_sega_aime') {
+      keyOriginNote = ' Sega Aime / Bandai Namco Banapassport arcade readers authenticate using static Key A 574343467632 (ASCII "WCCFv2").';
     } else if (ft?.format === 'creality_cfs' && sectorNum === 1) {
       keyOriginNote = ' Creality CFS stores spool ASCII data in Sector 1 (default Key A FFFFFFFFFFFF or Creality key).';
     }
@@ -2140,6 +2596,40 @@ export function describeMifareClassicByte(tag, sectorNum, blockNum, byteIdx = nu
         pageDesc = 'Disney Infinity 5-sector MIFARE Mini AES-128-ECB encrypted figure progression (character level, XP, skill tree unlocks, and CRC-32).';
         if (byteIdx !== null && b !== null) { byteName = `Infinity Save Byte ${byteIdx}`; byteDesc = `AES-128-ECB encrypted Disney Infinity save byte (${hex2(b)}).`; }
       }
+    } else if (prop && prop.kind === 'gaming_sega_aime') {
+      const aime = prop.sega_aime || {};
+      if (sectorNum === 0 && blockNum === 2) {
+        title += ` - Sega Aime / Banapassport 20-Digit BCD Access Code (${aime.access_code_formatted || 'Arcade ID'})`;
+        pageDesc = 'Amusement IC / Sega Aime / Bandai Namco Banapassport credential block (Sector 0 Block 2): Bytes 0..5 = 0x00 reserved prefix; Bytes 6..15 = 20-digit packed BCD Access Code printed on the back of the card.';
+        if (byteIdx !== null) {
+          if (byteIdx < 6) {
+            byteName = `Aime Reserved Prefix[${byteIdx}] (0x00)`;
+            byteDesc = `Leading zero byte ${byteIdx}/5 before 10-byte BCD Access Code (${hex2(b ?? 0)}).`;
+          } else {
+            const bcdIdx = byteIdx - 6;
+            const dHi = b !== null ? ((b >>> 4) & 0x0F) : 0;
+            const dLo = b !== null ? (b & 0x0F) : 0;
+            const pos1 = bcdIdx * 2 + 1;
+            const pos2 = bcdIdx * 2 + 2;
+            byteName = `BCD Access Code Digits ${pos1}–${pos2} (Byte ${byteIdx})`;
+            byteDesc = `Packed BCD digits #${pos1}='${dHi}' and #${pos2}='${dLo}' of 20-digit Access Code ${aime.access_code_formatted || ''}.`;
+            if (b !== null) {
+              bits = makeBitRows(b, [
+                { hi: 7, lo: 4, name: `Digit #${pos1}`, explain: (v) => v <= 9 ? `BCD decimal digit ${v}` : `Invalid BCD nibble 0x${v.toString(16).toUpperCase()}` },
+                { hi: 3, lo: 0, name: `Digit #${pos2}`, explain: (v) => v <= 9 ? `BCD decimal digit ${v}` : `Invalid BCD nibble 0x${v.toString(16).toUpperCase()}` },
+              ]);
+            }
+          }
+        }
+      } else if (sectorNum === 0 && blockNum === 1) {
+        title += ' - Sega Aime / Banapassport Sector 0 Block 1 (Reserved Zero Block)';
+        pageDesc = 'Reserved zeroed block in Sector 0 (authenticated under Key A 574343467632 "WCCFv2").';
+        if (byteIdx !== null) { byteName = `S0B1 Reserved[${byteIdx}]`; byteDesc = `Hex ${hex2(b ?? 0)}.`; }
+      } else {
+        title += ` - Sega Aime / Banapassport Arcade Sector ${sectorNum} Block`;
+        pageDesc = 'Unused / cabinet-reserved sector block on Sega Aime / Banapassport MIFARE Classic 1K card (player profile lives on Sega ALL.Net / Bandai Namco server keyed by Block 2 Access Code).';
+        if (byteIdx !== null && b !== null) { byteName = `Arcade Data Byte ${byteIdx}`; byteDesc = `Hex ${hex2(b)}.`; }
+      }
     } else {
       // Check if MAD1 NDEF stream on MIFARE Classic carries an NDEF filament payload (OpenTag3D / OpenSpool / OpenPrintTag)
       let matchedMadNdef = null;
@@ -2201,6 +2691,48 @@ export function describeType2PageRole(tag, pageNum, fallbackRegion = 'user') {
     if (pageNum === 3) return 'CC2/3 + User';
     return tag.proprietary_tag?.kind === 'gaming_topaz512' ? 'user · Rumble U' : 'user · Topaz';
   }
+  if (tag.family === 'st25tb') {
+    if (pageNum === 255) return 'config · Sys OTP';
+    if (pageNum <= 4) return 'lock · Reset OTP';
+    if (pageNum === 5 || pageNum === 6) return 'counter · 32b';
+    return 'user · EEPROM';
+  }
+  if (tag.family === 'picopass') {
+    if (pageNum === 0) return 'uid · CSN (8B)';
+    if (pageNum === 1) return 'config · Fuses';
+    if (pageNum === 2) return 'counter · ePurse';
+    if (pageNum === 3) return 'lock · Kd Key';
+    if (pageNum === 4) return 'lock · Kc Key';
+    if (pageNum === 5) return 'lock · AIA';
+    if (pageNum === 6) return 'user · PIN/Hdr';
+    if (pageNum >= 7 && pageNum <= 9) return 'user · Wiegand';
+    return 'user · App Data';
+  }
+  if (tag.family === 'kovio') {
+    const lastPg = Math.max(3, (tag.pages?.length || 4) - 1);
+    if (pageNum === 0) return 'uid · Mfg+Prefix';
+    if (pageNum === lastPg) return 'lock · Body+CRC16';
+    return 'user · URI ROM';
+  }
+  if (tag.family === 'sr176') {
+    if (pageNum <= 3) return 'uid · 64b UID';
+    if (pageNum === 15) return 'lock · ChipID+OTP';
+    return 'user · 2B Word';
+  }
+  if (tag.family === 'cts') {
+    if (pageNum === 0) return 'uid · Network ID';
+    if (pageNum === 1) return 'config · Ticket SN';
+    if (pageNum <= 3) return 'counter · Rides';
+    return 'user · Fare Data';
+  }
+  if (tag.family === 'cryptorf') {
+    if (pageNum >= 64) return 'config · Sys Zone';
+    return `user · Zone ${Math.floor(pageNum / 16)}`;
+  }
+  if (tag.family === 'b_prime') {
+    const po = (tag.pages || []).find((p) => p.page === pageNum);
+    return po?.label || (pageNum <= 1 ? "config · B' ATR" : 'user · Calypso SFI');
+  }
   const prop = tag.proprietary_tag;
   const ft = tag.filament_tag;
   if (prop?.kind === 'gaming_amiibo') {
@@ -2241,6 +2773,12 @@ export function describeType2PageRole(tag, pageNum, fallbackRegion = 'user') {
     if (pageNum === 36 || pageNum === 37) return 'user · LEGO Toy ID';
     if (pageNum === 38) return 'user · LEGO Role';
     if (pageNum === 39) return 'user · LEGO Tail';
+  }
+  if (prop?.kind === 'gaming_pokemon_rumble_u' && fallbackRegion === 'user') {
+    if (pageNum >= 4 && pageNum <= 7) return 'user · Rumble Magic';
+    if (pageNum === 8) return 'user · Dex / Form';
+    if (pageNum === 9) return 'user · Power/Trait';
+    return 'user · Rumble Save';
   }
   if (fallbackRegion === 'user') {
     const chip = tag.chip || 'NTAG215';
@@ -2285,6 +2823,15 @@ export function describeType2PageRole(tag, pageNum, fallbackRegion = 'user') {
   if (fallbackRegion === 'config') {
     const chip = tag.chip || '';
     const profile = NTAG_PROFILES[chip];
+    if (profile && profile.isUltralightAes) {
+      if (pageNum === profile.cfg0Page) return 'config · CFG0';
+      if (pageNum === profile.cfg1Page) return 'config · CFG1 (CMAC)';
+      if (pageNum >= 48 && pageNum <= 51) return 'config · DataProtKey';
+      if (pageNum >= 52 && pageNum <= 55) return 'config · UIDRetrKey';
+      if (pageNum >= 56 && pageNum <= 59) return 'config · OrigKey';
+      return 'config · RFUI';
+    }
+    if (profile && profile.hasTagTamper213 && pageNum === 45) return 'config · TT_MSG';
     if (profile && profile.isNtag22x) {
       if (pageNum === profile.cfg0Page) return 'config · CFG_0';
       if (pageNum === profile.cfg1Page) return 'config · CFG_1';
@@ -2310,6 +2857,7 @@ export function describeMifareBlockRole(tag, sectorNum, blockNum, isTrailer = fa
     if (ft?.format === 'bambu_lab') return 'HKDF Keys';
     if (prop?.kind === 'gaming_skylanders') return sectorNum === 0 ? 'Static Key' : 'MD5 Key';
     if (prop?.kind === 'gaming_disney_infinity') return 'SHA1 Key';
+    if (prop?.kind === 'gaming_sega_aime') return 'WCCFv2 Key';
     return '';
   }
   if (blockNum === 0) return '';
@@ -2344,6 +2892,11 @@ export function describeMifareBlockRole(tag, sectorNum, blockNum, isTrailer = fa
     if (sectorNum === 0 && blockNum === 1) return 'Figure Hdr';
     if (sectorNum === 0 && blockNum === 2) return 'Owner/CRC';
     return 'Save Slot';
+  }
+  if (prop?.kind === 'gaming_sega_aime') {
+    if (sectorNum === 0 && blockNum === 2) return '20d Access ID';
+    if (sectorNum === 0 && blockNum === 1) return 'Aime Rsvd';
+    return '';
   }
   return '';
 }
@@ -2392,11 +2945,13 @@ function buildNtag424SettingsFieldMap(bytes) {
   const ctrMirror = Boolean(sdmOpt & 0x40);
   const ctrLim = Boolean(sdmOpt & 0x20);
   const encFile = Boolean(sdmOpt & 0x10);
+  const ttMirror = Boolean(sdmOpt & 0x08);
+  const ttKey = (bytes[8] >>> 4) & 0x0F;
   const metaKey = (sdmAr1 >>> 4) & 0x0F;
   const fileKey = sdmAr1 & 0x0F;
 
-  map[7] = { field: 'SDMOptions', role: 'config', tip: 'SDMOptions bitmask (UID, SDMReadCtr, CtrLimit, SDMENCFileData, ASCII)' };
-  map[8] = { field: 'SDMAccess[0] (RFU|CtrRet)', role: 'lock', tip: 'SDMAccessRights LSB: RFU [7:4] | SDMCtrRet [3:0]' };
+  map[7] = { field: 'SDMOptions', role: 'config', tip: 'SDMOptions bitmask (UID, SDMReadCtr, CtrLimit, SDMENCFileData, TTStatus, ASCII)' };
+  map[8] = { field: 'SDMAccess[0] (TT|CtrRet)', role: 'lock', tip: 'SDMAccessRights LSB: SDMTTStatus [7:4] | SDMCtrRet [3:0]' };
   map[9] = { field: 'SDMAccess[1] (Meta|File)', role: 'lock', tip: 'SDMAccessRights MSB: SDMMetaRead [7:4] | SDMFileRead [3:0]' };
 
   let pos = 10;
@@ -2421,6 +2976,9 @@ function buildNtag424SettingsFieldMap(bytes) {
     if (ctrMirror) push24('SDMReadCtrOffset', 'byte-sdm-ctr', 'File 02h start offset of 6B plain MSB-first ASCII Read Counter');
   } else if (metaKey <= 0x04 && (uidMirror || ctrMirror)) {
     push24('PICCDataOffset', 'byte-sdm-picc', 'File 02h start offset of 32B AES-128 encrypted PICCData mirror');
+  }
+  if (ttMirror && ttKey !== 0x0F) {
+    push24('TTStatusOffset', 'byte-sdm-ctr', 'File 02h start offset of 2B TagTamper status mirror (Perm||Curr: CC/CO/OO)');
   }
   if (fileKey !== 0x0F) {
     push24('SDMMACInputOffset', 'byte-sdm-macin', 'File 02h start offset fed into AES-CMAC (signed up to SDMMACOffset)');
@@ -2485,6 +3043,15 @@ function classifyNtag424File02Byte(fileOff, fs) {
       shortRole: 'Ctr Mirror',
       tip: `File 02h +${fileOff}: Plain MSB-first ASCII SDMReadCtr mirror [${idx}/6].${macInSuffix}`,
       sdmDetail: `NTAG 424 DNA SDM Plain ASCII Read Counter Mirror [${idx}/6] (SDMReadCtrOffset=${s.ctrOffset}, mirrored MSB-first in ASCII while SV2 uses LSB-first 24-bit counter).${macInSuffix}`,
+    };
+  }
+  if (s.ttStatusOffset !== null && s.ttStatusOffset !== undefined && fileOff >= s.ttStatusOffset && fileOff < s.ttStatusOffset + 2) {
+    const idx = fileOff - s.ttStatusOffset;
+    return {
+      cssClass: 'byte-sdm-ctr',
+      shortRole: 'TTStatus',
+      tip: `File 02h +${fileOff}: TagTamper ${idx === 0 ? 'Permanent Lock' : 'Current Loop'} status mirror ('C' Closed / 'O' Open).${macInSuffix}`,
+      sdmDetail: `NTAG 424 DNA TagTamper Status Mirror [${idx}/2] (TTStatusOffset=${s.ttStatusOffset}: Byte 0 = Permanent open latch, Byte 1 = Current conductive wire loop state).${macInSuffix}`,
     };
   }
   if (s.sdmMacOffset !== null && fileOff >= s.sdmMacOffset && fileOff < s.sdmMacOffset + 16) {
@@ -2556,6 +3123,10 @@ function chunkBytesIntoRows(bytes, {
  * and Type 3 (FeliCa) tags. Returns [] for Type 1/2, MIFARE Classic, virtual NDEF profiles, and
  * non-memory smartcards (EMV, FIDO2, PIV, OpenPGP, ePassport, SEOS, Calypso, bare non-NDEF DESFire).
  */
+function bytesToPrintableAsciiLocal(buf) {
+  return Array.from(buf || [], (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join('');
+}
+
 export function buildStructuredMemorySections(tag) {
   if (!tag || typeof tag !== 'object') return [];
   if ((Array.isArray(tag.pages) && tag.pages.length > 0) || (Array.isArray(tag.sectors) && tag.sectors.length > 0)) {
@@ -2564,6 +3135,93 @@ export function buildStructuredMemorySections(tag) {
   if (tag.family === 'ndef' || tag.protocol === 'NDEF') return [];
 
   const sections = [];
+
+  // --- NFCIP-1 Peer-to-Peer LLCP 1.1 + SNEP v1.0 Wire Frame ---
+  if (tag.family === 'p2p_snep' && tag.p2p_snep && tag.p2p_snep.raw_hex) {
+    const raw = parseHex(tag.p2p_snep.raw_hex);
+    const llcpLen = Number(tag.p2p_snep.llcp_header_len || 0);
+    const snepStart = llcpLen;
+    const ndefStart = snepStart + 6;
+    if (raw.length >= 6) {
+      sections.push({
+        id: 't_snep_wire',
+        platform: 'p2p_snep',
+        llcpLen,
+        snepStart,
+        ndefStart,
+        title: `NFCIP-1 Peer-to-Peer · ${llcpLen ? `LLCP 1.1 (${tag.p2p_snep.ptype_name}) + ` : ''}SNEP v${tag.p2p_snep.snep_version || '1.0'} ${tag.p2p_snep.snep_code_name || 'PUT'}`,
+        badge: `${raw.length}B Wire (${tag.used_bytes || 0}B NDEF)`,
+        badgeClass: 'pill-green',
+        badgeTip: 'Complete ISO/IEC 18092 NFC-DEP Peer-to-Peer LLCP 1.1 + SNEP v1.0 wire frame with bit-level DSAP/PTYPE/SSAP, N(S)/N(R), SNEP header, and embedded NDEF record inspection.',
+        subtitle: llcpLen
+          ? `Bytes 0..${llcpLen - 1} = LLCP Header (DSAP 0x${(tag.p2p_snep.dsap ?? 4).toString(16).toUpperCase().padStart(2, '0')} <- SSAP 0x${(tag.p2p_snep.ssap ?? 32).toString(16).toUpperCase().padStart(2, '0')}); Bytes ${snepStart}..${ndefStart - 1} = SNEP v1.0 Header; Bytes ${ndefStart}..${raw.length - 1} = Beamed NDEF Message.`
+          : `Bytes 0..5 = SNEP v1.0 Header; Bytes 6..${raw.length - 1} = Beamed NDEF Message.`,
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(raw, {
+          stride: 16,
+          labelFn: (_, start) => `Wire +0x${start.toString(16).toUpperCase().padStart(2, '0')}`,
+          rowClassFn: (_, start) => start === 0 ? 'reg-cc' : '',
+          roleFn: (_, start) => {
+            if (start === 0 && llcpLen > 0) return 'LLCP+SNEP+NDEF';
+            if (start < ndefStart) return 'SNEP + NDEF';
+            return 'NDEF Beam';
+          },
+          roleTipFn: () => 'ISO 18092 NFCIP-1 Peer-to-Peer LLCP / SNEP wire payload',
+          byteMetaFn: (off) => {
+            if (off < llcpLen) {
+              return { cssClass: 'byte-t4-nlen', tip: `LLCP Header[${off}]` };
+            }
+            if (off < ndefStart) {
+              return { cssClass: 'byte-sdm-ctr', tip: `SNEP v1.0 Header[${off - snepStart}]` };
+            }
+            return { cssClass: 'byte-sdm-macin', tip: `Beamed NDEF Message[+${off - ndefStart}]` };
+          },
+        }),
+      });
+      return sections;
+    }
+  }
+
+  // --- Proxmark3 .trace RF Wire-Capture Frame Stream ---
+  if (tag.family === 'rf_trace' && tag.rf_trace && Array.isArray(tag.rf_trace.packets) && tag.rf_trace.packets.length) {
+    const pkts = tag.rf_trace.packets;
+    const maxRows = Math.min(pkts.length, 256);
+    const traceRows = [];
+    for (let i = 0; i < maxRows; i++) {
+      const p = pkts[i];
+      const pBytes = p.hex ? parseHex(p.hex) : new Uint8Array(0);
+      const shown = pBytes.subarray(0, Math.min(pBytes.length, 32));
+      const byteItems = Array.from(shown, (bVal, idx) => ({
+        hex: bVal.toString(16).toUpperCase().padStart(2, '0'),
+        absOffset: idx,
+        cssClass: p.isResponse ? 'byte-sdm-ctr' : 'byte-t4-nlen',
+        tip: `Frame #${p.index} (${p.dirShort}) Byte +${idx}`,
+      }));
+      traceRows.push({
+        rowIdx: i,
+        pktIndex: p.index,
+        startOffset: 0,
+        label: `#${String(p.index).padStart(3, '0')} ${p.dirShort}`,
+        rowClass: p.isResponse ? '' : 'reg-cc',
+        ascii: bytesToPrintableAsciiLocal(shown),
+        role: (p.annotation || p.layer || 'RF').slice(0, 26),
+        roleTip: `${p.direction} @ +${p.relMs} ms (delta ${p.deltaUs >= 0 ? '+' : ''}${p.deltaUs} us) · ${p.annotation}`,
+        bytes: byteItems,
+      });
+    }
+    sections.push({
+      id: 't_rf_trace',
+      platform: 'rf_trace',
+      title: `RF Wire Capture · ${tag.rf_trace.detectedProtocol} (${tag.rf_trace.inferredTarget})`,
+      badge: `${pkts.length} frames (${tag.rf_trace.totalSpanMs} ms)`,
+      badgeClass: 'pill-purple',
+      badgeTip: 'Captured 13.56 MHz Reader -> Tag and Tag -> Reader RF frames with 13.56 MHz cycle timing and ISO 14443 / ISO 7816 protocol decoding.',
+      subtitle: `Reader TX: ${tag.rf_trace.readerFrames} · Tag RX: ${tag.rf_trace.tagFrames}${pkts.length > maxRows ? ` (showing first ${maxRows} frames in byte grid)` : ''}.`,
+      sdmSpans: [],
+      rows: traceRows,
+    });
+    return sections;
+  }
 
   // --- TYPE 3 (FeliCa) ---
   const isFelica = tag.family === 'type3' || Boolean(tag.felica) || String(tag.protocol || '').startsWith('FeliCa');
@@ -2731,17 +3389,13 @@ export function buildStructuredMemorySections(tag) {
   }
 
   // --- TYPE 4 (ISO 14443-4 / DESFire NDEF / NTAG 424 DNA) ---
-  const isType4Candidate = tag.family === 'type4' || tag.family === 'desfire' || Boolean(tag.desfire);
+  const isType4Candidate = tag.family === 'type4' || tag.family === 'desfire' || Boolean(tag.desfire) || Boolean(tag.security_card);
   if (!isType4Candidate) return [];
 
   const ccBytes = tag.cc_hex ? parseHex(tag.cc_hex) : new Uint8Array(0);
   const ndefBytes = tag.ndef_hex ? parseHex(tag.ndef_hex) : new Uint8Array(0);
   const fs = resolveNtag424FileSettingsForExplorer(tag);
   const fsBytes = fs && fs.rawHex ? parseHex(fs.rawHex) : new Uint8Array(0);
-
-  if (!ccBytes.length && !ndefBytes.length && !fsBytes.length) {
-    return [];
-  }
 
   if (ccBytes.length >= 7) {
     sections.push({
@@ -2783,6 +3437,9 @@ export function buildStructuredMemorySections(tag) {
       }
       if (s.ctrOffset !== null) {
         sdmSpans.push({ label: `ReadCtr ${s.ctrOffset}..${s.ctrOffset + 5}`, offset: s.ctrOffset, cssClass: 'byte-sdm-ctr', tip: `Click to pin File 02h +${s.ctrOffset}: 6B plain MSB-first ASCII SDMReadCtr mirror.` });
+      }
+      if (s.ttStatusOffset !== null && s.ttStatusOffset !== undefined) {
+        sdmSpans.push({ label: `TTStatus ${s.ttStatusOffset}..${s.ttStatusOffset + 1}`, offset: s.ttStatusOffset, cssClass: 'byte-sdm-ctr', tip: `Click to pin File 02h +${s.ttStatusOffset}: 2B NTAG 424 DNA TagTamper status mirror (Perm||Curr).` });
       }
       if (s.sdmMacInputOffset !== null && s.sdmMacOffset !== null) {
         sdmSpans.push({ label: `MAC Input ${s.sdmMacInputOffset}..${Math.max(s.sdmMacInputOffset, s.sdmMacOffset - 1)}`, offset: s.sdmMacInputOffset, cssClass: 'byte-sdm-macin', tip: `Click to pin File 02h +${s.sdmMacInputOffset}: start of ASCII range signed by AES-CMAC (${s.sdmMacOffset - s.sdmMacInputOffset} bytes).` });
@@ -2856,6 +3513,207 @@ export function buildStructuredMemorySections(tag) {
         },
       }),
     });
+  }
+
+  // NTAG 424 DNA TagTamper live 0xF7 GetTTStatus 2-byte register
+  const tt424 = tag.desfire?.ttStatus || (String(tag.chip || '').includes('424') && tag.tamper_status?.rawHex ? tag.tamper_status : null);
+  if (tt424 && tt424.rawHex) {
+    const ttBytes = parseHex(tt424.rawHex);
+    if (ttBytes.length >= 2) {
+      sections.push({
+        id: 't4_ttstatus',
+        platform: 'type4',
+        title: 'NTAG 424 DNA TagTamper · GetTTStatus (0xF7) Register',
+        badge: tt424.tampered ? 'TAMPERED' : 'SEAL INTACT',
+        badgeClass: tt424.tampered ? 'pill-red' : 'pill-green',
+        badgeTip: '2-byte response from GetTTStatus (0x90 0xF7): Byte 0 = Permanent Lock Status, Byte 1 = Live Conductive Loop Status.',
+        subtitle: `Permanent Latch: ${tt424.permLabel || tt424.permChar} · Current Loop: ${tt424.currLabel || tt424.currChar}.`,
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(ttBytes.subarray(0, 2), {
+          stride: 16,
+          labelFn: () => '0xF7 [0..1]',
+          rowClassFn: () => 'reg-lock',
+          roleFn: () => `${tt424.permChar || '?'}${tt424.currChar || '?'}`,
+          roleTipFn: () => tt424.summary || 'NTAG 424 DNA TagTamper status bytes',
+          byteMetaFn: (off) => ({
+            cssClass: 'byte-sdm-ctr',
+            tip: off === 0
+              ? `0xF7[0] Permanent Tamper Latch ('C'=0x43 Never Opened, 'O'=0x4F Opened Once)`
+              : `0xF7[1] Live Loop State ('C'=0x43 Closed, 'O'=0x4F Open)`,
+          }),
+        }),
+      });
+    }
+  }
+
+  // Non-NDEF DESFire (MF3ICD40, DESFire Light, EV1/EV2/EV3 custom applications): 28B GetVersion + readable file contents
+  if (tag.desfire && !ndefBytes.length && !fsBytes.length) {
+    const df = tag.desfire;
+    const verBytes = parseHex(df.versionHex || tag.version_hex || '');
+    if (verBytes.length >= 7) {
+      sections.push({
+        id: 't4_df_ver',
+        platform: 'type4',
+        title: `${df.chip || 'MIFARE DESFire'} · GetVersion (0x60) Silicon Descriptor`,
+        badge: `${verBytes.length} bytes`,
+        badgeClass: 'pill-blue',
+        badgeTip: '3-frame GetVersion (0x90 0x60 / 0xAF / 0xAF) hardware, software, UID, batch, and production date register.',
+        subtitle: 'Bytes 0..6 = Hardware Info; Bytes 7..13 = Software Info; Bytes 14..27 = 7B UID, 5B Batch Number, Production Week & Year (BCD).',
+        sdmSpans: [],
+        rows: chunkBytesIntoRows(verBytes, {
+          stride: 16,
+          labelFn: (_, start) => start === 0 ? 'HW + SW' : 'UID + Prod',
+          rowClassFn: (_, start) => start === 0 ? 'reg-config' : 'reg-uid',
+          roleFn: (_, start) => start === 0 ? 'HW[7] + SW[7]' : 'UID[7] + Batch',
+          roleTipFn: () => 'DESFire / NTAG DNA silicon version descriptor',
+          byteMetaFn: (off) => ({
+            cssClass: off < 7 ? 'byte-t4-nlen' : (off >= 14 && off < 21 ? 'byte-sdm-uid' : ''),
+            tip: `GetVersion[${off}]`,
+          }),
+        }),
+      });
+    }
+    const dfApps = Array.isArray(df.apps) ? df.apps : (Array.isArray(df.applications) ? df.applications : []);
+    for (const app of dfApps) {
+      const aid = String(app?.aid || '000000').toUpperCase();
+      for (const f of (app?.files || [])) {
+        const rawDataHex = f.dataHex || f.data_hex || '';
+        const fBytes = rawDataHex ? parseHex(rawDataHex) : new Uint8Array(0);
+        if (!fBytes.length) continue;
+        const fid = f.id ?? 0;
+        sections.push({
+          id: `t4_df_${aid}_f${fid}`,
+          platform: 'type4',
+          aid,
+          fileId: fid,
+          fileType: f.type || 'StandardData',
+          settingsHex: f.settingsHex || '',
+          title: `AID 0x${aid} · File ${String(fid).padStart(2, '0')} (${f.type || 'Data'})`,
+          badge: `${fBytes.length}B${f.size ? ` / ${f.size}B` : ''}`,
+          badgeClass: 'pill-purple',
+          badgeTip: `DESFire Application 0x${aid} File ${fid} raw data read via ReadData (0xBD) / ReadRecords (0xBB).`,
+          subtitle: f.access ? `CommMode: ${f.comm || 'Plain'} · Access: ${f.access}` : 'Plain-readable DESFire application file payload.',
+          sdmSpans: [],
+          rows: chunkBytesIntoRows(fBytes, {
+            stride: 16,
+            labelFn: (_, start) => `+0x${start.toString(16).toUpperCase().padStart(2, '0')}`,
+            rowClassFn: () => '',
+            roleFn: () => `${f.type || 'File'} #${fid}`,
+            roleTipFn: () => `AID 0x${aid} File ${fid}`,
+            byteMetaFn: (off) => ({ cssClass: '', tip: `AID 0x${aid} File ${fid} +${off}` }),
+          }),
+        });
+      }
+    }
+  }
+
+  // ISO 14443-4A/4B Smartcard raw file / purse / FCI payloads (only when real captured hex bytes exist)
+  const sc = tag.security_card;
+  if (sc && typeof sc === 'object') {
+    if (sc.cepas && sc.cepas.purseHex) {
+      const pBytes = parseHex(sc.cepas.purseHex);
+      if (pBytes.length >= 16) {
+        sections.push({
+          id: 't4_sc_cepas',
+          platform: 'type4',
+          title: 'Singapore CEPAS 2.0 · Purse Record #3 (90 32 03 00 00)',
+          badge: sc.cepas.balanceFormatted || `${pBytes.length}B`,
+          badgeClass: 'pill-green',
+          badgeTip: '95-byte CEPAS 2.0 electronic purse record (EZ-Link / NETS FlashPay): Version, 24-bit Signed Purse Balance, AutoLoad, 8B CAN (BCD), 8B CSN, Expiry/Creation dates, and Last Transaction Header.',
+          subtitle: `CAN: ${sc.cepas.can || '-'} · Balance: ${sc.cepas.balanceFormatted || '-'} · Expiry: ${sc.cepas.expiryDate || '-'}.`,
+          sdmSpans: [],
+          rows: chunkBytesIntoRows(pBytes, {
+            stride: 16,
+            labelFn: (_, start) => `Purse +${String(start).padStart(2, '0')}`,
+            rowClassFn: (_, start) => start === 0 ? 'reg-cc' : '',
+            roleFn: (_, start) => start === 0 ? 'Bal + CAN' : (start === 16 ? 'CSN + Dates' : 'Issuer / LastTx'),
+            roleTipFn: () => 'CEPAS 2.0 Purse #3 record bytes',
+            byteMetaFn: (off) => ({
+              cssClass: (off >= 2 && off <= 4) ? 'byte-sdm-ctr' : ((off >= 8 && off <= 15) ? 'byte-sdm-uid' : ''),
+              tip: `CEPAS Purse[${off}]`,
+            }),
+          }),
+        });
+      }
+    }
+    if (sc.cipurse && (sc.cipurse.ef2ff7Hex || sc.cipurse.fciHex)) {
+      const cipBytes = parseHex(sc.cipurse.ef2ff7Hex || sc.cipurse.fciHex);
+      if (cipBytes.length > 0) {
+        const is2ff7 = Boolean(sc.cipurse.ef2ff7Hex);
+        sections.push({
+          id: 't4_sc_cipurse',
+          platform: 'type4',
+          title: is2ff7 ? 'OSPT CIPURSE · EF.ID_INFO (2FF7) Attribute File' : 'OSPT CIPURSE · ADF FCI Template',
+          badge: sc.cipurse.profile || `${cipBytes.length}B`,
+          badgeClass: 'pill-purple',
+          badgeTip: 'OSPT CIPURSE Rev2 transit smartcard system attribute / FCI response bytes.',
+          subtitle: `AID: ${sc.cipurse.aid || '4144204631'} · Profile: ${sc.cipurse.profile || 'CIPURSE-T/S/L'} · Mutual Auth: OSPT AES-128 (00 84 / 00 82).`,
+          sdmSpans: [],
+          rows: chunkBytesIntoRows(cipBytes, {
+            stride: 16,
+            labelFn: (_, start) => `+0x${start.toString(16).toUpperCase().padStart(2, '0')}`,
+            rowClassFn: () => 'reg-config',
+            roleFn: () => is2ff7 ? 'EF 2FF7' : 'CIPURSE FCI',
+            roleTipFn: () => 'OSPT CIPURSE raw TLV / file bytes',
+            byteMetaFn: (off) => ({ cssClass: '', tip: `CIPURSE +${off}` }),
+          }),
+        });
+      }
+    }
+    if (sc.tmoney && (sc.tmoney.fciHex || sc.tmoney.balanceHex)) {
+      const tmBytes = parseHex(sc.tmoney.fciHex || sc.tmoney.balanceHex);
+      if (tmBytes.length > 0) {
+        sections.push({
+          id: 't4_sc_tmoney',
+          platform: 'type4',
+          title: 'Korea T-money (KS X 6924) · FCI & Purse Metadata',
+          badge: sc.tmoney.balanceFormatted || `${tmBytes.length}B`,
+          badgeClass: 'pill-blue',
+          badgeTip: 'KS X 6924 T-money ADF D4100000030001 FCI and 90 4C 00 00 04 KRW balance.',
+          subtitle: `Card #: ${sc.tmoney.cardNumber || '-'} · Balance: ${sc.tmoney.balanceFormatted || '-'}.`,
+          sdmSpans: [],
+          rows: chunkBytesIntoRows(tmBytes, {
+            stride: 16,
+            labelFn: (_, start) => `+0x${start.toString(16).toUpperCase().padStart(2, '0')}`,
+            rowClassFn: () => 'reg-cc',
+            roleFn: () => 'KS X 6924',
+            roleTipFn: () => 'T-money FCI / Purse bytes',
+            byteMetaFn: (off) => ({ cssClass: '', tip: `T-money +${off}` }),
+          }),
+        });
+      }
+    }
+    for (const [scKey, secId, label] of [
+      ['apple_vas', 't4_sc_vas', 'Apple Wallet VAS (OSE.VAS.01) · FCI Capabilities TLV'],
+      ['smart_tap', 't4_sc_smarttap', 'Google Wallet Smart Tap 2.1 · FCI Handshake TLV'],
+      ['seos', 't4_sc_seos', 'HID iCLASS Seos · ADF FCI & Diversifier OIDs'],
+    ]) {
+      const sub = sc[scKey];
+      const hex = sub && (sub.fciHex || sub.ecpFrameHex || '');
+      if (hex) {
+        const raw = parseHex(hex);
+        if (raw.length > 0) {
+          sections.push({
+            id: secId,
+            platform: 'type4',
+            title: label,
+            badge: `${raw.length} bytes`,
+            badgeClass: 'pill-blue',
+            badgeTip: `${label} raw ISO 7816-4 response bytes.`,
+            subtitle: `AID: ${sub.aid || '-'}.`,
+            sdmSpans: [],
+            rows: chunkBytesIntoRows(raw, {
+              stride: 16,
+              labelFn: (_, start) => `+0x${start.toString(16).toUpperCase().padStart(2, '0')}`,
+              rowClassFn: () => 'reg-config',
+              roleFn: () => 'ISO 7816 TLV',
+              roleTipFn: () => label,
+              byteMetaFn: (off) => ({ cssClass: '', tip: `${label} +${off}` }),
+            }),
+          });
+        }
+      }
+    }
   }
 
   return sections;
@@ -3025,9 +3883,18 @@ export function describeStructuredMemoryByte(tag, sectionId, rowIdx = 0, byteIdx
       byteName = `FileSize[${absOff - 4}] (24-bit LE)`;
       byteDesc = `Allocated File 02h capacity = ${sz} bytes (0x${sz.toString(16).toUpperCase().padStart(6, '0')}).`;
     } else if (absOff === 7) {
+      const isTt = Boolean(tag?.desfire?.isTagTamper || String(tag?.chip || '').includes('TagTamper') || (b & 0x08));
       byteName = `SDMOptions (${hex2(b)})`;
       byteDesc = 'Selects which dynamic fields NTAG 424 DNA mirrors into File 02h on every unauthenticated tap.';
-      bits = makeBitRows(b, [
+      bits = makeBitRows(b, isTt ? [
+        { bit: 7, name: 'UID', zero: '0 = 7-byte UID not mirrored', one: '1 = Mirror 7-byte UID (in PICCData or plain ASCII)' },
+        { bit: 6, name: 'SDMReadCtr', zero: '0 = 24-bit tap counter not mirrored', one: '1 = Mirror & auto-increment 24-bit SDMReadCtr on read' },
+        { bit: 5, name: 'SDMReadCtrLimit', zero: '0 = No tap counter limit', one: '1 = Enforce 24-bit SDMReadCtrLimit ceiling' },
+        { bit: 4, name: 'SDMENCFileData', zero: '0 = Static file data unencrypted', one: '1 = Encrypt slice [SDMENCOffset..+SDMENCLength]' },
+        { bit: 3, name: 'TTStatus', zero: '0 = TagTamper loop status not mirrored', one: '1 = Mirror 2-byte Perm||Curr TagTamper status at TTStatusOffset' },
+        { hi: 2, lo: 1, name: 'RFU', explain: (v) => `Reserved (${v})` },
+        { bit: 0, name: 'ASCII', zero: '0 = Binary encoding', one: '1 = Uppercase ASCII-hex encoding (required for NDEF URLs)' },
+      ] : [
         { bit: 7, name: 'UID', zero: '0 = 7-byte UID not mirrored', one: '1 = Mirror 7-byte UID (in PICCData or plain ASCII)' },
         { bit: 6, name: 'SDMReadCtr', zero: '0 = 24-bit tap counter not mirrored', one: '1 = Mirror & auto-increment 24-bit SDMReadCtr on read' },
         { bit: 5, name: 'SDMReadCtrLimit', zero: '0 = No tap counter limit', one: '1 = Enforce 24-bit SDMReadCtrLimit ceiling' },
@@ -3036,10 +3903,11 @@ export function describeStructuredMemoryByte(tag, sectionId, rowIdx = 0, byteIdx
         { bit: 0, name: 'ASCII', zero: '0 = Binary encoding', one: '1 = Uppercase ASCII-hex encoding (required for NDEF URLs)' },
       ]);
     } else if (absOff === 8) {
-      byteName = `SDMAccessRights[0] (RFU | SDMCtrRet)`;
-      byteDesc = `16-bit LE SDMAccessRights LSB: GetFileCounters (0xF6) permission = ${formatKeySlotNib(b & 0x0F)}.`;
+      const ttNib = (b >>> 4) & 0x0F;
+      byteName = `SDMAccessRights[0] (SDMTTStatus | SDMCtrRet)`;
+      byteDesc = `16-bit LE SDMAccessRights LSB: SDMTTStatus = ${ttNib === 0x0E ? 'Plain ASCII (0xE)' : formatKeySlotNib(ttNib)}; GetFileCounters (0xF6) = ${formatKeySlotNib(b & 0x0F)}.`;
       bits = makeBitRows(b, [
-        { hi: 7, lo: 4, name: 'RFU', explain: (v) => `Reserved (0x${v.toString(16).toUpperCase()}, standard 0xF)` },
+        { hi: 7, lo: 4, name: 'SDMTTStatus', explain: (v) => v === 0x0E ? '0xE = Free plain 2B ASCII TTStatus mirror' : (v <= 4 ? `Encrypted TTStatus with App Key #${v}` : '0xF = TagTamper mirror disabled / RFU') },
         { hi: 3, lo: 0, name: 'SDMCtrRet', explain: (v) => `GetFileCounters (0xF6) requires ${formatKeySlotNib(v)}` },
       ]);
     } else if (absOff === 9) {
@@ -3175,6 +4043,182 @@ export function describeStructuredMemoryByte(tag, sectionId, rowIdx = 0, byteIdx
       else if (localIdx === 10 || localIdx === 11) { byteName = `Remaining Balance[${localIdx - 10}] (16-bit LE JPY)`; byteDesc = `Card balance after transaction = ${yen} JPY (little-endian uint16).`; }
       else if (localIdx >= 12 && localIdx <= 14) { byteName = `Sequence Number[${localIdx - 12}] (24-bit BE)`; byteDesc = `Monotonic card transaction sequence #${seq}.`; }
       else if (localIdx === 15) { byteName = 'Region Code'; byteDesc = `Transit region nibble (${hex2(b)}).`; }
+    }
+  }
+
+  // 7. NTAG 424 DNA TagTamper GetTTStatus (0xF7)
+  else if (sec.id === 't4_ttstatus' && hasByte) {
+    offsetBadge = `0xF7[${absOff}]`;
+    const ch = String.fromCharCode(b);
+    if (absOff === 0) {
+      byteName = 'Permanent Tamper Latch (PermStatus)';
+      byteDesc = ch === 'C'
+        ? "0x43 ('C') = Wire loop has NEVER been broken since tag Tamper feature activation."
+        : (ch === 'O' ? "0x4F ('O') = TAMPER LATCHED — conductive wire loop was opened at least once (irreversible)." : `Status code ${hex2(b)} ('${ch}').`);
+    } else {
+      byteName = 'Live Conductive Loop Status (CurrStatus)';
+      byteDesc = ch === 'C'
+        ? "0x43 ('C') = Conductive tamper loop is currently CLOSED (electrically continuous)."
+        : (ch === 'O' ? "0x4F ('O') = Conductive tamper loop is currently OPEN (severed/disconnected)." : `Status code ${hex2(b)} ('${ch}').`);
+    }
+  }
+
+  // 8. DESFire 28-byte GetVersion (0x60)
+  else if (sec.id === 't4_df_ver' && hasByte) {
+    const names = [
+      'HW Vendor ID (0x04 = NXP)', 'HW Type (0x01=DESFire, 0x04=NTAG DNA, 0x08=DESFire Light)',
+      'HW SubType (0x02=Standard, 0x03/0x0A=TagTamper)', 'HW Major Version', 'HW Minor Version',
+      'HW Storage Size (2^(b>>1) bytes)', 'HW Protocol (0x05 = ISO 14443-4)',
+      'SW Vendor ID (0x04 = NXP)', 'SW Type', 'SW SubType', 'SW Major Version', 'SW Minor Version',
+      'SW Storage Size', 'SW Protocol (0x05 = ISO 14443-4)',
+      'UID[0]', 'UID[1]', 'UID[2]', 'UID[3]', 'UID[4]', 'UID[5]', 'UID[6]',
+      'BatchNo[0]', 'BatchNo[1]', 'BatchNo[2]', 'BatchNo[3]', 'BatchNo[4]',
+      'Production Week (BCD)', 'Production Year (BCD, 20xx)',
+    ];
+    offsetBadge = `0x60[${absOff}]`;
+    byteName = names[absOff] || `GetVersion[${absOff}]`;
+    if (absOff === 5 || absOff === 12) {
+      byteDesc = `${hex2(b)} -> ~${1 << (b >> 1)} bytes nominal storage.`;
+    }
+  }
+
+  // 9. Singapore CEPAS 2.0 95-Byte Purse Record
+  else if (sec.id === 't4_sc_cepas' && hasByte) {
+    offsetBadge = `CEPAS[${absOff}]`;
+    if (absOff === 0) { byteName = 'CEPAS Version'; byteDesc = `CEPAS specification version ${b} (${hex2(b)}).`; }
+    else if (absOff === 1) { byteName = 'Purse Status'; byteDesc = `Purse status flags (${hex2(b)}; bit 0 = Purse Enable, bit 1 = AutoLoad Enable).`; }
+    else if (absOff >= 2 && absOff <= 4) {
+      byteName = `Purse Balance[${absOff - 2}] (24-bit Signed BE Cents)`;
+      byteDesc = `Decoded Purse Balance = ${tag.security_card?.cepas?.balanceFormatted || '-'}.`;
+    } else if (absOff >= 5 && absOff <= 7) {
+      byteName = `AutoLoad Amount[${absOff - 5}] (24-bit Signed BE Cents)`;
+    } else if (absOff >= 8 && absOff <= 15) {
+      byteName = `CAN[${absOff - 8}] (8-Byte BCD Card Account Number)`;
+      byteDesc = `16-digit EZ-Link / NETS Card Account Number = ${tag.security_card?.cepas?.can || '-'}.`;
+    } else if (absOff >= 16 && absOff <= 23) {
+      byteName = `CSN[${absOff - 16}] (Card Serial Number)`;
+    } else if (absOff === 24 || absOff === 25) {
+      byteName = `Purse Expiry Date[${absOff - 24}] (Days since 1995-01-01)`;
+      byteDesc = `Decoded Expiry Date = ${tag.security_card?.cepas?.expiryDate || '-'}.`;
+    } else if (absOff === 26 || absOff === 27) {
+      byteName = `Purse Creation Date[${absOff - 26}] (Days since 1995-01-01)`;
+      byteDesc = `Decoded Creation Date = ${tag.security_card?.cepas?.creationDate || '-'}.`;
+    }
+  }
+
+  // 10. NFCIP-1 LLCP 1.1 + SNEP v1.0 Wire Frame
+  else if (sec.id === 't_snep_wire') {
+    const raw = tag.p2p_snep?.raw_hex ? parseHex(tag.p2p_snep.raw_hex) : new Uint8Array(0);
+    const llcpLen = sec.llcpLen || 0;
+    const snepStart = sec.snepStart || 0;
+    const ndefStart = sec.ndefStart || 6;
+    offsetBadge = hasByte ? `Wire +${absOff} (${hex2(absOff)})` : `Wire +${row.startOffset}..+${row.startOffset + row.bytes.length - 1}`;
+
+    if (!hasByte) {
+      byteName = `LLCP / SNEP Wire Row (${row.label})`;
+      byteDesc = `Total capture = ${raw.length} bytes (${llcpLen}B LLCP + 6B SNEP v1.0 + ${Math.max(0, raw.length - ndefStart)}B NDEF). Hover or click any byte to inspect its LLCP/SNEP/NDEF bitfields.`;
+    } else if (absOff < llcpLen) {
+      const dsap = (raw[0] >>> 2) & 0x3F;
+      const ptype = ((raw[0] & 0x03) << 2) | ((raw[1] >>> 6) & 0x03);
+      const ssap = raw[1] & 0x3F;
+      title = 'NFC Forum LLCP 1.1 · Data Link PDU Header';
+      pageDesc = `Logical Link Control Protocol PDU: DSAP=0x${dsap.toString(16).toUpperCase().padStart(2, '0')} (${dsap === 0x04 ? 'urn:nfc:sn:snep' : `SAP ${dsap}`}), PTYPE=0x${ptype.toString(16).toUpperCase()} (${tag.p2p_snep?.ptype_name || 'I-PDU'}), SSAP=0x${ssap.toString(16).toUpperCase().padStart(2, '0')} (SAP ${ssap}).`;
+      if (absOff === 0) {
+        byteName = 'LLCP Header Byte 0 (DSAP[5:0] | PTYPE[3:2])';
+        byteDesc = `6-bit Destination SAP = 0x${dsap.toString(16).toUpperCase().padStart(2, '0')} (${dsap === 4 ? 'Well-Known SNEP Server urn:nfc:sn:snep' : `SAP ${dsap}`}); upper 2 bits of 4-bit PTYPE = ${(b & 0x03).toString(2).padStart(2, '0')}b.`;
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 2, name: 'DSAP', explain: (v) => v === 4 ? '0x04 = NFC Forum SNEP (urn:nfc:sn:snep)' : (v === 1 ? '0x01 = Service Discovery (urn:nfc:sn:sdp)' : `SAP 0x${v.toString(16).toUpperCase().padStart(2, '0')} (${v})`) },
+          { hi: 1, lo: 0, name: 'PTYPE[3:2]', explain: (v) => `Upper 2 bits of PTYPE (combined PTYPE = 0x${ptype.toString(16).toUpperCase()} ${tag.p2p_snep?.ptype_name || ''})` },
+        ]);
+      } else if (absOff === 1) {
+        byteName = 'LLCP Header Byte 1 (PTYPE[1:0] | SSAP[5:0])';
+        byteDesc = `Lower 2 bits of PTYPE = ${((b >>> 6) & 0x03).toString(2).padStart(2, '0')}b (PTYPE 0x${ptype.toString(16).toUpperCase()} = ${tag.p2p_snep?.ptype_name || 'PDU'}); 6-bit Source SAP = 0x${ssap.toString(16).toUpperCase().padStart(2, '0')} (${ssap}).`;
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 6, name: 'PTYPE[1:0]', explain: () => `Combined 4-bit PTYPE = 0x${ptype.toString(16).toUpperCase()} (${tag.p2p_snep?.ptype_name || ''})` },
+          { hi: 5, lo: 0, name: 'SSAP', explain: (v) => v >= 0x20 ? `0x${v.toString(16).toUpperCase()} = Local ephemeral client SAP (${v})` : `SAP 0x${v.toString(16).toUpperCase().padStart(2, '0')} (${v})` },
+        ]);
+      } else if (absOff === 2) {
+        const ns = (b >>> 4) & 0x0F;
+        const nr = b & 0x0F;
+        byteName = 'LLCP Sequence Byte (N(S) | N(R))';
+        byteDesc = `Connection-oriented sliding-window sequence counters: Send Sequence N(S) = ${ns}, Receive Sequence N(R) = ${nr}.`;
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 4, name: 'N(S)', explain: (v) => `Send Sequence Number = ${v} (modulo 16)` },
+          { hi: 3, lo: 0, name: 'N(R)', explain: (v) => `Receive Sequence Number = ${v} (acknowledges peer I-PDUs < ${v})` },
+        ]);
+      }
+    } else if (absOff >= snepStart && absOff < ndefStart) {
+      const sOff = absOff - snepStart;
+      const declLen = tag.p2p_snep?.declared_length ?? Math.max(0, raw.length - ndefStart);
+      title = 'NFC Forum SNEP v1.0 · 6-Byte Protocol Header';
+      pageDesc = `Simple NDEF Exchange Protocol header: Version ${tag.p2p_snep?.snep_version || '1.0'}, Code ${tag.p2p_snep?.snep_code_name || 'PUT'}, Information Length = ${declLen} bytes.`;
+      if (sOff === 0) {
+        byteName = `SNEP Version (${hex2(b)})`;
+        byteDesc = `Major ${(b >>> 4) & 0x0F}, Minor ${b & 0x0F} -> SNEP v${(b >>> 4) & 0x0F}.${b & 0x0F} (0x10 = NFC Forum SNEP 1.0).`;
+        bits = makeBitRows(b, [
+          { hi: 7, lo: 4, name: 'Major', explain: (v) => `SNEP Major Version ${v}` },
+          { hi: 3, lo: 0, name: 'Minor', explain: (v) => `SNEP Minor Version ${v}` },
+        ]);
+      } else if (sOff === 1) {
+        byteName = `SNEP Request / Response Code (${hex2(b)})`;
+        byteDesc = `${hex2(b)} = ${tag.p2p_snep?.snep_code_name || 'SNEP Operation'} (${(b & 0x80) ? 'Response from Target -> Initiator' : 'Request from Initiator -> Target'}).`;
+        bits = makeBitRows(b, [
+          { bit: 7, name: 'RESP_FLAG', zero: '0 = SNEP Request (0x00..0x7F)', one: '1 = SNEP Response (0x80..0xFF)' },
+          { hi: 6, lo: 0, name: 'OPCODE', explain: () => `${tag.p2p_snep?.snep_code_name || hex2(b)}` },
+        ]);
+      } else {
+        byteName = `SNEP Information Length[${sOff - 2}] (32-bit BE)`;
+        byteDesc = `Byte ${sOff - 2}/3 of 32-bit big-endian SNEP payload length = ${declLen} bytes (0x${declLen.toString(16).toUpperCase().padStart(8, '0')}).`;
+      }
+    } else {
+      const ndefOff = absOff - ndefStart;
+      const ndefSlice = raw.subarray(ndefStart);
+      const loc = locateRawNdefMessageByte(ndefSlice, ndefOff);
+      const ndefDoc = describeLocatedNdefByte(loc, b, tag);
+      offsetBadge = `NDEF +${ndefOff} (Wire +${absOff})`;
+      if (ndefDoc) {
+        title = `Beamed SNEP NDEF · ${ndefDoc.titleSuffix}`;
+        pageDesc = ndefDoc.pageDesc;
+        byteName = `${ndefDoc.byteName} (NDEF +${ndefOff})`;
+        byteDesc = ndefDoc.byteDesc;
+        bits = ndefDoc.bits || [];
+      } else {
+        byteName = `Beamed NDEF Byte +${ndefOff}`;
+        byteDesc = `Hex ${hex2(b)} · ASCII ${asciiChar(b)}.`;
+      }
+    }
+  }
+
+  // 11. Proxmark3 .trace RF Wire Capture Packet Inspector
+  else if (sec.id === 't_rf_trace') {
+    const pkt = tag.rf_trace?.packets?.[row.pktIndex ?? rowIdx];
+    if (pkt) {
+      title = `RF Frame #${pkt.index} (${pkt.direction}) · ${pkt.layer}`;
+      pageDesc = `Timestamp: ${pkt.timestampCycles} cycles (+${pkt.relMs} ms, delta ${pkt.deltaUs >= 0 ? '+' : ''}${pkt.deltaUs} us) · Duration: ${pkt.durationCycles} cycles · ${pkt.annotation}`;
+      offsetBadge = hasByte ? `Frame #${pkt.index} +${byteIdx}` : `Frame #${pkt.index} (${pkt.length}B)`;
+      if (!hasByte) {
+        byteName = pkt.annotation || `${pkt.direction} (${pkt.length} bytes)`;
+        byteDesc = `Wire Hex: ${pkt.hex}${pkt.parityHex ? ` · Parity: ${pkt.parityHex}` : ''}`;
+      } else {
+        const pBytes = pkt.hex ? parseHex(pkt.hex) : new Uint8Array(0);
+        const isLastTwoCrc = pBytes.length >= 4 && byteIdx >= pBytes.length - 2 && pkt.layer !== 'Apple ECP';
+        if (byteIdx === 0 && pkt.layer === 'ISO-DEP') {
+          byteName = `ISO-DEP PCB (${hex2(b)})`;
+          byteDesc = `ISO 14443-4 Protocol Control Byte (${(b & 0xC0) === 0x00 ? 'I-Block' : ((b & 0xC0) === 0x80 ? 'R-Block' : 'S-Block')}, Block #${b & 0x01}).`;
+          bits = makeBitRows(b, [
+            { hi: 7, lo: 6, name: 'BLK_TYPE', explain: (v) => v === 0 ? '00 = I-Block (Information)' : (v === 2 ? '10 = R-Block (ACK/NAK)' : '11 = S-Block (WTX/DESELECT)') },
+            { bit: 4, name: 'CHAIN / NAK', zero: 'No chaining / R(ACK)', one: 'More Information chaining / R(NAK)' },
+            { bit: 3, name: 'CID_FOLLOWS', zero: 'No CID byte', one: 'CID byte follows PCB' },
+            { bit: 0, name: 'BLK_NUM', zero: 'Block Number 0', one: 'Block Number 1' },
+          ]);
+        } else if (isLastTwoCrc) {
+          byteName = `RF Frame CRC[${byteIdx - (pBytes.length - 2)}] (ISO 14443 CRC_A / CRC_B)`;
+          byteDesc = `16-bit ISO/IEC 14443 ${tag.rf_trace?.detectedProtocol?.includes('B') ? 'CRC_B' : 'CRC_A'} byte transmitted over 13.56 MHz.`;
+        } else {
+          byteName = `Frame #${pkt.index} Wire Byte +${byteIdx}`;
+          byteDesc = `${pkt.annotation} · Hex ${hex2(b)} · ASCII ${asciiChar(b)}.`;
+        }
+      }
     }
   }
 

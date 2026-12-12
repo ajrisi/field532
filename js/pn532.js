@@ -14,7 +14,7 @@ import {
   CMD_TG_INIT_AS_TARGET, CMD_TG_SET_GENERAL_BYTES, CMD_TG_GET_DATA,
   CMD_TG_SET_DATA, CMD_TG_SET_META_DATA, CMD_TG_GET_INITIATOR_COMMAND,
   CMD_TG_RESPONSE_TO_INITIATOR, CMD_TG_GET_TARGET_STATUS,
-  COMMAND_NAMES, BAUD_RATE_CODES,
+  COMMAND_NAMES, BAUD_RATE_CODES, HSU_TURBO_BAUD_CANDIDATES, BOARD_PROFILES, equalBytes,
   fmtHex, concatBytes, errorName, sleep,
 } from './constants.js';
 import { InteractionLog } from './logger.js';
@@ -102,6 +102,8 @@ export class PN532Driver {
     this.log = log;
     this.transport = null;
     this.firmwareInfo = null;
+    this.boardProfile = { ...BOARD_PROFILES.generic };
+    this.currentBaudRate = 115200;
     this.rfFieldOn = true;
     this._mutex = Promise.resolve();
   }
@@ -119,8 +121,11 @@ export class PN532Driver {
   async connect(transport, opts = {}) {
     await this.disconnect();
     this.transport = transport;
+    const initialBaud = Number(opts.baudrate) || 115200;
     try {
       await this.transport.open(opts);
+      this.currentBaudRate = Number(this.transport.baudRate) || initialBaud;
+      this.boardProfile = this.transport.boardProfile || { ...BOARD_PROFILES.generic };
       this.log.add(`Connected via ${this.transport.label}`, { level: 'info', category: 'serial' });
       // Official NXP/libnfc single-burst HSU wakeup + SAMConfiguration (no sleep gap so LowVbat silicon wakes cleanly)
       try {
@@ -128,13 +133,44 @@ export class PN532Driver {
           prependBytes: WAKEUP_SEQUENCE,
           logSummary: 'SAMConfiguration (HSU Wakeup + Normal Mode)',
         });
-      } catch {
-        // Fallback if board was left mid-command: send abort ACK then single-burst wakeup + SAMConfiguration
-        await this.abortAndWakeup();
-        await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
-          prependBytes: WAKEUP_SEQUENCE,
-          logSummary: 'SAMConfiguration (Retry Wakeup + Normal Mode)',
-        });
+      } catch (firstErr) {
+        try {
+          // Fallback if board was left mid-command: send abort ACK then single-burst wakeup + SAMConfiguration
+          await this.abortAndWakeup();
+          await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+            prependBytes: WAKEUP_SEQUENCE,
+            logSummary: 'SAMConfiguration (Retry Wakeup + Normal Mode)',
+          });
+        } catch (retryErr) {
+          // If browser was reloaded while PN532 remained powered at a high-speed Turbo HSU baud (e.g. 1.288 Mbps), sweep & recover
+          if (opts.autoRecoverBaud === false || typeof this.transport.setBaudRate !== 'function') {
+            throw retryErr || firstErr;
+          }
+          let recovered = false;
+          for (const candidateBaud of HSU_TURBO_BAUD_CANDIDATES) {
+            if (candidateBaud === initialBaud) continue;
+            try {
+              await this.transport.setBaudRate(candidateBaud);
+              await sleep(20);
+              await this.abortAndWakeup();
+              await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+                timeoutMs: 350,
+                prependBytes: WAKEUP_SEQUENCE,
+                logSummary: `SAMConfiguration (Auto-Baud Recovery @ ${candidateBaud} bps)`,
+              });
+              this.currentBaudRate = candidateBaud;
+              this.log.add(`Auto-recovered active PN532 HSU session at ${candidateBaud.toLocaleString()} bps`, {
+                level: 'info',
+                category: 'serial',
+              });
+              recovered = true;
+              break;
+            } catch {
+              // Try next candidate baud
+            }
+          }
+          if (!recovered) throw retryErr || firstErr;
+        }
       }
       const fw = await this.getFirmwareVersion();
       this.firmwareInfo = fw;
@@ -157,6 +193,8 @@ export class PN532Driver {
       try { await this.transport.close(); } catch {}
       this.transport = null;
       this.firmwareInfo = null;
+      this.boardProfile = { ...BOARD_PROFILES.generic };
+      this.currentBaudRate = 115200;
       this.log.add(`Disconnected from ${label}`, { level: 'info', category: 'serial' });
     }
   }
@@ -427,21 +465,145 @@ export class PN532Driver {
   }
 
   async setSerialBaudRate(baud) {
-    const code = BAUD_RATE_CODES[baud];
+    const targetBaud = Number(baud);
+    const code = BAUD_RATE_CODES[targetBaud];
     if (code === undefined) throw new Error(`Unsupported baud rate: ${baud}`);
     await this.sendCommand(CMD_SET_SERIAL_BAUD_RATE, new Uint8Array([code]), {
-      logSummary: `SetSerialBaudRate (${baud})`,
+      logSummary: `SetSerialBaudRate (${targetBaud})`,
       afterResponse: async () => {
         // Send confirmation ACK and switch host serial port baud atomically inside _withLock
         await this.transport.write(ACK_FRAME);
         await sleep(25);
         if (typeof this.transport.setBaudRate === 'function') {
-          await this.transport.setBaudRate(baud);
+          await this.transport.setBaudRate(targetBaud);
           await sleep(20);
           await this.transport.flushInput();
         }
+        this.currentBaudRate = targetBaud;
       },
     });
+  }
+
+  /**
+   * Run multi-burst 16-byte alternating-edge Diagnose (0x00, NumTst=0x00) loopback checks
+   * to validate high-speed HSU signal integrity (e.g. 1.288 Mbps across 2N7002DW level shifters).
+   */
+  async verifyCommLoopback({ bursts = 3, timeoutMs = 450 } = {}) {
+    const pattern = new Uint8Array([
+      0x55, 0xAA, 0x01, 0x02, 0x03, 0x04, 0xF0, 0x0F,
+      0xA5, 0x5A, 0x0F, 0xF0, 0x12, 0x34, 0x56, 0x78,
+    ]);
+    const rtts = [];
+    for (let i = 0; i < bursts; i++) {
+      const t0 = Date.now();
+      try {
+        const resp = await this.diagnose(0x00, pattern, timeoutMs);
+        const dt = Math.max(0, Date.now() - t0);
+        const echoed = (resp.length === pattern.length + 1 && resp[0] === 0x00) ? resp.slice(1) : resp;
+        if (!equalBytes(echoed, pattern)) {
+          return {
+            ok: false,
+            burstsPassed: i,
+            burstsTotal: bursts,
+            avgRttMs: null,
+            error: `Loopback bit mismatch on burst ${i + 1}/${bursts} (got ${fmtHex(resp)})`,
+          };
+        }
+        rtts.push(dt);
+      } catch (err) {
+        return {
+          ok: false,
+          burstsPassed: i,
+          burstsTotal: bursts,
+          avgRttMs: null,
+          error: err.message || String(err),
+        };
+      }
+    }
+    const sum = rtts.reduce((a, b) => a + b, 0);
+    return {
+      ok: true,
+      burstsPassed: bursts,
+      burstsTotal: bursts,
+      avgRttMs: rtts.length ? +(sum / rtts.length).toFixed(1) : 0,
+      minRttMs: rtts.length ? Math.min(...rtts) : 0,
+      maxRttMs: rtts.length ? Math.max(...rtts) : 0,
+      error: '',
+    };
+  }
+
+  /**
+   * Automatically step from the board profile's highest supported Turbo HSU baud rate
+   * (1,288,000 bps on NULLLAB WCH CH343P) downward, verifying zero-BER loopback before locking.
+   */
+  async negotiateTurboBaud({ candidates = null, bursts = 3, timeoutMs = 450 } = {}) {
+    const startBaud = this.currentBaudRate || 115200;
+    const rawList = Array.isArray(candidates) && candidates.length
+      ? candidates
+      : ((this.boardProfile && Array.isArray(this.boardProfile.turboCandidates) && this.boardProfile.turboCandidates.length)
+        ? this.boardProfile.turboCandidates
+        : [921600, 460800, 230400, 115200]);
+    const ordered = Array.from(new Set([...rawList.map(Number), startBaud, 115200]))
+      .filter((b) => BAUD_RATE_CODES[b] !== undefined);
+
+    const attempts = [];
+    for (let idx = 0; idx < ordered.length; idx++) {
+      const targetBaud = ordered[idx];
+      let switched = false;
+      try {
+        if (targetBaud !== this.currentBaudRate) {
+          await this.setSerialBaudRate(targetBaud);
+        }
+        switched = true;
+        const loopback = await this.verifyCommLoopback({ bursts, timeoutMs });
+        attempts.push({ baud: targetBaud, ok: loopback.ok, avgRttMs: loopback.avgRttMs, error: loopback.error });
+        if (loopback.ok) {
+          this.log.add(
+            `Turbo HSU locked at ${targetBaud.toLocaleString()} bps (${(targetBaud / 115200).toFixed(1)}x · ${bursts}/${bursts} loopback OK · ${loopback.avgRttMs}ms RTT)`,
+            { level: 'info', category: 'serial' },
+          );
+          return {
+            baud: targetBaud,
+            code: BAUD_RATE_CODES[targetBaud],
+            speedup: +(targetBaud / 115200).toFixed(1),
+            loopback,
+            attempts,
+          };
+        }
+      } catch (err) {
+        attempts.push({ baud: targetBaud, ok: false, avgRttMs: null, error: err.message || String(err) });
+      }
+
+      // Recover serial synchronization before trying the next lower candidate
+      if (typeof this.transport.setBaudRate === 'function') {
+        const nextFallback = ordered[idx + 1] || startBaud;
+        let synced = false;
+        if (switched) {
+          try {
+            await this.setSerialBaudRate(nextFallback);
+            synced = true;
+          } catch {
+            // Fall through to baud probe
+          }
+        }
+        if (!synced) {
+          for (const probeBaud of Array.from(new Set([startBaud, 115200, targetBaud]))) {
+            try {
+              await this.transport.setBaudRate(probeBaud);
+              await sleep(20);
+              await this.transport.flushInput();
+              await this.getFirmwareVersion(300);
+              this.currentBaudRate = probeBaud;
+              synced = true;
+              break;
+            } catch {
+              // Keep probing
+            }
+          }
+        }
+      }
+    }
+    throw new PN532Error(`Turbo HSU baud negotiation failed across [${ordered.join(', ')}] bps`);
   }
 
   async setParameters(flags) {

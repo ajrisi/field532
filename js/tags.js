@@ -10,29 +10,58 @@ import { PN532Error } from './pn532.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, inspectType2TlvLayout, getFactoryLockControlTlv } from './ndef.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import {
-  inspectDesfire, desfireAuthAes, desfireAuthLegacyDes3, desfireReadData, desfireWriteData, desfireGetValue,
+  inspectDesfire, identifyDesfireChip, desfireAuthAes, desfireAuthLegacyDes3, desfireReadData, desfireWriteData, desfireGetValue,
   configureNtag424Sdm, ntag424AuthEv2First, ntag424GetFileSettings, ntag424WriteData, ntag424ChangeKey,
-  ntag424GetCardUid, provisionNtag424Sun, disableNtag424Sdm, NTAG424_ZERO_KEY_HEX,
+  ntag424GetCardUid, ntag424GetTtStatus, decodeNtag424TtStatus, provisionNtag424Sun, disableNtag424Sdm, NTAG424_ZERO_KEY_HEX,
 } from './desfire.js';
 import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
-import { inspectSecurityCardDeep } from './security_cards.js';
+import {
+  inspectSecurityCardDeep, authenticateCipurseAes, cipurseReadFile, cipurseWriteFile, parseCepasPurseRecord,
+} from './security_cards.js';
 import { verifyNxpOriginalitySignature } from './crypto_extra.js';
 import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } from './mifare_tools.js';
-import { unlockGen1aMagic } from './ciuhacks.js';
+import {
+  unlockGen1aMagic, probeMagicCardCapabilities, writeMagicUid,
+  readGen4MagicDump, writeGen4MagicBlock, configureGen4Gtu,
+} from './ciuhacks.js';
+import {
+  readSt25tbTag, writeSt25tbBlock, writeSt25tbNdef,
+  readSr176Tag, writeSr176Block, parseSr176Binary, exportSr176Binary,
+  parseAskCtsBinary, readAskCtsTag, writeAskCtsRow,
+  readPicopass14bTag, writePicopass14bBlock, exportPicopass,
+  parseCryptoRfBinary, readCryptoRfTag, writeCryptoRfPage,
+  readInnovatronBPrimeTag,
+  parseKovioBarcodeBinary, readKovioBarcodeTag,
+  autoProbeThruTag,
+} from './thru_drivers.js';
+
+export { exportPicopass };
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
 import { unpackHiddenF532Crypto, rehydrateDecodedF532Crypto, decodeF532CryptoPayload, encodeF532CryptoPayload } from './keypair_lab.js';
-import { classifyProprietaryTag, AMIIBO_FIGURE_TYPES, AMIIBO_SERIES_NAMES, KIRBY_AIR_RIDERS_MACHINES } from './gaming_forensics.js';
+import {
+  classifyProprietaryTag, AMIIBO_FIGURE_TYPES, AMIIBO_SERIES_NAMES, KIRBY_AIR_RIDERS_MACHINES,
+  SEGA_AIME_KEY_A, formatAimeAccessCode, encodeSegaAimeBlock2,
+} from './gaming_forensics.js';
+import {
+  parseLlcpSnepCapture, buildLlcpSnepPutFrame, pushSnepNdefOverDep, receiveSnepNdefOverDep,
+} from './p2p_link.js';
 import { deriveBambuKeys, detectFilamentTag } from './filament_tags.js';
 import { deriveNtag215Password } from './amiibo_crypto.js';
 import {
   NTAG_CMD_READ_TT_STATUS,
   identifyNtag22xFromVersion,
+  identifyType2FromVersion,
+  decodeNtag213TtStatus,
   ntag224AuthAes,
   decodeNtag22xTtStatus,
   extractNtag22xSunFromUrl,
   summarizeNtag22xConfig,
   provisionNtag22xSun,
   disableNtag22xSun,
+  ultralightAesAuth,
+  ultralightAesTransceive,
+  summarizeUltralightAesConfig,
+  provisionUltralightAesKey,
 } from './ntag22x.js';
 
 function attachProprietaryAndFilament(tag, { preserveExisting = false } = {}) {
@@ -46,6 +75,112 @@ function attachProprietaryAndFilament(tag, { preserveExisting = false } = {}) {
     tag.proprietary_tag = null;
   }
   return tag;
+}
+
+/**
+ * Normalize every tag produced by live readers or file importers to the complete
+ * canonical Field532 tag schema while preserving all protocol-specific and custom fields,
+ * guaranteeing 1st-pass deepStrictEqual round-trip invariance across exportTagJson/importTagJson.
+ */
+function _stripUndefinedProps(val) {
+  if (!val || typeof val !== 'object') return val;
+  if (val instanceof Uint8Array || ArrayBuffer.isView(val) || val instanceof ArrayBuffer) return val;
+  if (val instanceof Date) return val.toISOString();
+  if (Array.isArray(val)) return val.map((item) => (item === undefined ? null : _stripUndefinedProps(item)));
+  const out = {};
+  for (const [k, v] of Object.entries(val)) {
+    if (v !== undefined) out[k] = _stripUndefinedProps(v);
+  }
+  return out;
+}
+
+function _finalizeCanonicalTag(tag) {
+  if (!tag || typeof tag !== 'object') return tag;
+  const sigStr = tag.signature ?? '';
+  let sigStatus = tag.signature_status;
+  if (sigStatus === undefined || sigStatus === null || sigStatus === '') {
+    if (!sigStr) sigStatus = 'not_present';
+    else if (isBlankSignaturePadding(parseHex(sigStr))) sigStatus = 'blank_padding';
+    else if (tag.signature_verified === true) sigStatus = 'verified';
+    else if (tag.signature_verified === false) sigStatus = 'failed';
+    else sigStatus = 'present';
+  }
+  const defaults = {
+    protocol: 'ISO14443-A',
+    chip: 'Unknown Tag',
+    family: 'unknown',
+    uid: '',
+    uid_compact: '',
+    atqa: '',
+    sak: '',
+    ats_hex: '',
+    atqb_hex: '',
+    attrib_hex: '',
+    hr_hex: '',
+    version_hex: '',
+    supports_pwd: false,
+    header_layout: '',
+    header_warnings: [],
+    co_detected_targets: [],
+    bundle_source: null,
+    user_bytes: 0,
+    used_bytes: 0,
+    writable: false,
+    locked: false,
+    password_protected: false,
+    auth0: null,
+    counter: null,
+    signature: '',
+    signature_status: 'not_present',
+    signature_verified: null,
+    signature_key_name: '',
+    signature_curve: '',
+    raw_trailing_hex: '',
+    ntag22x: null,
+    ultralight_aes: null,
+    type4: null,
+    credentials: null,
+    cc_hex: '',
+    ndef_hex: '',
+    records: [],
+    pages: [],
+    sectors: [],
+    mifare: null,
+    desfire: null,
+    emv: null,
+    security_card: null,
+    tlv_layout: null,
+    hidden_data: null,
+    felica: null,
+    ev1_counters: null,
+    tamper_status: null,
+    proprietary_tag: null,
+    filament_tag: null,
+    decrypted_data: null,
+    timestamp: '',
+  };
+  const merged = { ...defaults };
+  for (const [k, v] of Object.entries(tag)) {
+    if (v !== undefined) merged[k] = v;
+  }
+  merged.uid = merged.uid ?? '';
+  merged.uid_compact = merged.uid_compact || String(merged.uid || '').replace(/\s+/g, '');
+  merged.header_warnings = Array.isArray(merged.header_warnings) ? merged.header_warnings : [];
+  merged.co_detected_targets = Array.isArray(merged.co_detected_targets) ? merged.co_detected_targets : [];
+  merged.records = Array.isArray(merged.records) ? merged.records : [];
+  merged.pages = Array.isArray(merged.pages) ? merged.pages : [];
+  merged.sectors = Array.isArray(merged.sectors) ? merged.sectors : [];
+  merged.signature = sigStr;
+  merged.signature_status = sigStatus;
+  merged.signature_verified = merged.signature_verified ?? null;
+  merged.signature_key_name = merged.signature_key_name ?? '';
+  merged.signature_curve = merged.signature_curve ?? '';
+  merged.raw_trailing_hex = merged.raw_trailing_hex ?? '';
+  if (merged.credentials === null || merged.credentials === undefined) {
+    merged.credentials = extractTagCredentials(merged);
+  }
+  merged.timestamp = merged.timestamp || new Date().toISOString();
+  return _stripUndefinedProps(merged);
 }
 
 export const MIFARE_CMD_DECREMENT = 0xC0;
@@ -196,6 +331,24 @@ export function extractTagCredentials(tag) {
         };
       }
       return null;
+    }
+    if (tag.chip === 'MIFARE Ultralight AES') {
+      const cfg0 = pm.get(41);
+      const cfg1 = pm.get(42);
+      const kPages = [48, 49, 50, 51].map((idx) => pm.get(idx)).filter(Boolean);
+      const raw16 = kPages.length === 4 ? concatBytes(...kPages) : new Uint8Array(16);
+      const revKey = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) revKey[i] = raw16[15 - i];
+      const allZero = _isAllSameByte(revKey, 0x00);
+      return {
+        scheme: 'ultralight_aes_128',
+        key_hex: fmtHex(revKey),
+        key_compact: fmtHexCompact(revKey),
+        pwd_status: allZero ? 'blank_zeroed' : 'present',
+        auth0: cfg0 ? (cfg0[3] & 0x3F) : (tag.auth0 ?? null),
+        prot_read_write: cfg1 ? Boolean(cfg1[0] & 0x80) : null,
+        cmac_prot: cfg1 ? Boolean(cfg1[0] & 0x20) : null,
+      };
     }
     const profile = NTAG_PROFILES[tag.chip] || NTAG_PROFILES.NTAG215;
     if (!profile.supportsPwd || profile.pwdPage === null) return null;
@@ -373,84 +526,116 @@ export class TagManager {
     this.lastReadTag = null;
   }
 
-  async _type2Authenticate(tg, { passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '' } = {}) {
+  async _type2Exchange(tg, cmdBytes, ulAesSession = null, { expectAckOnly = false } = {}) {
+    if (ulAesSession && ulAesSession.authenticated) {
+      return ultralightAesTransceive(this.drv, tg, ulAesSession, cmdBytes, { expectAckOnly });
+    }
+    return this.drv.inDataExchange(tg, cmdBytes);
+  }
+
+  async _type2Authenticate(tg, { passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '', ulAesKeyHex = '' } = {}) {
+    const aesKey = ulAesKeyHex || ntag224KeyHex;
     let preVersionBytes = new Uint8Array(0);
     let ntag22xChip = null;
-    if (ntag224KeyHex || passwordHex || ulcKeyHex) {
+    let preChip = null;
+    let ulAesSession = null;
+    if (aesKey || passwordHex || ulcKeyHex) {
       try {
         const gv = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_GET_VERSION]));
         if (gv.status === 0 && gv.data.length >= 8) {
           preVersionBytes = gv.data.slice(0, 8);
           ntag22xChip = identifyNtag22xFromVersion(preVersionBytes);
+          preChip = identifyType2FromVersion(preVersionBytes);
         }
       } catch {}
     }
-    if (ntag22xChip && NTAG_PROFILES[ntag22xChip]?.supportsAesAuth) {
-      if (ntag224KeyHex) await ntag224AuthAes(this.drv, tg, ntag224KeyHex);
-      return { preVersionBytes, ntag22xChip };
+    if (preChip === 'MIFARE Ultralight AES') {
+      if (aesKey) {
+        ulAesSession = await ultralightAesAuth(this.drv, tg, { keyNo: 0, keyHex: aesKey, cmacProt: false });
+        // Auto-detect active CMAC_PROT (CFG1 bit 5): probe CFG0/CFG1 read; if rejected, re-auth with CMAC_PROT=true
+        const probe = await ultralightAesTransceive(this.drv, tg, ulAesSession, new Uint8Array([MIFARE_CMD_READ, 41]));
+        if (probe.status === 0 && probe.data.length >= 8) {
+          ulAesSession.cmacProt = (probe.data[4] & 0x20) !== 0;
+        } else {
+          ulAesSession = await ultralightAesAuth(this.drv, tg, { keyNo: 0, keyHex: aesKey, cmacProt: true });
+        }
+      }
+      return { preVersionBytes, ntag22xChip: null, preChip, ulAesSession };
     }
-    if (ntag22xChip && NTAG_PROFILES[ntag22xChip]?.supportsPwd) {
+    if (ntag22xChip && NTAG_PROFILES[ntag22xChip]?.supportsAesAuth) {
+      if (aesKey) await ntag224AuthAes(this.drv, tg, aesKey);
+      return { preVersionBytes, ntag22xChip, preChip, ulAesSession: null };
+    }
+    if ((ntag22xChip && NTAG_PROFILES[ntag22xChip]?.supportsPwd) || (preChip && NTAG_PROFILES[preChip]?.supportsPwd)) {
       if (passwordHex) await this._type2PwdAuth(tg, parseHex(passwordHex));
-      return { preVersionBytes, ntag22xChip };
+      return { preVersionBytes, ntag22xChip, preChip, ulAesSession: null };
+    }
+    if (preChip && NTAG_PROFILES[preChip] && !NTAG_PROFILES[preChip].supportsPwd && !NTAG_PROFILES[preChip].supportsAesAuth) {
+      // Non-auth chips (e.g. UL Nano, non-Plus NTAG I2C 1K/2K) ignore PWD_AUTH
+      return { preVersionBytes, ntag22xChip: null, preChip, ulAesSession: null };
     }
     if (ulcKeyHex) await this.ultralightCAuth(tg, ulcKeyHex);
-    else if (ntag224KeyHex && !passwordHex) await ntag224AuthAes(this.drv, tg, ntag224KeyHex);
+    else if (aesKey && !passwordHex) await ntag224AuthAes(this.drv, tg, aesKey);
     else if (passwordHex) await this._type2PwdAuth(tg, parseHex(passwordHex));
-    return { preVersionBytes, ntag22xChip };
+    return { preVersionBytes, ntag22xChip, preChip, ulAesSession };
   }
 
-  async _identifyType2Chip(tg, cc, preVersionBytes = null) {
+  async _identifyType2Chip(tg, cc, preVersionBytes = null, { ulAesSession = null, uidBytes = null } = {}) {
     let versionBytes = (preVersionBytes && preVersionBytes.length >= 8) ? preVersionBytes.slice(0, 8) : new Uint8Array(0);
     try {
       if (!versionBytes.length) {
-        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_GET_VERSION]));
+        const { status, data } = await this._type2Exchange(tg, new Uint8Array([NTAG_CMD_GET_VERSION]), ulAesSession);
         if (status === 0 && data.length >= 8) versionBytes = data.slice(0, 8);
       }
       if (versionBytes.length >= 8) {
-        const ntag22x = identifyNtag22xFromVersion(versionBytes);
-        if (ntag22x && NTAG_PROFILES[ntag22x]) {
-          return { chip: ntag22x, profile: NTAG_PROFILES[ntag22x], versionBytes };
-        }
-        const prod = versionBytes[2];
-        const storage = versionBytes[6];
-        if (prod === 0x04) {
-          if (versionBytes[3] === 0x05) {
-            const chipName = storage === 0x15 ? 'NTAG I2C Plus 2K' : 'NTAG I2C Plus 1K';
-            return { chip: chipName, profile: NTAG_PROFILES[chipName], versionBytes };
-          }
-          if (storage === 0x0B) return { chip: 'NTAG210', profile: NTAG_PROFILES.NTAG210, versionBytes };
-          if (storage === 0x0E) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
-          if (storage === 0x0F) return { chip: 'NTAG213', profile: NTAG_PROFILES.NTAG213, versionBytes };
-          if (storage === 0x11) return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
-          if (storage === 0x13) return { chip: 'NTAG216', profile: NTAG_PROFILES.NTAG216, versionBytes };
-        } else if (prod === 0x03) {
-          if (storage === 0x0B) return { chip: 'MIFARE Ultralight EV1 (48B)', profile: NTAG_PROFILES['MIFARE Ultralight EV1 (48B)'], versionBytes };
-          if (storage === 0x0E) return { chip: 'MIFARE Ultralight EV1 (128B)', profile: NTAG_PROFILES['MIFARE Ultralight EV1 (128B)'], versionBytes };
+        const verChip = identifyType2FromVersion(versionBytes);
+        if (verChip && NTAG_PROFILES[verChip]) {
+          return { chip: verChip, profile: NTAG_PROFILES[verChip], versionBytes };
         }
       }
     } catch {}
+
+    // Non-GET_VERSION vendor silicon identification from ISO 7816-6 UID[0] manufacturer code
+    if (uidBytes && uidBytes.length === 7) {
+      if (uidBytes[0] === 0x05) {
+        const isMydNfc = (cc.length >= 3 && cc[0] === 0xE1 && cc[2] >= 0x70) || ((uidBytes[1] >> 4) === 0x02);
+        const infChip = isMydNfc ? 'Infineon my-d NFC' : 'Infineon my-d move';
+        return { chip: infChip, profile: NTAG_PROFILES[infChip], versionBytes };
+      }
+      if (uidBytes[0] === 0x02) {
+        const is512 = cc.length >= 3 && cc[0] === 0xE1 && cc[2] <= 0x08;
+        const stChip = is512 ? 'ST25TN512' : 'ST25TN01K';
+        return { chip: stChip, profile: NTAG_PROFILES[stChip], versionBytes };
+      }
+    }
 
     if (cc.length >= 4 && cc[0] === 0xF1 && cc[1] === 0x10 && cc[2] === 0xFF && cc[3] === 0xEE) {
       return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
     }
     if (cc.length >= 4 && cc[0] === 0xE1) {
+      if (cc[2] === 0x05) return { chip: 'MIFARE Ultralight Nano', profile: NTAG_PROFILES['MIFARE Ultralight Nano'], versionBytes };
+      if (cc[2] === 0x08) return { chip: 'ST25TN512', profile: NTAG_PROFILES.ST25TN512, versionBytes };
       if (cc[2] === 0x10) return { chip: 'NTAG212', profile: NTAG_PROFILES.NTAG212, versionBytes };
       if (cc[2] === 0x12) return { chip: 'NTAG203', profile: NTAG_PROFILES.NTAG203, versionBytes };
+      if (cc[2] === 0x14) return { chip: 'ST25TN01K', profile: NTAG_PROFILES.ST25TN01K, versionBytes };
       if (cc[2] === 0x1A) return { chip: 'NTAG 224 DNA', profile: NTAG_PROFILES['NTAG 224 DNA'], versionBytes };
       if (cc[2] === 0x3E) return { chip: 'NTAG215', profile: NTAG_PROFILES.NTAG215, versionBytes };
       if (cc[2] === 0x6D) return { chip: 'NTAG216', profile: NTAG_PROFILES.NTAG216, versionBytes };
+      if (cc[2] === 0x7D) return { chip: 'Infineon my-d NFC', profile: NTAG_PROFILES['Infineon my-d NFC'], versionBytes };
+      if (cc[2] === 0xEA) return { chip: 'NTAG I2C Plus 2K', profile: NTAG_PROFILES['NTAG I2C Plus 2K'], versionBytes };
     }
     return { chip: 'MIFARE Ultralight', profile: NTAG_PROFILES['MIFARE Ultralight'], versionBytes };
   }
 
-  async _type2ReadPages(tg, startPage, endPage) {
+  async _type2ReadPages(tg, startPage, endPage, ulAesSession = null, { allowFastRead = true } = {}) {
     const pages = new Map();
+    const sec0End = Math.min(endPage, 255);
     let cur = startPage;
-    let fastOk = true;
-    while (cur <= endPage && fastOk) {
-      const chunkEnd = Math.min(endPage, cur + 31);
+    let fastOk = Boolean(allowFastRead);
+    while (cur <= sec0End && fastOk) {
+      const chunkEnd = Math.min(sec0End, cur + 31);
       try {
-        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_FAST_READ, cur, chunkEnd]));
+        const { status, data } = await this._type2Exchange(tg, new Uint8Array([NTAG_CMD_FAST_READ, cur, chunkEnd]), ulAesSession);
         if (status === 0 && data.length >= (chunkEnd - cur + 1) * 4) {
           for (let i = 0; i <= chunkEnd - cur; i++) {
             pages.set(cur + i, data.slice(i * 4, (i + 1) * 4));
@@ -461,23 +646,61 @@ export class TagManager {
       } catch {}
       fastOk = false;
     }
-    while (cur <= endPage) {
+    while (cur <= sec0End) {
       try {
-        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, cur]));
+        const { status, data } = await this._type2Exchange(tg, new Uint8Array([MIFARE_CMD_READ, cur]), ulAesSession);
         if (status === 0 && data.length >= 16) {
           for (let i = 0; i < 4; i++) {
-            if (cur + i <= endPage) pages.set(cur + i, data.slice(i * 4, (i + 1) * 4));
+            if (cur + i <= sec0End) pages.set(cur + i, data.slice(i * 4, (i + 1) * 4));
           }
           cur += 4;
         } else break;
       } catch { break; }
     }
+    // Extended Sector 1 reads for 2K NTAG I2C (non-Plus NT3H1201 uses 4-page READ 0x30 after SECTOR_SELECT 0xC2)
+    if (endPage >= 256) {
+      let switched = false;
+      try {
+        const p1 = await this.drv.inDataExchange(tg, new Uint8Array([0xC2, 0xFF]));
+        if (p1.status === 0) {
+          await this.drv.inDataExchange(tg, new Uint8Array([0x01, 0x00, 0x00, 0x00]), 250).catch(() => {});
+          switched = true;
+        }
+      } catch {}
+      if (switched) {
+        try {
+          const s1Max = endPage - 256;
+          let s1Cur = Math.max(0, startPage - 256);
+          while (s1Cur <= s1Max) {
+            const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([MIFARE_CMD_READ, s1Cur]));
+            if (status === 0 && data.length >= 16) {
+              for (let i = 0; i < 4 && s1Cur + i <= s1Max; i++) {
+                pages.set(256 + s1Cur + i, data.slice(i * 4, (i + 1) * 4));
+              }
+              s1Cur += 4;
+            } else break;
+          }
+        } catch {} finally {
+          try {
+            const b1 = await this.drv.inDataExchange(tg, new Uint8Array([0xC2, 0xFF]));
+            if (b1.status === 0) {
+              await this.drv.inDataExchange(tg, new Uint8Array([0x00, 0x00, 0x00, 0x00]), 250).catch(() => {});
+            }
+          } catch {}
+        }
+      }
+    }
     return pages;
   }
 
-  async _type2WritePage(tg, page, data4) {
+  async _type2WritePage(tg, page, data4, ulAesSession = null) {
     if (data4.length !== 4) throw new Error('Type 2 page write requires exactly 4 bytes');
-    const { status } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([MIFARE_CMD_UL_WRITE, page]), data4));
+    const { status } = await this._type2Exchange(
+      tg,
+      concatBytes(new Uint8Array([MIFARE_CMD_UL_WRITE, page & 0xFF]), data4),
+      ulAesSession,
+      { expectAckOnly: true },
+    );
     if (status !== 0) throw new PN532Error(`Page ${page} write failed: ${errorName(status)}`, status);
   }
 
@@ -766,7 +989,11 @@ export class TagManager {
     };
   }
 
-  async readTag({ passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '', customKeys = [], timeoutMs = 8000, resetRf = false, preselectedTargets = null, targetUidCompact = '' } = {}) {
+  async readTag({
+    passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '', customKeys = [],
+    timeoutMs = 8000, resetRf = false, preselectedTargets = null, targetUidCompact = '',
+    probeThru = undefined, picopassKeyHex = '',
+  } = {}) {
     const coldRfReset = async () => {
       try {
         await this.drv.setRfField(false);
@@ -783,7 +1010,24 @@ export class TagManager {
       if (resetRf) await coldRfReset();
       targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 2 });
     }
-    if (!targets.length) throw new PN532Error('No NFC tag detected - place a tag on the reader and try again');
+    if (!targets.length) {
+      const allowThru = probeThru === true || (probeThru === undefined && timeoutMs > 800 && !targetUidCompact);
+      if (allowThru) {
+        try {
+          const thruTag = await autoProbeThruTag(this.drv);
+          if (thruTag) {
+            attachProprietaryAndFilament(thruTag);
+            this.lastReadTag = thruTag;
+            this.drv.log.add(
+              `Read ${thruTag.chip} via InCommunicateThru (UID: ${thruTag.uid || 'N/A'}) - ${thruTag.records?.length || 0} NDEF record(s), ${thruTag.used_bytes}/${thruTag.user_bytes}B`,
+              { level: 'tag', category: 'tag', details: { uid: thruTag.uid, chip: thruTag.chip } },
+            );
+            return thruTag;
+          }
+        } catch {}
+      }
+      throw new PN532Error('No NFC tag detected - place a tag on the reader and try again');
+    }
 
     // If caller clicked a specific UID from the Multi-Tag list, select that exact target (never silently read a different UID)
     const wantedUid = targetUidCompact ? String(targetUidCompact).replace(/\s+/g, '').toUpperCase() : '';
@@ -909,6 +1153,25 @@ export class TagManager {
         result.chip = 'ISO 14443-4B (Type 4B Tag)';
       }
       await this._readType4Extras(t.tg, result, rawT4FileBytes || null);
+      if (result.protocol === 'ISO14443-B' && !result.records.length && !result.desfire && !result.emv && !result.security_card) {
+        try {
+          const crf = await readCryptoRfTag(this.drv, t);
+          if (crf) {
+            Object.assign(result, {
+              chip: crf.chip,
+              family: crf.family,
+              user_bytes: crf.user_bytes,
+              used_bytes: crf.used_bytes,
+              writable: crf.writable,
+              locked: crf.locked,
+              pages: crf.pages,
+              records: crf.records || [],
+              ndef_hex: crf.ndef_hex || '',
+              cryptorf: crf.cryptorf || null,
+            });
+          }
+        } catch {}
+      }
     } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88, 0x81].includes(sak)) {
       await this._readMifareClassic(t.tg, uid, sak, result, customKeys);
     } else if (result.protocol === 'Jewel/Topaz') {
@@ -920,33 +1183,45 @@ export class TagManager {
     }
 
     attachProprietaryAndFilament(result);
-    this.lastReadTag = result;
-    const propNote = result.filament_tag
-      ? ` · ${result.filament_tag.format_label}`
-      : (result.proprietary_tag ? ` · ${result.proprietary_tag.platform}` : '');
+    const finalized = _finalizeCanonicalTag(result);
+    this.lastReadTag = finalized;
+    const propNote = finalized.filament_tag
+      ? ` · ${finalized.filament_tag.format_label}`
+      : (finalized.proprietary_tag ? ` · ${finalized.proprietary_tag.platform}` : '');
     this.drv.log.add(
-      `Read ${result.chip} (UID: ${result.uid}${propNote}) - ${result.records.length} NDEF record(s), ${result.used_bytes}/${result.user_bytes}B`,
-      { level: 'tag', category: 'tag', details: { uid: result.uid, chip: result.chip } },
+      `Read ${finalized.chip} (UID: ${finalized.uid}${propNote}) - ${finalized.records.length} NDEF record(s), ${finalized.used_bytes}/${finalized.user_bytes}B`,
+      { level: 'tag', category: 'tag', details: { uid: finalized.uid, chip: finalized.chip } },
     );
-    return result;
+    return finalized;
   }
 
   async _readType2(tg, result, passwordHex, ulcKeyHex = '', ntag224KeyHex = '') {
     result.family = 'type2';
-    const { preVersionBytes } = await this._type2Authenticate(tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
+    const { preVersionBytes, ulAesSession } = await this._type2Authenticate(tg, {
+      passwordHex,
+      ulcKeyHex,
+      ntag224KeyHex,
+    });
 
-    const hdr = await this._type2ReadPages(tg, 0, 3);
+    const hdr = await this._type2ReadPages(tg, 0, 3, ulAesSession);
     const cc = hdr.get(3) || new Uint8Array(4);
     result.cc_hex = fmtHex(cc);
+    const uidBytesForId = parseHex(result.uid_compact || result.uid || '');
 
-    const { chip, profile, versionBytes } = await this._identifyType2Chip(tg, cc, preVersionBytes);
+    const { chip, profile, versionBytes } = await this._identifyType2Chip(tg, cc, preVersionBytes, {
+      ulAesSession,
+      uidBytes: uidBytesForId,
+    });
     result.chip = chip;
     result.user_bytes = profile.userBytes;
     result.supports_pwd = profile.supportsPwd;
     if (versionBytes.length) result.version_hex = fmtHex(versionBytes);
 
+    const maxReadablePage = (profile.readablePages || profile.totalPages) - 1;
     const allPages = new Map(hdr);
-    const rest = await this._type2ReadPages(tg, 4, profile.totalPages - 1);
+    const rest = await this._type2ReadPages(tg, 4, maxReadablePage, ulAesSession, {
+      allowFastRead: !profile.isI2cLegacy,
+    });
     for (const [k, v] of rest) allPages.set(k, v);
 
     const hdr12 = concatBytes(
@@ -971,18 +1246,22 @@ export class TagManager {
 
     if (profile.cfg0Page !== null && allPages.has(profile.cfg0Page)) {
       const rawAuth0 = allPages.get(profile.cfg0Page)[3];
-      const auth0 = profile.isNtag22x ? (rawAuth0 & 0x7F) : rawAuth0;
+      const auth0 = profile.isUltralightAes
+        ? (rawAuth0 & 0x3F)
+        : (profile.isNtag22x ? (rawAuth0 & 0x7F) : rawAuth0);
       result.auth0 = auth0;
       result.password_protected = auth0 < profile.totalPages;
     }
 
-    if (profile.supportsPwd || profile.isNtag22x) {
+    if (profile.supportsPwd || profile.isNtag22x || profile.isUltralightAes) {
       try {
-        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_CNT, 0x02]));
+        const { status, data } = await this._type2Exchange(tg, new Uint8Array([NTAG_CMD_READ_CNT, 0x02]), ulAesSession);
         if (status === 0 && data.length >= 3) result.counter = data[0] | (data[1] << 8) | (data[2] << 16);
       } catch {}
+    }
+    if (profile.supportsPwd || profile.isNtag22x || profile.hasReadSig) {
       try {
-        const { status, data } = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]));
+        const { status, data } = await this._type2Exchange(tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]), ulAesSession);
         const expectedSigLen = (profile.sigBytes === 48 || data.length >= 48) ? 48 : 32;
         if (status === 0 && data.length >= expectedSigLen) {
           const sigBytes = data.slice(0, expectedSigLen);
@@ -1012,11 +1291,24 @@ export class TagManager {
           result.tamper_status = ttStatus;
         }
       } catch {}
+    } else if (profile.hasTagTamper213) {
+      try {
+        const ttResp = await this.drv.inDataExchange(tg, new Uint8Array([NTAG_CMD_READ_TT_STATUS, 0x00]));
+        if (ttResp.status === 0 && ttResp.data.length >= 5) {
+          ttStatus = decodeNtag213TtStatus(ttResp.data.slice(0, 5));
+          result.tamper_status = ttStatus;
+        }
+      } catch {}
     }
 
     const userChunks = [];
     for (let p = profile.userStart; p <= profile.userEnd; p++) {
       if (allPages.has(p)) userChunks.push(allPages.get(p));
+    }
+    if (profile.isI2c && profile.totalPages > 256) {
+      for (let p = 256; p < profile.totalPages; p++) {
+        if (allPages.has(p)) userChunks.push(allPages.get(p));
+      }
     }
     const allUserBytes = concatBytes(...userChunks);
     const hasNdefCc = cc.length >= 4 && cc[0] === 0xE1;
@@ -1037,6 +1329,9 @@ export class TagManager {
       result.ntag22x = profile.isNtag22x
         ? summarizeNtag22xConfig(profile, allPages, ttStatus, sunHits)
         : { hasStatusDetect: sunHits.some((h) => h.statusDetect), supportsAesAuth: false, authMode: 'Type 2', mirrorEnabled: true, sun: sunHits, ttStatus };
+    }
+    if (profile.isUltralightAes) {
+      result.ultralight_aes = summarizeUltralightAesConfig(profile, allPages);
     }
 
     for (let p = 0; p < profile.totalPages; p++) {
@@ -1100,10 +1395,75 @@ export class TagManager {
       if (!piece.length) break;
     }
     const ndef = concatBytes(...chunks);
+    const rawNdefFile = concatBytes(new Uint8Array([(nlen >>> 8) & 0xFF, nlen & 0xFF]), ndef);
     result.ndef_hex = fmtHex(ndef);
     result.used_bytes = ndef.length;
     result.records = decodeRecords(ndef);
-    return concatBytes(new Uint8Array([(nlen >>> 8) & 0xFF, nlen & 0xFF]), ndef);
+
+    // Parse any optional Proprietary File Control TLVs (0x05, len 0x06) inside CC bytes 15..cclen
+    const proprietaryFiles = [];
+    if (cc.length > 15) {
+      let pos = 15;
+      while (pos + 2 <= cc.length) {
+        const tTag = cc[pos];
+        const tLen = cc[pos + 1];
+        if (tLen === 0 || pos + 2 + tLen > cc.length) break;
+        if (tTag === 0x05 && tLen >= 6) {
+          const pFid = cc.slice(pos + 2, pos + 4);
+          const pMax = (cc[pos + 4] << 8) | cc[pos + 5];
+          const pReadAcc = cc[pos + 6];
+          const pWriteAcc = cc[pos + 7];
+          let pDataHex = '';
+          if (pReadAcc === 0x00 && pMax > 0) {
+            try {
+              if (ok(await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([0x00, 0xA4, 0x00, 0x0C, 0x02]), pFid)))) {
+                const pChunks = [];
+                let pOff = 0;
+                let pRem = Math.min(pMax, 512);
+                while (pRem > 0) {
+                  const sz = Math.min(0x3B, pRem);
+                  const pr = await this.drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, (pOff >> 8) & 0xFF, pOff & 0xFF, sz]));
+                  if (!ok(pr)) break;
+                  const piece = pr.data.slice(0, -2);
+                  if (!piece.length) break;
+                  pChunks.push(piece);
+                  pOff += piece.length;
+                  pRem -= piece.length;
+                  if (piece.length < sz) break;
+                }
+                if (pChunks.length) pDataHex = fmtHex(concatBytes(...pChunks));
+              }
+            } catch {}
+          }
+          proprietaryFiles.push({
+            file_id: fmtHexCompact(pFid),
+            max_size: pMax,
+            read_access: pReadAcc,
+            write_access: pWriteAcc,
+            data_hex: pDataHex,
+          });
+        }
+        pos += 2 + tLen;
+      }
+    }
+
+    result.type4 = {
+      aid: 'D2760000850101',
+      cc_file_id: 'E103',
+      cc_hex: result.cc_hex,
+      cclen,
+      mapping_version: cc[2],
+      mle: (cc[3] << 8) | cc[4],
+      mlc: (cc[5] << 8) | cc[6],
+      ndef_file_id: fmtHexCompact(fid),
+      max_ndef_size: result.user_bytes,
+      read_access: cc[13],
+      write_access: cc[14],
+      nlen,
+      raw_ndef_file_hex: fmtHex(rawNdefFile),
+      proprietary_files: proprietaryFiles,
+    };
+    return rawNdefFile;
   }
 
   async _readType4Extras(tg, result, rawNdefFileBytes = null) {
@@ -1112,6 +1472,9 @@ export class TagManager {
       if (df) {
         result.desfire = df;
         result.chip = df.chip;
+        if (df.versionHex && !result.version_hex) result.version_hex = df.versionHex;
+        if (df.storageBytes && !result.user_bytes) result.user_bytes = df.storageBytes;
+        if (df.ttStatus) result.tamper_status = df.ttStatus;
         if (df.ntag424 && df.ntag424.ndefFileSettings) {
           const fs = df.ntag424.ndefFileSettings;
           result.user_bytes = fs.size || result.user_bytes;
@@ -1141,6 +1504,11 @@ export class TagManager {
           else if (sec.openpgp) result.chip = 'OpenPGP Smartcard';
           else if (sec.piv) result.chip = 'NIST PIV Smartcard';
           else if (sec.seos) result.chip = 'HID iCLASS SEOS Access Card';
+          else if (sec.cipurse) result.chip = 'OSPT CIPURSE Transit Smartcard';
+          else if (sec.apple_vas) result.chip = 'Apple Wallet VAS Pass (OSE.VAS.01)';
+          else if (sec.smart_tap) result.chip = 'Google Wallet Smart Tap 2.1';
+          else if (sec.cepas) result.chip = 'Singapore CEPAS 2.0 Card (EZ-Link / NETS)';
+          else if (sec.tmoney) result.chip = 'Korea T-money Transit Card (KS X 6924)';
           else if (sec.calypso) result.chip = 'Calypso Transit Smartcard';
           else if (sec.mifare_plus) result.chip = `MIFARE Plus (${sec.mifare_plus.securityLevel})`;
         }
@@ -1285,6 +1653,9 @@ export class TagManager {
             region,
           });
         }
+        if (data.length > rowCount * 4) {
+          result.type1_rall_tail_hex = fmtHex(data.slice(rowCount * 4));
+        }
         const cc = data.slice(10, 14);
         result.cc_hex = fmtHex(cc);
         if (cc[0] === 0xE1) {
@@ -1366,7 +1737,41 @@ export class TagManager {
   } = {}) {
     const ndefBytes = encodeRecords(records);
     const targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 1 });
-    if (!targets.length) throw new PN532Error('No NFC tag detected - tap a tag to write');
+    if (!targets.length) {
+      // Raw InCommunicateThru fallback: check ST25TB (writable NDEF) or Kovio NFC Barcode (ROM read-only)
+      let stErr = null;
+      try {
+        const stRes = await writeSt25tbNdef(this.drv, records);
+        if (stRes) {
+          this.drv.log.add(
+            `Wrote ${records.length} NDEF record(s) (${stRes.ndef_bytes}B) to ${stRes.chip} via ISO 14443-2B (UID: ${stRes.uid})`,
+            { level: 'tag', category: 'ndef' },
+          );
+          return {
+            chip: stRes.chip,
+            uid: stRes.uid,
+            ndef_bytes: stRes.ndef_bytes,
+            tlv_bytes: stRes.tlv_bytes,
+            pages_written: stRes.blocks_written,
+            verified: stRes.verified,
+          };
+        }
+      } catch (e) {
+        if (e && /exceeds|locked|OTP|mismatch|failed at block/i.test(String(e.message || ''))) {
+          stErr = e;
+        }
+      }
+      if (stErr) throw stErr;
+      try {
+        const kv = await readKovioBarcodeTag(this.drv);
+        if (kv) {
+          throw new PN532Error('Kovio / Thinfilm NFC Barcode tags are mask/laser-programmed ROM and permanently read-only');
+        }
+      } catch (e) {
+        if (e instanceof PN532Error && /Kovio/i.test(e.message)) throw e;
+      }
+      throw new PN532Error('No NFC tag detected - tap a tag to write');
+    }
     const t = targets[0];
 
     // Type 1 (Jewel / Topaz) NDEF Write via WRITE-E (0x53)
@@ -1564,11 +1969,14 @@ export class TagManager {
       let sdmCleared = false;
       try {
         const verProbe = await this.drv.inDataExchange(t.tg, new Uint8Array([0x90, 0x60, 0x00, 0x00, 0x00]));
-        const is424 = verProbe.status === 0 && verProbe.data.length >= 9
-          && verProbe.data[1] === 0x04 && verProbe.data[3] === 0x30
-          && verProbe.data[verProbe.data.length - 2] === 0x91;
+        if (verProbe.status === 0 && verProbe.data.length >= 9 && verProbe.data[verProbe.data.length - 2] === 0x91) {
+          const detectedDfChip = identifyDesfireChip(
+            verProbe.data[1], verProbe.data[2], verProbe.data[3], verProbe.data[4], verProbe.data[5],
+          );
+          if (detectedDfChip) chipLabel = detectedDfChip;
+        }
+        const is424 = chipLabel.startsWith('NTAG 424 DNA');
         if (is424) {
-          chipLabel = 'NTAG 424 DNA';
           await this.drv.inDataExchange(t.tg, new Uint8Array([0x90, 0xAF, 0x00, 0x00, 0x00])).catch(() => {});
           await this.drv.inDataExchange(t.tg, new Uint8Array([0x90, 0xAF, 0x00, 0x00, 0x00])).catch(() => {});
           const fs = await ntag424GetFileSettings(this.drv, t.tg, 0x02, { selectApp: true });
@@ -1628,12 +2036,12 @@ export class TagManager {
       return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, pages_written: blocksWritten, verified: true };
     }
 
-    // Type 2 (NTAG21x / NTAG 22x DNA / Ultralight) write
+    // Type 2 (NTAG21x / NTAG 22x DNA / Ultralight / Ultralight AES) write
     if (sak !== 0x00) throw new PN532Error(`Unsupported tag SAK=0x${sak.toString(16)} for NDEF write`);
-    const { preVersionBytes } = await this._type2Authenticate(t.tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
-    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { preVersionBytes, ulAesSession } = await this._type2Authenticate(t.tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
+    const hdr = await this._type2ReadPages(t.tg, 0, 3, ulAesSession);
     const cc = hdr.get(3) || new Uint8Array(4);
-    const { chip, profile } = await this._identifyType2Chip(t.tg, cc, preVersionBytes);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc, preVersionBytes, { ulAesSession, uidBytes: t.uid });
 
     const p2 = hdr.get(2) || new Uint8Array(4);
     if (p2[2] !== 0 || p2[3] !== 0 || (cc[0] === 0xE1 && (cc[3] & 0x0F) === 0x0F)) {
@@ -1670,7 +2078,7 @@ export class TagManager {
       throw new PN532Error(`NDEF payload (${tlv.length}B) exceeds ${chip} capacity (${profile.userBytes}B)`);
     }
     if (cc[0] !== 0xE1) {
-      await this._type2WritePage(t.tg, 3, new Uint8Array([0xE1, 0x10, profile.ccSize, 0x00]));
+      await this._type2WritePage(t.tg, 3, new Uint8Array([0xE1, 0x10, profile.ccSize, 0x00]), ulAesSession);
     }
 
     // If writing static NDEF onto an NTAG 223/224 DNA tag that had SUN MIRROR_EN active, clear MIRROR_EN
@@ -1678,14 +2086,14 @@ export class TagManager {
     let mirrorCleared = false;
     if (profile.isNtag22x && profile.cfg0Page !== null && profile.cfg1Page !== null) {
       try {
-        const cfgMap = await this._type2ReadPages(t.tg, profile.cfg0Page, profile.cfg1Page);
+        const cfgMap = await this._type2ReadPages(t.tg, profile.cfg0Page, profile.cfg1Page, ulAesSession);
         const cfg0 = cfgMap.get(profile.cfg0Page);
         const cfg1 = cfgMap.get(profile.cfg1Page);
         if (cfg0 && (cfg0[0] & 0x80) !== 0 && !(cfg1 && (cfg1[0] & 0x40) !== 0)) {
           const nextCfg0 = new Uint8Array(cfg0);
           nextCfg0[0] &= ~0x98;
           nextCfg0[2] = 0x00;
-          await this._type2WritePage(t.tg, profile.cfg0Page, nextCfg0);
+          await this._type2WritePage(t.tg, profile.cfg0Page, nextCfg0, ulAesSession);
           mirrorCleared = true;
         }
       } catch {}
@@ -1695,12 +2103,14 @@ export class TagManager {
     for (let i = 0; i < numPages; i++) {
       const page = profile.userStart + i;
       if (page > profile.userEnd) throw new PN532Error('Refusing to write past user memory boundary');
-      await this._type2WritePage(t.tg, page, tlv.slice(i * 4, (i + 1) * 4));
+      await this._type2WritePage(t.tg, page, tlv.slice(i * 4, (i + 1) * 4), ulAesSession);
     }
 
     let verified = false;
     if (verify) {
-      const rb = await this._type2ReadPages(t.tg, profile.userStart, profile.userStart + numPages - 1);
+      const rb = await this._type2ReadPages(t.tg, profile.userStart, profile.userStart + numPages - 1, ulAesSession, {
+        allowFastRead: !profile.isI2cLegacy,
+      });
       const readback = concatBytes(...Array.from({ length: numPages }, (_, i) => rb.get(profile.userStart + i) || new Uint8Array(0)));
       if (!equalBytes(readback, tlv)) throw new PN532Error('Write verification mismatch!');
       verified = true;
@@ -1717,18 +2127,28 @@ export class TagManager {
     };
   }
 
-  async writeSinglePage(page, dataHex, { passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '' } = {}) {
+  async writeSinglePage(page, dataHex, {
+    passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '',
+    family = '', picopassMacHex = '', allowLockBlock = false,
+  } = {}) {
+    const fam = String(family || '').toLowerCase();
+    if (fam === 'st25tb' || fam === 'sr176' || fam === 'cts' || fam === 'picopass' || fam === 'cryptorf') {
+      return this.writeThruBlock(fam, page, dataHex, { picopassMacHex, allowLockBlock });
+    }
+    if (fam === 'kovio') {
+      throw new PN532Error('Kovio / Thinfilm NFC Barcode tags are mask-programmed ROM and cannot be modified');
+    }
     const data4 = parseHex(dataHex);
     if (data4.length !== 4) throw new Error('Single-page write requires exactly 4 bytes (8 hex chars)');
     if (page < 4) throw new PN532Error('Safety guard: refusing direct write to UID/Lock/CC pages (0–3)');
     const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
     if (!targets.length) throw new PN532Error('No NFC tag detected');
     const t = targets[0];
-    const { preVersionBytes } = await this._type2Authenticate(t.tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
-    const hdr = await this._type2ReadPages(t.tg, 0, 3);
-    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4), preVersionBytes);
+    const { preVersionBytes, ulAesSession } = await this._type2Authenticate(t.tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
+    const hdr = await this._type2ReadPages(t.tg, 0, 3, ulAesSession);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, hdr.get(3) || new Uint8Array(4), preVersionBytes, { ulAesSession, uidBytes: t.uid });
     if (page > profile.userEnd) throw new PN532Error(`Safety guard: page ${page} is in lock/config area of ${chip}`);
-    await this._type2WritePage(t.tg, page, data4);
+    await this._type2WritePage(t.tg, page, data4, ulAesSession);
     this.drv.log.add(`Wrote page ${page} (${fmtHex(data4)}) on ${chip}`, { level: 'tag', category: 'tag', tx: data4 });
     return { chip, page, hex: fmtHex(data4) };
   }
@@ -1740,16 +2160,16 @@ export class TagManager {
     if ((t.sak ?? 0) !== 0x00) {
       throw new PN532Error(`Erase Tag only supports NFC Forum Type 2 (NTAG/Ultralight) tags (detected SAK=0x${(t.sak ?? 0).toString(16).padStart(2, '0')})`);
     }
-    const { preVersionBytes } = await this._type2Authenticate(t.tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
-    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const { preVersionBytes, ulAesSession } = await this._type2Authenticate(t.tg, { passwordHex, ulcKeyHex, ntag224KeyHex });
+    const hdr = await this._type2ReadPages(t.tg, 0, 3, ulAesSession);
     const cc = hdr.get(3) || new Uint8Array(4);
-    const { chip, profile } = await this._identifyType2Chip(t.tg, cc, preVersionBytes);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc, preVersionBytes, { ulAesSession, uidBytes: t.uid });
     if (formatNdef && cc[0] !== 0xE1) {
-      await this._type2WritePage(t.tg, 3, new Uint8Array([0xE1, 0x10, profile.ccSize, 0x00]));
+      await this._type2WritePage(t.tg, 3, new Uint8Array([0xE1, 0x10, profile.ccSize, 0x00]), ulAesSession);
     }
-    await this._type2WritePage(t.tg, profile.userStart, formatNdef ? new Uint8Array([0x03, 0x00, 0xFE, 0x00]) : new Uint8Array(4));
+    await this._type2WritePage(t.tg, profile.userStart, formatNdef ? new Uint8Array([0x03, 0x00, 0xFE, 0x00]) : new Uint8Array(4), ulAesSession);
     for (let p = profile.userStart + 1; p <= profile.userEnd; p++) {
-      await this._type2WritePage(t.tg, p, new Uint8Array(4));
+      await this._type2WritePage(t.tg, p, new Uint8Array(4), ulAesSession);
     }
     this.drv.log.add(`Erased ${chip} (UID: ${fmtHex(t.uid)})`, { level: 'tag', category: 'tag' });
     return { chip, uid: fmtHex(t.uid), formatted: formatNdef };
@@ -2190,13 +2610,17 @@ export class TagManager {
     return { crc: mad.crc, sectorsFormatted };
   }
 
-  async cloneMifareClassicFull(sourceTag, { mode = 'gen1a', keyHex = 'FFFFFFFFFFFF' } = {}) {
+  async cloneMifareClassicFull(sourceTag, {
+    mode = 'gen1a', keyHex = 'FFFFFFFFFFFF', gen4PasswordHex = '00000000',
+  } = {}) {
     if (!sourceTag || !sourceTag.sectors || !sourceTag.sectors.length) {
       throw new PN532Error('Source tag does not contain MIFARE Classic sector data');
     }
-    const is4k = sourceTag.sectors.length > 16 || String(sourceTag.chip || '').includes('4K');
-    const totalSectors = is4k ? 40 : 16;
-    const totalBlocks = is4k ? 256 : 64;
+    const is4k = sourceTag.sectors.length > 32 || String(sourceTag.chip || '').includes('4K');
+    const is2k = !is4k && (sourceTag.sectors.length === 32 || String(sourceTag.chip || '').includes('2K'));
+    const isMini = !is4k && !is2k && (sourceTag.sectors.length === 5 || String(sourceTag.chip || '').includes('Mini'));
+    const totalSectors = is4k ? 40 : (is2k ? 32 : (isMini ? 5 : 16));
+    const totalBlocks = is4k ? 256 : (is2k ? 128 : (isMini ? 20 : 64));
     const blockMap = new Map();
     for (const s of sourceTag.sectors) {
       const sec = Number(s.sector);
@@ -2246,6 +2670,43 @@ export class TagManager {
         }
       } finally {
         if (ul.restore) await ul.restore();
+      }
+    } else if (mode === 'gen4') {
+      const srcUidCompact = String(sourceTag.uid_compact || '').replace(/\s+/g, '');
+      if (srcUidCompact.length === 14) {
+        await configureGen4Gtu(this.drv, { passwordHex: gen4PasswordHex, uidLength: 7 });
+      }
+      for (let blk = 0; blk < totalBlocks; blk++) {
+        if (!blockMap.has(blk)) continue;
+        await writeGen4MagicBlock(this.drv, blk, fmtHex(blockMap.get(blk)), { passwordHex: gen4PasswordHex });
+        written++;
+      }
+    } else if (mode === 'gen3') {
+      await writeMagicUid(this.drv, { mode: 'gen3', rawBlock0Hex: fmtHex(b0) });
+      written++;
+      const key = parseHex(keyHex);
+      if (key.length !== 6) throw new Error('Gen3 target key must be 6 bytes (12 hex chars)');
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+      if (!targets.length) throw new PN532Error('Gen3 target did not re-enumerate after Block 0 APDU write');
+      const t = targets[0];
+      const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+      for (let sec = 0; sec < totalSectors; sec++) {
+        const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+        const blkCount = sec < 32 ? 4 : 16;
+        let hasAny = false;
+        for (let b = 0; b < blkCount; b++) {
+          if ((firstBlk + b) > 0 && blockMap.has(firstBlk + b)) { hasAny = true; break; }
+        }
+        if (!hasAny) continue;
+        const a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
+        if (a.status !== 0) throw new PN532Error(`Gen3 Auth A failed on sector ${sec}`);
+        for (let b = 0; b < blkCount; b++) {
+          const blk = firstBlk + b;
+          if (blk === 0 || !blockMap.has(blk)) continue;
+          const wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), blockMap.get(blk)));
+          if (wr.status !== 0) throw new PN532Error(`Gen3 write failed at block ${blk}: ${errorName(wr.status)}`, wr.status);
+          written++;
+        }
       }
     } else {
       const key = parseHex(keyHex);
@@ -2431,6 +2892,162 @@ export class TagManager {
     return { isoUid: fmtHex(t.uid), ...res };
   }
 
+  async readNtag424TtStatus({ keyNo = 0, keyHex = NTAG424_ZERO_KEY_HEX, useAuth = false, timeoutMs = 6000 } = {}) {
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: false, maxTg: 1 });
+    if (!targets.length) throw new PN532Error('No NTAG 424 DNA TagTamper tag detected - place tag on reader');
+    const t = targets[0];
+    let session = null;
+    if (useAuth) {
+      session = await ntag424AuthEv2First(this.drv, t.tg, { keyNo, keyHex, selectApp: true });
+    }
+    const tt = await ntag424GetTtStatus(this.drv, t.tg, { session, selectApp: !useAuth });
+    return { uid: fmtHex(t.uid), ...tt };
+  }
+
+  async runCipurseOp({
+    op = 'auth', aidHex = '4144204631', keyNo = 1,
+    keyHex = '00000000000000000000000000000000',
+    fileIdHex = '2FF7', offset = 0, length = 32, dataHex = '', timeoutMs = 5000,
+  } = {}) {
+    const targets = await this.pollForTarget(timeoutMs, { multiProtocol: true, maxTg: 1 });
+    if (!targets.length) throw new PN532Error('No OSPT CIPURSE smartcard detected');
+    const tg = targets[0].tg;
+    if (aidHex) {
+      const aid = parseHex(aidHex);
+      if (aid.length > 0) {
+        await this.drv.inDataExchange(
+          tg,
+          concatBytes(new Uint8Array([0x00, 0xA4, 0x04, 0x00, aid.length]), aid, new Uint8Array([0x00])),
+        );
+      }
+    }
+    if (op === 'auth') {
+      return authenticateCipurseAes(this.drv, tg, { keyNo, keyHex });
+    }
+    if (op === 'read') {
+      const rd = await cipurseReadFile(this.drv, tg, fileIdHex, length);
+      return { fileIdHex: fileIdHex.toUpperCase(), length: rd.length, hex: rd.hex };
+    }
+    if (op === 'write') {
+      const res = await cipurseWriteFile(this.drv, tg, fileIdHex, offset, dataHex);
+      return { fileIdHex: fileIdHex.toUpperCase(), offset, ...res };
+    }
+    throw new Error(`Unknown CIPURSE operation: ${op}`);
+  }
+
+  async probeMagicCard({ gen4PasswordHex = '00000000' } = {}) {
+    return probeMagicCardCapabilities(this.drv, { gen4PasswordHex });
+  }
+
+  async dumpGen4Magic({ passwordHex = '00000000', totalBlocks = 64 } = {}) {
+    const raw = await readGen4MagicDump(this.drv, { passwordHex, totalBlocks });
+    const tag = importRawBinary(raw, totalBlocks === 256 ? 'gen4_dump_4k.mfd' : 'gen4_dump_1k.mfd');
+    this.lastReadTag = tag;
+    return tag;
+  }
+
+  async writeGen4Block(blockNum, dataHex, { passwordHex = '00000000' } = {}) {
+    return writeGen4MagicBlock(this.drv, blockNum, dataHex, { passwordHex });
+  }
+
+  async configureGen4Magic({ passwordHex = '00000000', uidLength = 4, shadowMode = 0 } = {}) {
+    return configureGen4Gtu(this.drv, { passwordHex, uidLength, shadowMode });
+  }
+
+  async readThruTag(mode = 'auto', { debitKeyHex = '', maxBlocks = 32 } = {}) {
+    const m = String(mode || 'auto').toLowerCase();
+    let tag = null;
+    if (m === 'auto') tag = await autoProbeThruTag(this.drv);
+    else if (m === 'st25tb') tag = await readSt25tbTag(this.drv);
+    else if (m === 'sr176') tag = await readSr176Tag(this.drv);
+    else if (m === 'cts') tag = await readAskCtsTag(this.drv);
+    else if (m === 'picopass') tag = await readPicopass14bTag(this.drv, { debitKeyHex, maxBlocks });
+    else if (m === 'cryptorf') tag = await readCryptoRfTag(this.drv);
+    else if (m === 'b_prime') tag = await readInnovatronBPrimeTag(this.drv);
+    else if (m === 'kovio') tag = await readKovioBarcodeTag(this.drv);
+    else throw new Error(`Unknown InCommunicateThru RF protocol mode: ${mode}`);
+
+    if (!tag) {
+      throw new PN532Error(`No ${m === 'auto' ? 'Type-B / B-Prime / PicoPass / Kovio' : m.toUpperCase()} tag responded via InCommunicateThru`);
+    }
+    attachProprietaryAndFilament(tag);
+    const finalized = _finalizeCanonicalTag(tag);
+    this.lastReadTag = finalized;
+    this.drv.log.add(
+      `Read ${finalized.chip} (${finalized.protocol}) - UID: ${finalized.uid || 'N/A'}, ${finalized.pages?.length || 0} row(s)`,
+      { level: 'tag', category: 'tag', details: { uid: finalized.uid, chip: finalized.chip } },
+    );
+    return finalized;
+  }
+
+  async writeThruBlock(mode, addr, dataHex, {
+    allowSystemOtp = false, allowCounters = false, allowLockBlock = false, picopassMacHex = '',
+  } = {}) {
+    const m = String(mode || '').toLowerCase();
+    let res;
+    if (m === 'st25tb') {
+      res = await writeSt25tbBlock(this.drv, addr, dataHex, { allowSystemOtp, allowCounters });
+      this.drv.log.add(`Wrote ST25TB block ${addr} (${res.hex}) on ${res.chip}`, { level: 'tag', category: 'tag' });
+      return { chip: res.chip, page: addr, hex: res.hex, verified: res.verified };
+    }
+    if (m === 'sr176') {
+      res = await writeSr176Block(this.drv, addr, dataHex, { allowLockBlock });
+      this.drv.log.add(`Wrote SR176 2B block ${addr} (${res.hex})`, { level: 'tag', category: 'tag' });
+      return { chip: 'STMicroelectronics SR176', page: addr, hex: res.hex, verified: res.verified };
+    }
+    if (m === 'cts') {
+      res = await writeAskCtsRow(this.drv, addr, dataHex);
+      this.drv.log.add(`Wrote ASK CTS row ${addr} (${res.hex})`, { level: 'tag', category: 'tag' });
+      return { chip: 'ASK CTS C-Ticket', page: addr, hex: res.hex, verified: res.verified };
+    }
+    if (m === 'picopass') {
+      res = await writePicopass14bBlock(this.drv, addr, dataHex, { macHex: picopassMacHex });
+      this.drv.log.add(`Wrote PicoPass 14B block ${addr} (${res.hex})`, { level: 'tag', category: 'tag' });
+      return { chip: 'HID PicoPass / iCLASS (14B)', page: addr, hex: res.hex, verified: res.verified };
+    }
+    if (m === 'cryptorf') {
+      res = await writeCryptoRfPage(this.drv, addr, dataHex);
+      this.drv.log.add(`Wrote CryptoRF page ${addr} (${res.hex})`, { level: 'tag', category: 'tag' });
+      return { chip: 'Atmel / Microchip CryptoRF (AT88RF04C)', page: addr, hex: res.hex, verified: res.verified };
+    }
+    if (m === 'kovio') {
+      throw new PN532Error('Kovio / Thinfilm NFC Barcode tags are mask/laser-programmed ROM and cannot be written');
+    }
+    if (m === 'b_prime') {
+      throw new PN532Error("Innovatron ISO 14443-B' Calypso cards require SAM-signed Calypso session MACs for contract writes");
+    }
+    throw new Error(`Unsupported InCommunicateThru write mode: ${mode}`);
+  }
+
+  async cloneThruTag(sourceTag) {
+    if (!sourceTag || !Array.isArray(sourceTag.pages) || !sourceTag.pages.length) {
+      throw new PN532Error('Source tag has no Layer-2/3 memory blocks/pages to clone');
+    }
+    const fam = String(sourceTag.family || '').toLowerCase();
+    if (!['st25tb', 'sr176', 'cts', 'picopass', 'cryptorf'].includes(fam)) {
+      throw new PN532Error(`InCommunicateThru clone supports st25tb, sr176, cts, picopass, or cryptorf dumps (got "${fam}")`);
+    }
+    const writablePages = sourceTag.pages.filter((p) => {
+      if (!p || !p.hex || p.hex.includes('--')) return false;
+      if (fam === 'st25tb') return p.region === 'user' && p.page >= 7 && p.page < 255;
+      if (fam === 'sr176') return p.region === 'user' && p.page >= 4 && p.page <= 14;
+      if (fam === 'cts') return p.region === 'user' && p.page >= 2;
+      if (fam === 'picopass') return p.region === 'user' && p.page >= 6;
+      if (fam === 'cryptorf') return p.region === 'user' && p.page >= 0 && p.page < 64;
+      return false;
+    });
+    if (!writablePages.length) {
+      throw new PN532Error(`Source ${sourceTag.chip || fam} dump contains no writable user blocks`);
+    }
+    let written = 0;
+    for (const pg of writablePages) {
+      await this.writeThruBlock(fam, pg.page, pg.hex);
+      written++;
+    }
+    this.drv.log.add(`Cloned ${written} ${fam.toUpperCase()} user block(s) via InCommunicateThru`, { level: 'tag', category: 'tag' });
+    return { family: fam, blocks_written: written, verified: true };
+  }
+
   async provisionNtag22xSunTag(opts = {}) {
     const targets = await this.pollForTarget(opts.timeoutMs || 6000, { multiProtocol: false, maxTg: 1 });
     if (!targets.length) throw new PN532Error('No NTAG 223/224 DNA tag detected - place tag on reader');
@@ -2452,6 +3069,14 @@ export class TagManager {
     if (!targets.length) throw new PN532Error('No NTAG 224 DNA tag detected - place tag on reader');
     const t = targets[0];
     const res = await ntag224AuthAes(this.drv, t.tg, keyHex);
+    return { uid: fmtHex(t.uid), uidCompact: fmtHexCompact(t.uid), ...res };
+  }
+
+  async setUltralightAesKey(opts = {}) {
+    const targets = await this.pollForTarget(opts.timeoutMs || 6000, { multiProtocol: false, maxTg: 1 });
+    if (!targets.length) throw new PN532Error('No MIFARE Ultralight AES tag detected - place tag on reader');
+    const t = targets[0];
+    const res = await provisionUltralightAesKey(this.drv, t.tg, opts);
     return { uid: fmtHex(t.uid), uidCompact: fmtHexCompact(t.uid), ...res };
   }
 
@@ -2504,6 +3129,111 @@ export class TagManager {
     this.drv.log.add(`PERMANENTLY LOCKED ${chip} (UID: ${fmtHex(t.uid)})`, { level: 'warn', category: 'tag' });
     return { chip, uid: fmtHex(t.uid), locked: true };
   }
+
+  /**
+   * Provision a MIFARE Classic 1K card as a Sega Aime / Bandai Namco Banapassport
+   * Amusement IC arcade card (Sector 0 Block 2 = 6 zero bytes + 10-byte / 20-digit BCD Access Code,
+   * Sector 0 Trailer Key A = 574343467632 "WCCFv2" with valid C1/C2/C3 transport access bits).
+   */
+  async provisionSegaAimeCard({
+    accessCode,
+    currentKeyHex = '',
+    customKeys = [],
+    zeroBlock1 = true,
+  } = {}) {
+    const block2Bytes = encodeSegaAimeBlock2(accessCode);
+    const cleanDigits = String(accessCode || '').replace(/[\s-]/g, '');
+    const formattedCode = formatAimeAccessCode(cleanDigits);
+
+    const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+    if (!targets.length) throw new PN532Error('No MIFARE Classic 1K card detected on reader');
+    const t = targets[0];
+    const sak = t.sak ?? 0;
+    if (![0x08, 0x18, 0x28, 0x88, 0x09].includes(sak)) {
+      throw new PN532Error(`Sega Aime / Banapassport requires a MIFARE Classic card (detected SAK=0x${sak.toString(16).toUpperCase().padStart(2, '0')})`);
+    }
+
+    const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+    const orderedKeys = [];
+    for (const raw of [currentKeyHex, SEGA_AIME_KEY_A, 'FFFFFFFFFFFF', ...customKeys, ...DEFAULT_MIFARE_KEYS]) {
+      const k = String(raw || '').replace(/\s+/g, '').toUpperCase();
+      if (/^[0-9A-F]{12}$/.test(k) && !orderedKeys.includes(k)) orderedKeys.push(k);
+    }
+
+    const tgRef = { tg: t.tg };
+    const auth = await this._authMifareSector(tgRef, 0, uid4, orderedKeys);
+    if (!auth.authed) {
+      throw new PN532Error('Failed to authenticate Sector 0 on MIFARE Classic card (check current Sector 0 Key A/B)');
+    }
+
+    if (zeroBlock1) {
+      const w1 = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, 1]), new Uint8Array(16)));
+      if (w1.status !== 0) {
+        throw new PN532Error(`Failed writing Sector 0 Block 1 (${errorName(w1.status)})`, w1.status);
+      }
+    }
+
+    const w2 = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, 2]), block2Bytes));
+    if (w2.status !== 0) {
+      throw new PN532Error(`Failed writing Sega Aime BCD Access Code to Block 2 (${errorName(w2.status)})`, w2.status);
+    }
+
+    // Build Sector 0 Trailer: Key A = 574343467632 ("WCCFv2"), Transport C1/C2/C3 = FF 07 80 69, Key B = 574343467632
+    const aimeKeyBytes = parseHex(SEGA_AIME_KEY_A);
+    const accessBytes = new Uint8Array([0xFF, 0x07, 0x80, 0x69]);
+    if (!decodeMifareAccessBits(accessBytes[0], accessBytes[1], accessBytes[2]).valid) {
+      throw new PN532Error('Internal error: invalid MIFARE Classic trailer access bits');
+    }
+    const trailer3 = concatBytes(aimeKeyBytes, accessBytes, aimeKeyBytes);
+    const w3 = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, 3]), trailer3));
+    if (w3.status !== 0) {
+      throw new PN532Error(`Failed writing Sega Aime Key A ("WCCFv2") to Sector 0 Trailer (${errorName(w3.status)})`, w3.status);
+    }
+
+    // Re-select and verify readback under Sega Aime Key A 574343467632
+    const re = await this._reselectIso14443A(800);
+    const verifyTg = re ? re.tg : tgRef.tg;
+    const reAuth = await this.drv.inDataExchange(verifyTg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 0]), aimeKeyBytes, uid4));
+    if (reAuth.status !== 0) {
+      throw new PN532Error(`Sega Aime re-authentication with Key A 574343467632 failed (${errorName(reAuth.status)})`, reAuth.status);
+    }
+    const rb2 = await this.drv.inDataExchange(verifyTg, new Uint8Array([MIFARE_CMD_READ, 2]));
+    if (rb2.status !== 0 || rb2.data.length < 16 || !equalBytes(rb2.data.subarray(0, 16), block2Bytes)) {
+      throw new PN532Error('Sega Aime Block 2 read-back verification mismatch');
+    }
+
+    this.drv.log.add(`Provisioned Sega Aime / Banapassport Access Code ${formattedCode} (UID: ${fmtHex(t.uid)}, Key A: ${SEGA_AIME_KEY_A})`, { level: 'tag', category: 'tag' });
+    return {
+      uid: fmtHex(t.uid),
+      accessCode: cleanDigits,
+      accessCodeFormatted: formattedCode,
+      block2Hex: fmtHex(block2Bytes),
+      keyAHex: SEGA_AIME_KEY_A,
+      verified: true,
+    };
+  }
+
+  /**
+   * Push an NDEF message over ISO/IEC 18092 NFC-DEP using NFC Forum LLCP 1.1 + SNEP v1.0 PUT.
+   */
+  async beamSnepNdef(recordsOrBytes, opts = {}) {
+    return pushSnepNdefOverDep(this.drv, recordsOrBytes, opts);
+  }
+
+  /**
+   * Listen as an ISO/IEC 18092 NFC-DEP LLCP 1.1 + SNEP v1.0 target to receive an incoming NDEF beam.
+   */
+  async receiveSnepNdef(opts = {}) {
+    const rx = await receiveSnepNdefOverDep(this.drv, opts);
+    const parsed = parseLlcpSnepCapture(rx.wireBytes);
+    const tag = parsed
+      ? buildSnepTagObject(parsed, {
+        sourceLabel: 'Live 13.56 MHz SNEP v1.0 Beam RX',
+        fragments: rx.fragments,
+      })
+      : null;
+    return { ...rx, tag };
+  }
 }
 
 // =============================================================================
@@ -2528,9 +3258,1028 @@ export function exportTagJson(tag) {
   }, _jsonSafeReplacer, 2);
 }
 
+function _parseJsonRelaxed(text) {
+  try {
+    return JSON.parse(text);
+  } catch (strictErr) {
+    // Quote-aware normalizer for Kotlin/Metrodroid fixtures with unquoted integer object keys (e.g. { 32776: { ... } })
+    const normalized = String(text).replace(
+      /"(?:\\.|[^"\\])*"|([{,]\s*)(-?\d+)(\s*:)/g,
+      (match, prefix, numKey, suffix) => (numKey !== undefined ? `${prefix}"${numKey}"${suffix}` : match),
+    );
+    try {
+      return JSON.parse(normalized);
+    } catch {
+      throw strictErr;
+    }
+  }
+}
+
+function _decodeHexOrBase64(val) {
+  if (!val || typeof val !== 'string') return new Uint8Array(0);
+  const trimmed = val.trim();
+  if (!trimmed) return new Uint8Array(0);
+  const compactHex = trimmed.replace(/[\s:\-]+/g, '');
+  if (compactHex.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(compactHex)) {
+    return parseHex(compactHex);
+  }
+  try {
+    if (typeof atob === 'function') {
+      const bin = atob(trimmed);
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 0xFF;
+      return out;
+    }
+  } catch {}
+  return new Uint8Array(0);
+}
+
+function _normalizeImportedDesfireApps(apps = []) {
+  const commLabelFromCode = (code) => {
+    const c = Number(code) & 0x03;
+    if (c === 0x01) return 'MACed';
+    if (c === 0x03) return 'Full (Enc+MAC)';
+    return 'Plain';
+  };
+  const typeLabelFromCode = (code) => {
+    const names = {
+      0x00: 'Standard Data',
+      0x01: 'Backup Data',
+      0x02: 'Value File',
+      0x03: 'Linear Record',
+      0x04: 'Cyclic Record',
+      0x05: 'Transaction MAC',
+    };
+    return names[code] || `Type 0x${Number(code).toString(16).toUpperCase().padStart(2, '0')}`;
+  };
+  return (apps || []).map((a) => {
+    let ksObj = null;
+    let ksHex = a.keySettingsHex || '';
+    if (a.keySettings && typeof a.keySettings === 'object' && a.keySettings.keyType) {
+      ksObj = a.keySettings;
+    } else if (typeof a.keySettings === 'string' && a.keySettings.trim()) {
+      ksHex = ksHex || a.keySettings.trim();
+      const kb = parseFlipperHexTokens(ksHex).bytes;
+      if (kb.length >= 2) {
+        const keyFlag = kb[1] & 0xC0;
+        const keyType = keyFlag === 0x80 ? 'AES-128' : (keyFlag === 0x40 ? '3K3DES' : 'DES / 2K3DES');
+        ksObj = { keyType, maxKeys: kb[1] & 0x3F, allowChangeMasterKey: Boolean(kb[0] & 0x01) };
+      }
+    }
+    const normFiles = (a.files || []).map((f) => {
+      let fType = f.type || '';
+      let fComm = f.comm || '';
+      let fAccess = f.access || '';
+      let fSize = (f.size !== null && f.size !== undefined) ? Number(f.size) : null;
+      if (f.settings_hex) {
+        const sb = parseFlipperHexTokens(f.settings_hex).bytes;
+        if (sb.length >= 4) {
+          if (!fType) fType = typeLabelFromCode(sb[0]);
+          if (!fComm) fComm = commLabelFromCode(sb[1]);
+          if (!fAccess) fAccess = fmtHexCompact(sb.subarray(2, 4));
+          if (fSize === null && sb.length >= 7 && (sb[0] === 0x00 || sb[0] === 0x01)) {
+            fSize = sb[4] | (sb[5] << 8) | (sb[6] << 16);
+          }
+        }
+      }
+      if (fSize === null && f.data_hex) {
+        fSize = parseFlipperHexTokens(f.data_hex).bytes.length;
+      }
+      return {
+        ...f,
+        type: fType || (f.unauthorized ? 'Protected File' : 'Standard Data'),
+        comm: fComm || (f.unauthorized ? 'Auth Required' : 'Plain'),
+        size: fSize,
+        access: fAccess || (f.unauthorized ? 'Locked' : '----'),
+      };
+    });
+    return {
+      ...a,
+      keySettings: ksObj,
+      keySettingsHex: ksHex,
+      files: normFiles,
+    };
+  });
+}
+
+function _buildDesfireSummaryFromVersionBytes(verBytes, { freeMem = null, aids = [], apps = [], keySettingsHex = '' } = {}) {
+  let hwLabel = 'MIFARE DESFire';
+  let storageBytes = 0;
+  let hwMajor = null;
+  let hwMinor = null;
+  let swMajor = null;
+  let swMinor = null;
+  let hwVendor = 'NXP Semiconductors (0x04)';
+  let batch = '-';
+  let production = '-';
+  if (verBytes && verBytes.length >= 7) {
+    hwVendor = verBytes[0] === 0x04
+      ? 'NXP Semiconductors (0x04)'
+      : `0x${verBytes[0].toString(16).toUpperCase().padStart(2, '0')}`;
+    hwMajor = verBytes[3];
+    hwMinor = verBytes[4];
+    const storageCode = verBytes[5];
+    if (storageCode === 0x13 && (verBytes[1] === 0x08 || hwMajor === 0x30)) {
+      storageBytes = 640;
+    } else if (storageCode >= 0x0E && storageCode <= 0x22) {
+      storageBytes = 1 << (storageCode >>> 1);
+    }
+    if (verBytes[0] === 0x04 && verBytes[1] === 0x08) {
+      hwLabel = 'MIFARE DESFire Light';
+    } else if (verBytes[0] === 0x04 && verBytes[1] === 0x01) {
+      if (hwMajor === 0x30) hwLabel = verBytes[2] === 0x02 && storageCode <= 0x11 ? 'NTAG 413 DNA' : 'NTAG 424 DNA';
+      else if (hwMajor === 0x33) hwLabel = 'MIFARE DESFire EV3';
+      else if (hwMajor === 0x12) hwLabel = 'MIFARE DESFire EV2';
+      else if (hwMajor === 0x01) hwLabel = 'MIFARE DESFire EV1';
+      else if (hwMajor === 0x00) hwLabel = 'MIFARE DESFire (MF3ICD40)';
+    }
+    if (storageBytes >= 1024 && !hwLabel.includes('424') && !hwLabel.includes('413') && !hwLabel.includes('Light')) {
+      hwLabel += ` ${Math.round(storageBytes / 1024)}K`;
+    }
+  }
+  if (verBytes && verBytes.length >= 14) {
+    swMajor = verBytes[10];
+    swMinor = verBytes[11];
+  }
+  if (verBytes && verBytes.length >= 26) {
+    batch = fmtHex(verBytes.subarray(21, 26));
+  }
+  if (verBytes && verBytes.length >= 28) {
+    production = `Week ${verBytes[26].toString(16).padStart(2, '0')} / 20${verBytes[27].toString(16).padStart(2, '0')}`;
+  }
+  const normApps = _normalizeImportedDesfireApps(apps);
+  const storageLabel = storageBytes >= 1024
+    ? `${Math.round(storageBytes / 1024)} KB`
+    : (storageBytes > 0 ? `${storageBytes} B` : '-');
+  return {
+    chip: hwLabel,
+    versionHex: verBytes && verBytes.length ? fmtHex(verBytes) : '',
+    hwVendor,
+    hwVersion: hwMajor !== null ? `${hwMajor}.${hwMinor}` : '-',
+    swVersion: swMajor !== null ? `${swMajor}.${swMinor}` : '-',
+    storage: storageLabel,
+    batch,
+    production,
+    hwMajor,
+    hwMinor,
+    swMajor,
+    swMinor,
+    storageBytes,
+    freeMemory: typeof freeMem === 'number' ? freeMem : null,
+    piccKeySettings: null,
+    piccKey0Version: null,
+    piccKeySettingsHex: keySettingsHex,
+    postureFindings: [],
+    aids,
+    apps: normApps,
+    applications: normApps,
+    ntag424: null,
+    ttStatus: null,
+    sun: [],
+  };
+}
+
+function _buildSt25tbTag({ uidBytes = new Uint8Array(0), subtype = '', blockMap = new Map(), otpBytes = null } = {}) {
+  const sortedKeys = Array.from(blockMap.keys()).sort((a, b) => a - b);
+  const dataKeys = sortedKeys.filter((k) => k < 255);
+  const maxKey = dataKeys.length ? dataKeys[dataKeys.length - 1] : 15;
+  const subUp = String(subtype || '').toUpperCase();
+  let chipName = 'ST25TB512 / SRI512';
+  let stdBlockCount = 16;
+  if (subUp.includes('X4K') || subUp === '04K' || subUp === '4K' || maxKey >= 64) {
+    chipName = subUp === '4K' ? 'ST25TB04K / SRI4K' : 'ST25TB04K / SRIX4K';
+    stdBlockCount = 128;
+  } else if (subUp.includes('2K') || (maxKey >= 16 && maxKey < 64)) {
+    chipName = 'ST25TB02K / SRI2K';
+    stdBlockCount = 64;
+  } else if (subUp === '512AT') {
+    chipName = 'ST25TB512-AT';
+  } else if (subUp === '512AC') {
+    chipName = 'ST25TB512-AC';
+  } else if (subUp === 'X512') {
+    chipName = 'SRIX512';
+  }
+  const pages = [];
+  for (let b = 0; b < stdBlockCount; b++) {
+    const d4 = blockMap.get(b);
+    let region = 'user';
+    if (b <= 4) region = 'lock'; // Resettable OTP boolean / lockable blocks 0..4
+    else if (b === 5 || b === 6) region = 'counter'; // 32-bit hardware down-counters
+    pages.push({
+      page: b,
+      hex: d4 ? fmtHex(d4) : '-- -- -- --',
+      ascii: d4 ? bytesToPrintableAscii(d4) : '????',
+      region,
+    });
+  }
+  const sysOtp = otpBytes || blockMap.get(255) || null;
+  if (sysOtp && sysOtp.length === 4) {
+    pages.push({
+      page: 255,
+      hex: fmtHex(sysOtp),
+      ascii: bytesToPrintableAscii(sysOtp),
+      region: 'config',
+    });
+  }
+  const readCount32 = (blk) => {
+    const b4 = blockMap.get(blk);
+    if (!b4 || b4.length < 4) return null;
+    return ((b4[0]) | (b4[1] << 8) | (b4[2] << 16) | (b4[3] << 24)) >>> 0;
+  };
+  const uidHex = uidBytes.length ? fmtHex(uidBytes) : '';
+  const tag = {
+    protocol: 'ISO14443-B',
+    chip: chipName,
+    family: 'st25tb',
+    uid: uidHex,
+    uid_compact: uidHex.replace(/\s+/g, ''),
+    atqa: '',
+    sak: '',
+    ats_hex: '',
+    atqb_hex: '',
+    attrib_hex: '',
+    hr_hex: '',
+    version_hex: '',
+    supports_pwd: false,
+    header_layout: '',
+    header_warnings: [],
+    co_detected_targets: [],
+    bundle_source: null,
+    user_bytes: stdBlockCount * 4,
+    used_bytes: sortedKeys.filter((k) => k < 255).length * 4,
+    writable: true,
+    locked: Boolean(sysOtp && (sysOtp[0] !== 0xFF || sysOtp[1] !== 0xFF)),
+    password_protected: false,
+    auth0: null,
+    counter: readCount32(6),
+    signature: '',
+    signature_status: 'not_present',
+    signature_verified: null,
+    signature_key_name: '',
+    credentials: null,
+    cc_hex: '',
+    ndef_hex: '',
+    records: [],
+    pages,
+    sectors: [],
+    st25tb: {
+      subtype: subUp || (stdBlockCount === 128 ? 'X4K' : (stdBlockCount === 64 ? '2K' : '512AT')),
+      block_count: stdBlockCount,
+      counter_block5: readCount32(5),
+      counter_block6: readCount32(6),
+      system_otp_hex: sysOtp ? fmtHex(sysOtp) : '',
+    },
+    mifare: null,
+    desfire: null,
+    emv: null,
+    security_card: null,
+    tlv_layout: null,
+    hidden_data: null,
+    felica: null,
+    ev1_counters: null,
+    tamper_status: null,
+    proprietary_tag: null,
+    filament_tag: null,
+    timestamp: new Date().toISOString(),
+  };
+  attachProprietaryAndFilament(tag);
+  return _finalizeCanonicalTag(tag);
+}
+
+function _buildPicopassTag({ credentialBytes = null, blockMap = new Map(), kdHex = '', kcHex = '' } = {}) {
+  const sortedKeys = Array.from(blockMap.keys()).sort((a, b) => a - b);
+  const blockCount = sortedKeys.length ? (Math.max(...sortedKeys) + 1) : 0;
+  const csn = blockMap.get(0) || new Uint8Array(0);
+  const cfg = blockMap.get(1) || null;
+  const epurse = blockMap.get(2) || null;
+  const aia = blockMap.get(5) || null;
+  const pages = [];
+  for (let b = 0; b < blockCount; b++) {
+    const b8 = blockMap.get(b);
+    let region = 'user';
+    if (b === 0) region = 'uid';
+    else if (b === 1) region = 'config';
+    else if (b === 2) region = 'counter';
+    else if (b >= 3 && b <= 5) region = 'lock';
+    pages.push({
+      page: b,
+      hex: b8 ? fmtHex(b8) : '-- -- -- -- -- -- -- --',
+      ascii: b8 ? bytesToPrintableAscii(b8) : '????????',
+      region,
+    });
+  }
+  const uidHex = csn.length ? fmtHex(csn) : '';
+  const chipName = blockCount > 32 ? 'HID iCLASS / PicoPass 16KS' : 'HID iCLASS / PicoPass 2KS';
+  const userBlocks = Math.max(0, blockCount - 6);
+  const tag = {
+    protocol: 'PicoPass / iCLASS',
+    chip: chipName,
+    family: 'picopass',
+    uid: uidHex,
+    uid_compact: uidHex.replace(/\s+/g, ''),
+    atqa: '',
+    sak: '',
+    ats_hex: '',
+    atqb_hex: '',
+    attrib_hex: '',
+    hr_hex: '',
+    version_hex: '',
+    supports_pwd: false,
+    header_layout: '',
+    header_warnings: [],
+    co_detected_targets: [],
+    bundle_source: null,
+    user_bytes: userBlocks * 8,
+    used_bytes: userBlocks * 8,
+    writable: true,
+    locked: Boolean(cfg && (cfg[7] & 0x80) === 0),
+    password_protected: true,
+    auth0: 6,
+    counter: null,
+    signature: '',
+    signature_status: 'not_present',
+    signature_verified: null,
+    signature_key_name: '',
+    credentials: null,
+    cc_hex: '',
+    ndef_hex: '',
+    records: [],
+    pages,
+    sectors: [],
+    picopass: {
+      block_count: blockCount,
+      csn_hex: uidHex,
+      config_hex: cfg ? fmtHex(cfg) : '',
+      epurse_hex: epurse ? fmtHex(epurse) : '',
+      aia_hex: aia ? fmtHex(aia) : '',
+      credential_hex: credentialBytes && credentialBytes.length ? fmtHex(credentialBytes) : '',
+      ...(kdHex ? { kd_hex: kdHex } : {}),
+      ...(kcHex ? { kc_hex: kcHex } : {}),
+    },
+    mifare: null,
+    desfire: null,
+    emv: null,
+    security_card: null,
+    tlv_layout: null,
+    hidden_data: null,
+    felica: null,
+    ev1_counters: null,
+    tamper_status: null,
+    proprietary_tag: null,
+    filament_tag: null,
+    timestamp: new Date().toISOString(),
+  };
+  attachProprietaryAndFilament(tag);
+  return _finalizeCanonicalTag(tag);
+}
+
+function _importProxmark3JsonObj(obj) {
+  const ft = String(obj.FileType || '').toLowerCase();
+  const card = (obj.Card && typeof obj.Card === 'object') ? obj.Card : {};
+  const blocksObj = (obj.blocks && typeof obj.blocks === 'object') ? obj.blocks : null;
+
+  // 1. ISO 14443-2B ST25TB / SRIX4K ("14b" / "14b v2")
+  if (ft.startsWith('14b') && blocksObj) {
+    const bMap = new Map();
+    for (const [k, v] of Object.entries(blocksObj)) {
+      const idx = Number(k);
+      const b = _decodeHexOrBase64(String(v || ''));
+      if (Number.isInteger(idx) && b.length === 4) bMap.set(idx, b);
+    }
+    const uidBytes = card.UID ? parseHex(card.UID) : new Uint8Array(0);
+    const dataBlockCount = Array.from(bMap.keys()).filter((k) => k < 255).length;
+    const stTag = _buildSt25tbTag({ uidBytes, subtype: dataBlockCount > 32 ? 'X4K' : '512AT', blockMap: bMap });
+    if (Object.keys(card).length) stTag.proxmark3_card = { ...card };
+    return _finalizeCanonicalTag(stTag);
+  }
+
+  // 2. PicoPass / HID iCLASS ("iclass")
+  if (ft.startsWith('iclass') && (blocksObj || card.CSN)) {
+    const bMap = new Map();
+    if (blocksObj) {
+      for (const [k, v] of Object.entries(blocksObj)) {
+        const idx = Number(k);
+        const b = _decodeHexOrBase64(String(v || ''));
+        if (Number.isInteger(idx) && b.length === 8) bMap.set(idx, b);
+      }
+    }
+    const backfillBlock8 = (idx, hexVal) => {
+      if (!hexVal) return;
+      const b8 = parseHex(String(hexVal));
+      if (b8.length !== 8) return;
+      const cur = bMap.get(idx);
+      if (!cur || _isAllSameByte(cur, 0xFF)) bMap.set(idx, b8);
+    };
+    backfillBlock8(0, card.CSN);
+    backfillBlock8(1, card.Configuration);
+    backfillBlock8(2, card.Epurse);
+    backfillBlock8(3, card.Kd);
+    backfillBlock8(4, card.Kc);
+    backfillBlock8(5, card.AIA);
+    const kdBytes = card.Kd ? parseHex(String(card.Kd)) : new Uint8Array(0);
+    const kcBytes = card.Kc ? parseHex(String(card.Kc)) : new Uint8Array(0);
+    const ppTag = _buildPicopassTag({
+      blockMap: bMap,
+      kdHex: kdBytes.length === 8 ? fmtHex(kdBytes) : '',
+      kcHex: kcBytes.length === 8 ? fmtHex(kcBytes) : '',
+    });
+    if (Object.keys(card).length) ppTag.proxmark3_card = { ...card };
+    return _finalizeCanonicalTag(ppTag);
+  }
+
+  // 3. MIFARE DESFire ("mfdes v1" / "mfdes v2")
+  if (ft.startsWith('mfdes')) {
+    const uidBytes = card.UID ? parseHex(card.UID) : new Uint8Array(0);
+    const atqaBytes = card.ATQA ? parseHex(card.ATQA) : new Uint8Array([0x03, 0x44]);
+    const sakByte = card.SAK ? (parseHex(card.SAK)[0] ?? 0x20) : 0x20;
+    const atsBytes = card.ATS ? parseHex(card.ATS) : new Uint8Array(0);
+    const verBytes = concatBytes(
+      card.VersionHW ? parseHex(card.VersionHW) : new Uint8Array(0),
+      card.VersionSW ? parseHex(card.VersionSW) : new Uint8Array(0),
+      card.VersionProd ? parseHex(card.VersionProd) : new Uint8Array(0),
+    );
+    const appsObj = (obj.Applications && typeof obj.Applications === 'object') ? obj.Applications : {};
+    const aids = [];
+    const apps = [];
+    let piccAppMeta = null;
+    let ndefBytes = new Uint8Array(0);
+    for (const [aidKey, appVal] of Object.entries(appsObj)) {
+      const aidClean = aidKey.replace(/^0x/i, '').toUpperCase().padStart(6, '0');
+      if (aidClean === '000000') {
+        piccAppMeta = appVal && typeof appVal === 'object' ? { ...appVal } : null;
+      } else {
+        aids.push(aidClean);
+      }
+      const filesList = [];
+      const filesSrc = appVal && (appVal.Files || appVal.files);
+      if (filesSrc && typeof filesSrc === 'object') {
+        for (const [fidKey, fVal] of Object.entries(filesSrc)) {
+          const fidNum = /^[0-9]+$/.test(fidKey) ? Number(fidKey) : parseInt(fidKey, 16);
+          const fData = fVal && typeof fVal.Data === 'string' ? parseHex(fVal.Data) : new Uint8Array(0);
+          const fSettingsHex = fVal && typeof fVal.Settings === 'string' ? fmtHex(parseHex(fVal.Settings)) : '';
+          filesList.push({
+            ...fVal,
+            id: fidNum,
+            size: fVal?.Size ?? fData.length,
+            settings_hex: fSettingsHex,
+            data_hex: fData.length ? fmtHex(fData) : '',
+          });
+          if (!ndefBytes.length && fData.length >= 5 && (aidClean === 'E10400' || aidClean === '0004E1' || fidNum === 2)) {
+            const nlen = (fData[0] << 8) | fData[1];
+            if (nlen > 0 && nlen + 2 <= fData.length) ndefBytes = fData.slice(2, 2 + nlen);
+          }
+        }
+      }
+      const keySettingsCombined = [appVal?.KeySettings, appVal?.NumKeysRaw].filter(Boolean).join(' ');
+      apps.push({
+        aid: aidClean,
+        keySettings: keySettingsCombined || appVal?.KeySettings || '',
+        ...(appVal?.ISOFileID ? { isoFileId: String(appVal.ISOFileID) } : {}),
+        ...(appVal?.DFName ? { dfName: String(appVal.DFName) } : {}),
+        ...(appVal?.KeyType ? { keyType: String(appVal.KeyType) } : {}),
+        ...(typeof appVal?.NumKeys === 'number' ? { numKeys: appVal.NumKeys } : {}),
+        ...(typeof appVal?.Authenticated === 'boolean' ? { authenticated: appVal.Authenticated } : {}),
+        ...(appVal?.Keys ? { keys: appVal.Keys } : {}),
+        ...(appVal?.AES ? { aesKeys: appVal.AES } : {}),
+        ...(appVal?.['2TDEA'] ? { des2kKeys: appVal['2TDEA'] } : {}),
+        ...(appVal?.['3TDEA'] ? { des3kKeys: appVal['3TDEA'] } : {}),
+        files: filesList,
+      });
+    }
+    const df = _buildDesfireSummaryFromVersionBytes(verBytes, {
+      freeMem: typeof card.FreeMem === 'number' ? card.FreeMem : null,
+      aids,
+      apps,
+      keySettingsHex: piccAppMeta ? [piccAppMeta.KeySettings, piccAppMeta.NumKeysRaw].filter(Boolean).join(' ') : '',
+    });
+    if (piccAppMeta) df.piccApplication = piccAppMeta;
+    const tag = {
+      protocol: 'ISO14443-A',
+      chip: df.chip,
+      family: 'desfire',
+      uid: uidBytes.length ? fmtHex(uidBytes) : '',
+      uid_compact: uidBytes.length ? fmtHexCompact(uidBytes) : '',
+      atqa: atqaBytes.length === 2 ? fmtHex(new Uint8Array([atqaBytes[1], atqaBytes[0]])) : fmtHex(atqaBytes),
+      sak: `0x${sakByte.toString(16).toUpperCase().padStart(2, '0')}`,
+      ats_hex: atsBytes.length ? fmtHex(atsBytes) : '',
+      user_bytes: df.storageBytes || ndefBytes.length,
+      used_bytes: ndefBytes.length,
+      writable: true,
+      locked: false,
+      password_protected: false,
+      cc_hex: '',
+      ndef_hex: fmtHex(ndefBytes),
+      records: ndefBytes.length ? decodeRecords(ndefBytes) : [],
+      pages: [],
+      sectors: [],
+      desfire: df,
+      emv: null,
+      security_card: null,
+      ...(Object.keys(card).length ? { proxmark3_card: { ...card } } : {}),
+      timestamp: new Date().toISOString(),
+    };
+    attachProprietaryAndFilament(tag);
+    return _finalizeCanonicalTag(tag);
+  }
+
+  // 4. Type 2 / Ultralight ("mfu") or MIFARE Classic ("mfc*", "mfcard", "fm11rf08s_nonces_with_data")
+  if (blocksObj) {
+    const entries = Object.entries(blocksObj)
+      .map(([k, v]) => [Number(k), String(v || '').trim()])
+      .filter(([idx, v]) => Number.isInteger(idx) && idx >= 0 && v.length > 0)
+      .sort((a, b) => a[0] - b[0]);
+    if (entries.length) {
+      const firstHex = entries[0][1].replace(/[\s:\-]+/g, '');
+      // 4-byte pages -> Type 2
+      if (ft === 'mfu' || firstHex.length === 8) {
+        const maxPage = entries[entries.length - 1][0];
+        const buf = new Uint8Array((maxPage + 1) * 4);
+        for (const [pg, v] of entries) {
+          const b4 = _decodeHexOrBase64(v);
+          if (b4.length >= 4) buf.set(b4.subarray(0, 4), pg * 4);
+        }
+        const t2 = importRawBinary(buf, 'proxmark3_mfu.bin');
+        if (card.UID) {
+          const ub = parseHex(String(card.UID));
+          if (ub.length) {
+            t2.uid = fmtHex(ub);
+            t2.uid_compact = fmtHexCompact(ub);
+          }
+        }
+        if (card.ATQA) {
+          const ab = parseHex(String(card.ATQA));
+          if (ab.length === 2) t2.atqa = fmtHex(new Uint8Array([ab[1], ab[0]]));
+          else if (ab.length) t2.atqa = fmtHex(ab);
+        }
+        if (card.SAK) {
+          const sbSak = parseHex(String(card.SAK));
+          if (sbSak.length) t2.sak = `0x${sbSak[0].toString(16).toUpperCase().padStart(2, '0')}`;
+        }
+        if (card.Version) {
+          const vb = parseHex(card.Version);
+          if (vb.length >= 8) {
+            t2.version_hex = fmtHex(vb);
+            const verChip = identifyType2FromVersion(vb);
+            if (verChip && NTAG_PROFILES[verChip]) {
+              t2.chip = verChip;
+              t2.user_bytes = NTAG_PROFILES[verChip].userBytes;
+              t2.supports_pwd = NTAG_PROFILES[verChip].supportsPwd;
+            }
+          }
+        }
+        const pm3Counters = [];
+        for (let ci = 0; ci <= 2; ci++) {
+          const cRaw = card[`Counter${ci}`];
+          const tRaw = card[`Tearing${ci}`];
+          if (cRaw !== undefined || tRaw !== undefined) {
+            const cVal = typeof cRaw === 'number'
+              ? cRaw
+              : (typeof cRaw === 'string' && /^[0-9a-fA-F]+$/.test(cRaw) ? parseInt(cRaw, 16) : Number(cRaw) || 0);
+            const tClean = tRaw !== undefined ? String(tRaw).replace(/^0x/i, '').toUpperCase().padStart(2, '0') : null;
+            const tHex = tClean ? `0x${tClean}` : null;
+            pm3Counters.push({ index: ci, value: cVal, tearing: tHex, validFlag: tHex === '0xBD' });
+            if (ci === 0 && t2.counter === null) t2.counter = cVal;
+          }
+        }
+        if (pm3Counters.length) t2.ev1_counters = pm3Counters;
+        if (card.Signature) {
+          const sb = parseHex(card.Signature);
+          if (sb.length === 32 || sb.length === 48) {
+            t2.signature = fmtHex(sb);
+            t2.signature_curve = sb.length === 48 ? 'secp192r1' : 'secp128r1';
+            if (isBlankSignaturePadding(sb)) {
+              t2.signature_status = 'blank_padding';
+            } else if (t2.uid_compact && t2.uid_compact.length === 14) {
+              const v = verifyNxpOriginalitySignature(parseHex(t2.uid_compact), sb);
+              t2.signature_verified = v.verified;
+              t2.signature_status = v.verified ? 'verified' : 'failed';
+              t2.signature_key_name = v.keyName || '';
+              t2.signature_curve = v.curve || t2.signature_curve;
+            } else {
+              t2.signature_status = 'present';
+            }
+          }
+        }
+        if (Object.keys(card).length) t2.proxmark3_card = { ...card };
+        return _finalizeCanonicalTag(t2);
+      }
+      // 16-byte blocks -> MIFARE Classic Mini / 1K / 2K / 4K
+      if (firstHex.length === 32) {
+        const maxBlk = entries[entries.length - 1][0];
+        const totalBlocks = maxBlk < 20 ? 20 : (maxBlk < 64 ? 64 : (maxBlk < 128 ? 128 : 256));
+        const buf = new Uint8Array(totalBlocks * 16);
+        const maskedByBlk = new Map();
+        for (const [blk, v] of entries) {
+          const clean32 = v.replace(/[\s:]+/g, '');
+          if (clean32.length === 32 && /[?\-*]/.test(clean32) && !/^[?\-*]+$/.test(clean32)) {
+            const toks = [];
+            for (let bi = 0; bi < 16; bi++) {
+              const pair = clean32.slice(bi * 2, bi * 2 + 2);
+              toks.push(/[?\-*]/.test(pair) ? '??' : pair.toUpperCase());
+            }
+            maskedByBlk.set(blk, toks.join(' '));
+          }
+          const b16 = _decodeHexOrBase64(clean32.replace(/[?\-*]/g, '0'));
+          if (b16.length >= 16 && blk < totalBlocks) buf.set(b16.subarray(0, 16), blk * 16);
+        }
+        if (obj.SectorKeys && typeof obj.SectorKeys === 'object') {
+          for (const [secStr, sk] of Object.entries(obj.SectorKeys)) {
+            const sec = Number(secStr);
+            if (!Number.isInteger(sec) || sec < 0) continue;
+            const trBlk = sec < 32 ? (sec * 4 + 3) : (128 + (sec - 32) * 16 + 15);
+            if (trBlk >= totalBlocks) continue;
+            if (sk?.KeyA && /^[0-9a-fA-F]{12}$/.test(sk.KeyA)) buf.set(parseHex(sk.KeyA), trBlk * 16);
+            if (sk?.KeyB && /^[0-9a-fA-F]{12}$/.test(sk.KeyB)) buf.set(parseHex(sk.KeyB), trBlk * 16 + 10);
+          }
+        }
+        const mfcTag = importRawBinary(buf, 'proxmark3_mfc.mfd');
+        if (maskedByBlk.size) {
+          for (const s of mfcTag.sectors) {
+            for (const b of s.blocks) {
+              if (maskedByBlk.has(b.block)) b.masked_hex = maskedByBlk.get(b.block);
+            }
+          }
+        }
+        if (Object.keys(card).length) mfcTag.proxmark3_card = { ...card };
+        if (obj.nt || obj.nt_enc || obj.par_err) {
+          mfcTag.fm11rf08s_nonces = {
+            ...(obj.nt ? { nt: obj.nt } : {}),
+            ...(obj.nt_enc ? { nt_enc: obj.nt_enc } : {}),
+            ...(obj.par_err ? { par_err: obj.par_err } : {}),
+          };
+        }
+        return _finalizeCanonicalTag(mfcTag);
+      }
+    }
+  }
+  return null;
+}
+
+function _importMetrodroidJsonObj(obj) {
+  const uidBytes = _decodeHexOrBase64(String(obj.tagId || ''));
+  const uidHex = uidBytes.length ? fmtHex(uidBytes) : '';
+  const uidCompact = uidBytes.length ? fmtHexCompact(uidBytes) : '';
+  const ts = obj.scannedAt?.timeInMillis
+    ? new Date(Number(obj.scannedAt.timeInMillis)).toISOString()
+    : new Date().toISOString();
+  const scannedTz = obj.scannedAt?.tz ? String(obj.scannedAt.tz) : '';
+
+  // 1. MIFARE Classic
+  if (obj.mifareClassic && Array.isArray(obj.mifareClassic.sectors)) {
+    const rawSectors = obj.mifareClassic.sectors;
+    const is4k = rawSectors.length > 32;
+    const is2k = !is4k && rawSectors.length > 16;
+    const isMini = rawSectors.length <= 5;
+    const sectors = [];
+    const ndefChunks = [];
+    rawSectors.forEach((sObj, sec) => {
+      const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+      const rawBlks = Array.isArray(sObj?.blocks) ? sObj.blocks : [];
+      const blocks = [];
+      let keyA = '';
+      let keyB = '';
+      rawBlks.forEach((bVal, idx) => {
+        const b16 = _decodeHexOrBase64(String(bVal || ''));
+        if (b16.length < 16) return;
+        const blk = firstBlk + idx;
+        const isTrailer = idx === rawBlks.length - 1;
+        if (isTrailer) {
+          const ka = fmtHexCompact(b16.subarray(0, 6));
+          if (ka !== '000000000000') keyA = ka;
+          keyB = fmtHexCompact(b16.subarray(10, 16));
+        } else if (sec >= 1 && !(is4k && sec === 16)) {
+          ndefChunks.push(b16.subarray(0, 16));
+        }
+        blocks.push({
+          block: blk,
+          hex: fmtHex(b16.subarray(0, 16)),
+          ascii: bytesToPrintableAscii(b16.subarray(0, 16)),
+          is_trailer: isTrailer,
+          value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16.subarray(0, 16)) : null,
+        });
+      });
+      const secEntry = {
+        sector: sec,
+        authed: blocks.length > 0 && sObj?.type !== 'unauthorized',
+        key_a: keyA,
+        key_type: (!keyA && keyB) ? 'B' : 'A',
+        blocks,
+      };
+      if (keyB) secEntry.key_b = keyB;
+      sectors.push(secEntry);
+    });
+    const ndef = ndefChunks.length ? unwrapNdefTlv(concatBytes(...ndefChunks)) : new Uint8Array(0);
+    const chip = is4k ? 'MIFARE Classic 4K' : (is2k ? 'MIFARE Classic 2K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'));
+    const tag = {
+      protocol: 'ISO14443-A',
+      chip,
+      family: 'mifare_classic',
+      uid: uidHex,
+      uid_compact: uidCompact,
+      atqa: is4k ? '00 02' : '00 04',
+      sak: is4k ? '0x18' : (isMini ? '0x09' : '0x08'),
+      user_bytes: is4k ? 3440 : (is2k ? 1520 : (isMini ? 192 : 752)),
+      used_bytes: ndef.length,
+      writable: true,
+      locked: false,
+      password_protected: false,
+      cc_hex: '',
+      ndef_hex: fmtHex(ndef),
+      records: ndef.length ? decodeRecords(ndef) : [],
+      pages: [],
+      sectors,
+      mifare: null,
+      desfire: null,
+      emv: null,
+      timestamp: ts,
+    };
+    if (scannedTz) tag.scanned_tz = scannedTz;
+    tag.mifare = analyzeMifareClassic(tag);
+    attachProprietaryAndFilament(tag);
+    tag.credentials = extractTagCredentials(tag);
+    return _finalizeCanonicalTag(tag);
+  }
+
+  // 2. MIFARE Ultralight / NTAG
+  if (obj.mifareUltralight && Array.isArray(obj.mifareUltralight.pages)) {
+    const rawPages = obj.mifareUltralight.pages;
+    const buf = new Uint8Array(rawPages.length * 4);
+    rawPages.forEach((pObj, idx) => {
+      const b4 = _decodeHexOrBase64(typeof pObj === 'string' ? pObj : String(pObj?.data || ''));
+      if (b4.length >= 4) buf.set(b4.subarray(0, 4), idx * 4);
+    });
+    const t2 = importRawBinary(buf, 'metrodroid_ul.bin');
+    if (uidHex) {
+      t2.uid = uidHex;
+      t2.uid_compact = uidCompact;
+    }
+    const model = String(obj.mifareUltralight.cardModel || '').toUpperCase();
+    if (model.includes('MF0UL11')) t2.chip = 'MIFARE Ultralight EV1 (48B)';
+    else if (model.includes('MF0UL21')) t2.chip = 'MIFARE Ultralight EV1 (128B)';
+    else if (model.includes('MF0ICU2')) t2.chip = 'MIFARE Ultralight C';
+    if (scannedTz) t2.scanned_tz = scannedTz;
+    if (obj.mifareUltralight.cardModel) t2.metrodroid_card_model = String(obj.mifareUltralight.cardModel);
+    t2.timestamp = ts;
+    return _finalizeCanonicalTag(t2);
+  }
+
+  // 3. MIFARE DESFire
+  if (obj.mifareDesfire && typeof obj.mifareDesfire === 'object') {
+    const mdf = obj.mifareDesfire;
+    const verBytes = _decodeHexOrBase64(String(mdf.manufacturingData || ''));
+    const appsSrc = mdf.applications || {};
+    const aids = [];
+    const apps = [];
+    let ndefBytes = new Uint8Array(0);
+    const appEntries = Array.isArray(appsSrc)
+      ? appsSrc.map((a) => [String(a.appId ?? '0'), a])
+      : Object.entries(appsSrc);
+    for (const [appIdKey, appObj] of appEntries) {
+      const aidNum = /^[0-9]+$/.test(appIdKey) ? Number(appIdKey) : parseInt(appIdKey, 16);
+      const aidHex = Number.isFinite(aidNum) ? aidNum.toString(16).toUpperCase().padStart(6, '0') : '000000';
+      aids.push(aidHex);
+      const filesList = [];
+      const fSrc = appObj?.files || {};
+      const fEntries = Array.isArray(fSrc)
+        ? fSrc.map((f) => [String(f.fileId ?? '0'), f])
+        : Object.entries(fSrc);
+      for (const [fIdKey, fObj] of fEntries) {
+        const fid = Number(fIdKey);
+        const fData = _decodeHexOrBase64(String(fObj?.data || ''));
+        const fSet = _decodeHexOrBase64(String(fObj?.settings || fObj?.fileSettings?.data || ''));
+        filesList.push({
+          id: Number.isFinite(fid) ? fid : 0,
+          settings_hex: fSet.length ? fmtHex(fSet) : '',
+          data_hex: fData.length ? fmtHex(fData) : '',
+          unauthorized: Boolean(fObj?.isUnauthorized || fObj?.error),
+          ...(fObj?.error ? { error: fObj.error } : {}),
+        });
+        if (!ndefBytes.length && fData.length >= 5 && fid === 2) {
+          const nlen = (fData[0] << 8) | fData[1];
+          if (nlen > 0 && nlen + 2 <= fData.length) ndefBytes = fData.slice(2, 2 + nlen);
+        }
+      }
+      apps.push({ aid: aidHex, files: filesList });
+    }
+    const df = _buildDesfireSummaryFromVersionBytes(verBytes, { aids, apps });
+    const tag = {
+      protocol: 'ISO14443-A',
+      chip: df.chip,
+      family: 'desfire',
+      uid: uidHex,
+      uid_compact: uidCompact,
+      atqa: '03 44',
+      sak: '0x20',
+      user_bytes: df.storageBytes || ndefBytes.length,
+      used_bytes: ndefBytes.length,
+      writable: true,
+      locked: false,
+      password_protected: false,
+      cc_hex: '',
+      ndef_hex: fmtHex(ndefBytes),
+      records: ndefBytes.length ? decodeRecords(ndefBytes) : [],
+      pages: [],
+      sectors: [],
+      desfire: df,
+      emv: null,
+      security_card: null,
+      ...(scannedTz ? { scanned_tz: scannedTz } : {}),
+      timestamp: ts,
+    };
+    attachProprietaryAndFilament(tag);
+    return _finalizeCanonicalTag(tag);
+  }
+
+  // 4. Sony FeliCa
+  if (obj.felica && typeof obj.felica === 'object') {
+    const fel = obj.felica;
+    const idmBytes = fel.iDm ? _decodeHexOrBase64(String(fel.iDm)) : uidBytes;
+    const pmmBytes = fel.pMm ? _decodeHexOrBase64(String(fel.pMm)) : new Uint8Array(0);
+    const sysCodes = [];
+    const services = {};
+    const allBlocks = [];
+    if (fel.systems && typeof fel.systems === 'object') {
+      for (const [sysKey, sysObj] of Object.entries(fel.systems)) {
+        const sysNum = /^[0-9]+$/.test(sysKey) ? Number(sysKey) : parseInt(sysKey, 16);
+        const sysHex = Number.isFinite(sysNum) ? sysNum.toString(16).toUpperCase().padStart(4, '0') : 'FFFF';
+        if (!sysCodes.includes(sysHex)) sysCodes.push(sysHex);
+        const svcs = sysObj?.services || {};
+        for (const [svcKey, svcObj] of Object.entries(svcs)) {
+          const svcNum = /^[0-9]+$/.test(svcKey) ? Number(svcKey) : parseInt(svcKey, 16);
+          const svcHex = Number.isFinite(svcNum) ? svcNum.toString(16).toUpperCase().padStart(4, '0') : '000B';
+          if (!services[svcHex]) services[svcHex] = [];
+          const bMap = svcObj?.blocksMap || svcObj?.blocks || {};
+          for (const [bKey, bObj] of Object.entries(bMap)) {
+            const bIdx = Number(bKey);
+            const b16 = _decodeHexOrBase64(typeof bObj === 'string' ? bObj : String(bObj?.data || ''));
+            if (b16.length >= 16) {
+              const s16 = b16.subarray(0, 16);
+              const entry = { block: Number.isFinite(bIdx) ? bIdx : 0, hex: fmtHex(s16), ascii: bytesToPrintableAscii(s16) };
+              services[svcHex].push(entry);
+              allBlocks.push({ ...entry, service: svcHex, bytes: s16 });
+            }
+          }
+        }
+      }
+    }
+    const t3 = services['000B'] ? tryDecodeFelicaType3Ndef(allBlocks.filter((b) => b.service === '000B')) : null;
+    const idmHex = idmBytes.length ? fmtHex(idmBytes) : uidHex;
+    const primarySvc = Object.keys(services)[0] || '000B';
+    const tag = {
+      protocol: 'FeliCa',
+      chip: 'NFC Forum Type 3 (FeliCa)',
+      family: 'type3',
+      uid: idmHex,
+      uid_compact: idmHex.replace(/\s+/g, ''),
+      atqa: '',
+      sak: '',
+      user_bytes: t3 ? t3.userBytes : allBlocks.length * 16,
+      used_bytes: t3 ? t3.ndefBytes.length : 0,
+      writable: t3 ? t3.writable : true,
+      locked: t3 ? t3.locked : false,
+      password_protected: false,
+      cc_hex: t3 ? t3.aibHex : '',
+      ndef_hex: t3 ? fmtHex(t3.ndefBytes) : '',
+      records: t3 ? t3.records : [],
+      pages: [],
+      sectors: [],
+      felica: {
+        idm: idmHex,
+        pmm: pmmBytes.length ? fmtHex(pmmBytes) : '',
+        polling_system_code: sysCodes[0] || '',
+        system_codes: sysCodes,
+        ...(fel.specificationVersion !== undefined ? { specification_version: fel.specificationVersion } : {}),
+        attribute_block_hex: t3 ? t3.aibHex : '',
+        ndef_blocks: t3 ? t3.ndefBlocks : [],
+        services,
+        last_service_result: services[primarySvc]?.length ? {
+          idm: idmHex,
+          service: primarySvc,
+          systemCodes: sysCodes,
+          blocks: services[primarySvc],
+        } : null,
+      },
+      ...(scannedTz ? { scanned_tz: scannedTz } : {}),
+      timestamp: ts,
+    };
+    attachProprietaryAndFilament(tag);
+    return _finalizeCanonicalTag(tag);
+  }
+
+  // 5. ISO 7816-4 / Calypso / CEPAS / Android HCE
+  if (obj.iso7816 || obj.cepasCompat) {
+    const apps = Array.isArray(obj.iso7816?.applications) ? obj.iso7816.applications : [];
+    const appTypes = apps.map((a) => (Array.isArray(a) ? String(a[0] || '') : String(a?.type || ''))).filter(Boolean);
+    const isCalypso = appTypes.some((t) => t.toLowerCase().includes('calypso'));
+    const isCepas = Boolean(obj.cepasCompat) || appTypes.some((t) => t.toLowerCase().includes('cepas'));
+    const isHce = appTypes.some((t) => t.toLowerCase().includes('hce'));
+    const chip = isCalypso
+      ? 'Calypso Transit Smartcard'
+      : (isCepas ? 'Singapore CEPAS / EZ-Link Smartcard' : (isHce ? 'Android HCE ISO 7816 Application' : 'ISO 14443-4 (Type 4 Smartcard)'));
+
+    let cepasSummary = null;
+    if (obj.cepasCompat && Array.isArray(obj.cepasCompat.purses)) {
+      const p3 = obj.cepasCompat.purses.find((p) => p && (p.id === 3 || p.can || typeof p.purseBalance === 'number' || p.data));
+      if (p3) {
+        const rawPurse = p3.data ? _decodeHexOrBase64(String(p3.data)) : new Uint8Array(0);
+        const decoded = rawPurse.length >= 40 ? parseCepasPurseRecord(rawPurse) : null;
+        if (decoded) {
+          cepasSummary = { present: true, importedFrom: 'metrodroid', ...decoded };
+        } else {
+          const bal = typeof p3.purseBalance === 'number' ? p3.purseBalance : 0;
+          cepasSummary = {
+            present: true,
+            importedFrom: 'metrodroid',
+            purseId: p3.id ?? 3,
+            balanceCents: bal,
+            balanceSgd: `SGD ${(bal / 100).toFixed(2)}`,
+            balanceFormatted: `SGD ${(bal / 100).toFixed(2)}`,
+            can: p3.can ? String(p3.can) : '',
+          };
+        }
+      }
+    }
+    if (!cepasSummary && isCepas) {
+      for (const a of apps) {
+        const body = Array.isArray(a) ? a[1] : a;
+        const p3Raw = body?.purses?.['3'] || body?.purses?.[3];
+        const pBytes = typeof p3Raw === 'string' ? _decodeHexOrBase64(p3Raw) : (p3Raw?.data ? _decodeHexOrBase64(String(p3Raw.data)) : new Uint8Array(0));
+        const decoded = pBytes.length >= 40 ? parseCepasPurseRecord(pBytes) : null;
+        if (decoded) {
+          cepasSummary = { present: true, importedFrom: 'metrodroid', ...decoded };
+          break;
+        }
+      }
+    }
+
+    let secCard = null;
+    if (isCalypso || cepasSummary) {
+      secCard = {
+        ...(isCalypso ? { calypso: { present: true, importedFrom: 'metrodroid', applications: appTypes } } : {}),
+        ...(cepasSummary ? { cepas: cepasSummary } : {}),
+      };
+    }
+
+    const tag = {
+      protocol: 'ISO14443-A',
+      chip,
+      family: 'type4',
+      uid: uidHex,
+      uid_compact: uidCompact,
+      atqa: '00 04',
+      sak: '0x20',
+      user_bytes: 0,
+      used_bytes: 0,
+      writable: false,
+      locked: true,
+      password_protected: false,
+      cc_hex: '',
+      ndef_hex: '',
+      records: [],
+      pages: [],
+      sectors: [],
+      security_card: secCard,
+      ...(obj.iso7816 ? { metrodroid_iso7816: obj.iso7816 } : {}),
+      ...(obj.cepasCompat ? { metrodroid_cepas: obj.cepasCompat } : {}),
+      ...(scannedTz ? { scanned_tz: scannedTz } : {}),
+      timestamp: ts,
+    };
+    attachProprietaryAndFilament(tag);
+    return _finalizeCanonicalTag(tag);
+  }
+  return null;
+}
+
 export function importTagJson(text) {
-  const obj = typeof text === 'string' ? JSON.parse(text) : text;
+  const obj = typeof text === 'string' ? _parseJsonRelaxed(text) : text;
   if (!obj || typeof obj !== 'object') throw new Error('Invalid JSON tag file');
+
+  // 0a. Metrodroid raw tree array ([{ type, text1, subTree / headingLevel }])
+  if (Array.isArray(obj) && obj.length > 0 && obj[0] && typeof obj[0] === 'object'
+      && ('subTree' in obj[0] || ('text1' in obj[0] && 'type' in obj[0] && !('kind' in obj[0])))) {
+    const aids = [];
+    const walkTree = (nodes) => {
+      for (const n of (nodes || [])) {
+        const m = String(n?.text1 || '').match(/Application:\s*0x([0-9a-fA-F]+)/i);
+        if (m) aids.push(m[1].toUpperCase().padStart(6, '0'));
+        if (Array.isArray(n?.subTree)) walkTree(n.subTree);
+      }
+    };
+    walkTree(obj);
+    const treeTag = {
+      protocol: 'ISO14443-A',
+      chip: aids.length ? 'MIFARE DESFire (Metrodroid Tree)' : 'Metrodroid Forensic Tree Dump',
+      family: aids.length ? 'desfire' : 'type4',
+      uid: '', uid_compact: '', atqa: '03 44', sak: '0x20',
+      user_bytes: 0, used_bytes: 0, writable: false, locked: true, password_protected: false,
+      cc_hex: '', ndef_hex: '', records: [], pages: [], sectors: [],
+      desfire: aids.length ? { chip: 'MIFARE DESFire', aids, apps: aids.map((aid) => ({ aid, files: [] })) } : null,
+      metrodroid_tree: obj,
+      timestamp: new Date().toISOString(),
+    };
+    attachProprietaryAndFilament(treeTag);
+    return _finalizeCanonicalTag(treeTag);
+  }
 
   // 1. Plain NDEF record array (e.g. ndef-layout.json from Write tab)
   if (Array.isArray(obj)) {
@@ -2550,25 +4299,38 @@ export function importTagJson(text) {
       timestamp: new Date().toISOString(),
     };
     attachProprietaryAndFilament(virtualTag);
-    return virtualTag;
+    return _finalizeCanonicalTag(virtualTag);
   }
 
   // 2. Sealed Forensic Case Evidence Bundle (field532-sealed-evidence-v1)
   if (obj.format === 'field532-sealed-evidence-v1' && obj.payload && typeof obj.payload === 'object') {
     const fleet = Array.isArray(obj.payload.fleet_tags) ? obj.payload.fleet_tags : [];
-    const firstWithTag = fleet.find((item) => item && item.tag && typeof item.tag === 'object');
-    if (!firstWithTag) {
+    const validFleet = fleet.filter((item) => item && item.tag && typeof item.tag === 'object');
+    if (!validFleet.length) {
       throw new Error('Sealed Forensic Evidence Bundle contains no Case Fleet tag dumps; verify the bundle in Lab #4');
     }
+    const firstWithTag = validFleet[0];
     const imported = importTagJson(firstWithTag.tag);
     imported.evidence_bundle_meta = {
       case_id: obj.payload.case_meta?.case_id || '',
       analyst: obj.payload.case_meta?.analyst || '',
+      notes: obj.payload.case_meta?.notes || '',
+      created_utc: obj.payload.case_meta?.created_utc || '',
       fleet_label: firstWithTag.label || '',
       total_fleet_tags: fleet.length,
       sealed_utc: obj.sealed_utc || '',
+      integrity: obj.integrity || null,
+      device_info: obj.payload.device_info || null,
     };
-    return imported;
+    if (validFleet.length > 1) {
+      imported.evidence_bundle_fleet = validFleet.map((item, idx) => ({
+        index: idx,
+        label: item.label || `Card #${idx + 1}`,
+        addedUtc: item.addedUtc || '',
+        tag: importTagJson(item.tag),
+      }));
+    }
+    return _finalizeCanonicalTag(imported);
   }
 
   // 3. Saved Write Profile JSON ({ name, records, prependLockTlv } without tag hardware fields)
@@ -2597,7 +4359,50 @@ export function importTagJson(text) {
       timestamp: obj.savedAt || new Date().toISOString(),
     };
     attachProprietaryAndFilament(profileTag);
-    return profileTag;
+    return _finalizeCanonicalTag(profileTag);
+  }
+
+  // 3b. Metrodroid JSON key dictionary ({ KeyType, keys })
+  if (typeof obj.KeyType === 'string' && Array.isArray(obj.keys) && !obj.protocol && !obj.chip) {
+    throw new Error(`NFC key dictionary file detected (${obj.KeyType}) — import it via Key Dictionary instead of Import Tag`);
+  }
+
+  // 3c. FareBot / Metrodroid multi-card export ({ cards: [...] })
+  if (Array.isArray(obj.cards) && obj.cards.length > 0 && typeof obj.cards[0] === 'object') {
+    const normalizeFarebotCard = (c) => {
+      if (!c || typeof c !== 'object') return null;
+      if (c.mifareClassic || c.mifareUltralight || c.mifareDesfire || c.felica || c.iso7816 || c.cepasCompat) {
+        return _importMetrodroidJsonObj(c);
+      }
+      if (c.applications) {
+        return _importMetrodroidJsonObj({ tagId: c.tagId || '', scannedAt: c.scannedAt, mifareDesfire: c });
+      }
+      if (Array.isArray(c.sectors)) {
+        return _importMetrodroidJsonObj({ tagId: c.tagId || '', scannedAt: c.scannedAt, mifareClassic: c });
+      }
+      if (Array.isArray(c.pages)) {
+        return _importMetrodroidJsonObj({ tagId: c.tagId || '', scannedAt: c.scannedAt, mifareUltralight: c });
+      }
+      return null;
+    };
+    const convertedCards = obj.cards.map(normalizeFarebotCard).filter(Boolean);
+    if (convertedCards.length) {
+      const primary = { ...convertedCards[0] };
+      if (convertedCards.length > 1) primary.multi_card_fleet = convertedCards;
+      return _finalizeCanonicalTag(primary);
+    }
+  }
+
+  // 3d. Proxmark3 JSON tag dump ({ Created: "proxmark3", FileType: "mfu"|"mfc*"|"14b*"|"iclass"|"mfdes*" })
+  if (obj.Created === 'proxmark3' || (typeof obj.FileType === 'string' && (obj.blocks || obj.Applications || obj.Card))) {
+    const pm3Tag = _importProxmark3JsonObj(obj);
+    if (pm3Tag) return pm3Tag;
+  }
+
+  // 3e. Metrodroid single-card JSON ({ tagId, mifareClassic|mifareUltralight|mifareDesfire|felica|iso7816|cepasCompat })
+  if (obj.mifareClassic || obj.mifareUltralight || obj.mifareDesfire || obj.felica && obj.tagId !== undefined && !obj.protocol || obj.iso7816 || obj.cepasCompat) {
+    const mdTag = _importMetrodroidJsonObj(obj);
+    if (mdTag) return mdTag;
   }
 
   // 4. Full or partial Tag Dump Object (field532-tag-dump-v2, legacy v1, or custom tag JSON)
@@ -2608,11 +4413,22 @@ export function importTagJson(text) {
   const sectors = Array.isArray(obj.sectors) ? obj.sectors : [];
   let inferredFamily = obj.family || '';
   if (!inferredFamily || inferredFamily === 'unknown') {
-    if (sectors.length) inferredFamily = 'mifare_classic';
-    else if (pages.length) inferredFamily = (obj.protocol === 'Jewel/Topaz' || (obj.chip || '').includes('Topaz')) ? 'type1' : 'type2';
+    if (obj.rf_trace) inferredFamily = 'rf_trace';
+    else if (obj.p2p_snep || obj.protocol === 'ISO18092 NFC-DEP') inferredFamily = 'p2p_snep';
+    else if (obj.picopass || (obj.protocol || '').includes('PicoPass')) inferredFamily = 'picopass';
+    else if (obj.st25tb) inferredFamily = 'st25tb';
+    else if (obj.sr176) inferredFamily = 'sr176';
+    else if (obj.cts) inferredFamily = 'cts';
+    else if (obj.cryptorf) inferredFamily = 'cryptorf';
+    else if (obj.b_prime || obj.innovatron_b_prime) inferredFamily = 'b_prime';
+    else if (obj.kovio) inferredFamily = 'kovio';
+    else if (obj.iso15693 || obj.protocol === 'ISO15693-3') inferredFamily = 'type5';
+    else if (sectors.length) inferredFamily = 'mifare_classic';
+    else if (pages.length) inferredFamily = (obj.protocol === 'Jewel/Topaz' || (obj.chip || '').includes('Topaz') || (obj.chip || '').includes('Jewel')) ? 'type1' : 'type2';
     else if (obj.desfire) inferredFamily = 'desfire';
     else if (obj.felica || (obj.protocol || '').startsWith('FeliCa')) inferredFamily = 'type3';
-    else if (obj.emv || obj.security_card || (obj.sak && (parseInt(String(obj.sak), 16) & 0x20))) inferredFamily = 'type4';
+    else if (obj.type4 || obj.emv || obj.security_card || (obj.sak && (parseInt(String(obj.sak), 16) & 0x20))) inferredFamily = 'type4';
+    else if (obj.protocol === 'NDEF') inferredFamily = 'ndef';
     else inferredFamily = 'unknown';
   }
 
@@ -2768,6 +4584,11 @@ export function importTagJson(text) {
     signature_status: sigStatus,
     signature_verified: sigVerified,
     signature_key_name: obj.signature_key_name || '',
+    signature_curve: obj.signature_curve || '',
+    raw_trailing_hex: obj.raw_trailing_hex || '',
+    ntag22x: obj.ntag22x ?? null,
+    ultralight_aes: obj.ultralight_aes ?? null,
+    type4: obj.type4 ?? null,
     credentials: obj.credentials ?? null,
     cc_hex: ccHex,
     ndef_hex: ndefHex,
@@ -2788,6 +4609,147 @@ export function importTagJson(text) {
     decrypted_data: obj.decrypted_data ?? null,
     timestamp: obj.timestamp || new Date().toISOString(),
   };
+
+  // Enrich structured smartcard, DESFire, PicoPass, and InCommunicateThru JSON metadata non-destructively
+  if (obj.cipurse && typeof obj.cipurse === 'object') {
+    const existingCip = tagOut.security_card?.cipurse || {};
+    tagOut.security_card = {
+      ...(tagOut.security_card || {}),
+      cipurse: {
+        detected: true,
+        aid: existingCip.aid || obj.cipurse.aid || '4144204631',
+        profile: existingCip.profile || obj.cipurse.profile || 'CIPURSE-T',
+        authCmd: existingCip.authCmd || obj.cipurse.auth_cmd || '00 84 / 00 82 AES-128',
+        fciHex: existingCip.fciHex ?? (obj.cipurse.fci_hex || ''),
+        ...existingCip,
+      },
+    };
+  }
+  if (obj.mobile_wallet && typeof obj.mobile_wallet === 'object') {
+    const mwProto = String(obj.mobile_wallet.protocol || '');
+    if (/vas/i.test(mwProto)) {
+      const existingVas = tagOut.security_card?.apple_vas || {};
+      tagOut.security_card = {
+        ...(tagOut.security_card || {}),
+        apple_vas: {
+          detected: true,
+          aid: existingVas.aid || obj.mobile_wallet.aid || '4F53452E5641532E3031',
+          protocolVersion: existingVas.protocolVersion || obj.mobile_wallet.version || 'Apple VAS 1.0 / ECP 2.0',
+          ecpFrameHex: existingVas.ecpFrameHex ?? (obj.mobile_wallet.ecp_frame || ''),
+          ...existingVas,
+        },
+      };
+    } else if (/smart\s*tap/i.test(mwProto)) {
+      const existingSt = tagOut.security_card?.smart_tap || {};
+      tagOut.security_card = {
+        ...(tagOut.security_card || {}),
+        smart_tap: {
+          detected: true,
+          aid: existingSt.aid || obj.mobile_wallet.aid || 'A000000476D0000111',
+          version: existingSt.version || obj.mobile_wallet.version || '2.1',
+          ...existingSt,
+        },
+      };
+    }
+  }
+  if (obj.seos && typeof obj.seos === 'object') {
+    const existingSeos = tagOut.security_card?.seos || {};
+    tagOut.security_card = {
+      ...(tagOut.security_card || {}),
+      seos: {
+        detected: true,
+        aid: existingSeos.aid || obj.seos.aid || 'A0000004400001010001',
+        diversification: existingSeos.diversification || obj.seos.diversification || 'CMAC-AES-128',
+        fciHex: existingSeos.fciHex ?? (obj.seos.fci_hex || ''),
+        ...existingSeos,
+      },
+    };
+  }
+  if (obj.picopass && typeof obj.picopass === 'object' && !tagOut.pages.length && Array.isArray(obj.picopass.blocks_hex)) {
+    obj.picopass.blocks_hex.forEach((bHex, idx) => {
+      const b8 = parseHex(String(bHex || ''));
+      if (b8.length === 8) {
+        let region = 'user';
+        if (idx === 0) region = 'uid';
+        else if (idx === 1) region = 'config';
+        else if (idx === 2) region = 'counter';
+        else if (idx >= 3 && idx <= 5) region = 'lock';
+        tagOut.pages.push({ page: idx, hex: fmtHex(b8), ascii: bytesToPrintableAscii(b8), region });
+      }
+    });
+  }
+  if (obj.cryptorf && typeof obj.cryptorf === 'object') {
+    tagOut.family = 'cryptorf';
+    const zones = Number(obj.cryptorf.user_zones || 4);
+    tagOut.user_bytes = tagOut.user_bytes || (zones * 64);
+    tagOut.cryptorf = obj.cryptorf;
+    if (!tagOut.pages.length && typeof obj.cryptorf.data_hex === 'string') {
+      const parsedCrf = parseCryptoRfBinary(parseHex(obj.cryptorf.data_hex), {
+        uidHex: tagOut.uid,
+        atqbHex: tagOut.atqb_hex,
+        sysZoneHex: obj.cryptorf.system_zone_hex || '',
+      });
+      tagOut.pages = parsedCrf.pages;
+    }
+  }
+  if ((obj.innovatron_b_prime && typeof obj.innovatron_b_prime === 'object') || (obj.b_prime && typeof obj.b_prime === 'object')) {
+    tagOut.family = 'b_prime';
+    const ibp = (obj.innovatron_b_prime && typeof obj.innovatron_b_prime === 'object') ? obj.innovatron_b_prime : {};
+    const bp = (obj.b_prime && typeof obj.b_prime === 'object') ? obj.b_prime : {};
+    const derivedRecords = Array.isArray(bp.records)
+      ? bp.records
+      : (Array.isArray(ibp.records)
+        ? ibp.records
+        : [ibp.environment_hex, ibp.event1_hex, ibp.contract1_hex].filter(Boolean));
+    tagOut.b_prime = {
+      ...bp,
+      apgenHex: bp.apgenHex || ibp.apgen_cmd || '01 0F FF FF 00 10',
+      atrHex: bp.atrHex || ibp.atr_hex || '',
+      records: derivedRecords,
+    };
+    if (!tagOut.pages.length && tagOut.b_prime.atrHex) {
+      const atrBytes = parseHex(tagOut.b_prime.atrHex);
+      for (let off = 0, pg = 0; off < atrBytes.length; off += 4, pg++) {
+        const chunk = new Uint8Array(4);
+        chunk.set(atrBytes.subarray(off, Math.min(atrBytes.length, off + 4)));
+        tagOut.pages.push({
+          page: pg,
+          hex: fmtHex(chunk),
+          ascii: Array.from(chunk, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+          region: 'config',
+          label: `B' ATR[${off}..${off + 3}]`,
+        });
+      }
+    }
+  }
+  if (tagOut.desfire && typeof tagOut.desfire === 'object') {
+    if (!tagOut.desfire.chip) tagOut.desfire.chip = tagOut.chip;
+    if (tagOut.desfire.storage_bytes && !tagOut.user_bytes) {
+      tagOut.user_bytes = Number(tagOut.desfire.storage_bytes);
+    }
+    if (tagOut.desfire.variant === 'DESFire Light' || String(tagOut.chip || '').includes('DESFire Light')) {
+      tagOut.desfire.isDesfireLight = true;
+      tagOut.user_bytes = tagOut.user_bytes || 640;
+    }
+    if (tagOut.desfire.tag_tamper_cmd_0xf7 && !tagOut.tamper_status) {
+      const ttRaw = tagOut.desfire.tag_tamper_cmd_0xf7;
+      const pCh = String(ttRaw.perm_status || 'C').charCodeAt(0) & 0xFF;
+      const cCh = String(ttRaw.curr_status || 'C').charCodeAt(0) & 0xFF;
+      const decodedTt = decodeNtag424TtStatus(new Uint8Array([pCh, cCh]));
+      tagOut.desfire.ttStatus = decodedTt;
+      tagOut.tamper_status = decodedTt;
+    }
+  }
+  if (obj.sun_mode && String(tagOut.chip || '').includes('413')) {
+    tagOut.user_bytes = tagOut.user_bytes || Number(obj.ndef_bytes || 160);
+    tagOut.desfire = tagOut.desfire || {
+      chip: tagOut.chip || 'NTAG 413 DNA',
+      isNtag413: true,
+      sunMode: obj.sun_mode,
+      aids: ['D27600'],
+      apps: [],
+    };
+  }
 
   if (!hasOwn('mifare') && !tagOut.mifare && tagOut.sectors.length) {
     tagOut.mifare = analyzeMifareClassic(tagOut);
@@ -2813,24 +4775,112 @@ export function importTagJson(text) {
       }
     }
   }
+  if (Array.isArray(tagOut.evidence_bundle_fleet)) {
+    tagOut.evidence_bundle_fleet = tagOut.evidence_bundle_fleet.map((entry) => (
+      entry && entry.tag && typeof entry.tag === 'object'
+        ? { ...entry, tag: importTagJson(entry.tag) }
+        : entry
+    ));
+  }
+  if (Array.isArray(tagOut.multi_card_fleet)) {
+    tagOut.multi_card_fleet = tagOut.multi_card_fleet.map((entry) => (
+      entry && typeof entry === 'object' ? importTagJson(entry) : entry
+    ));
+  }
   if (!hasOwn('proprietary_tag') || !hasOwn('filament_tag')) {
     attachProprietaryAndFilament(tagOut, { preserveExisting: true });
   }
   if (!hasOwn('credentials')) {
     tagOut.credentials = extractTagCredentials(tagOut);
   }
-  return tagOut;
+  return _finalizeCanonicalTag(tagOut);
+}
+
+export function buildSnepTagObject(parsed, {
+  sourceLabel = 'LLCP / SNEP v1.0 Capture',
+  baud = '',
+  fragments = 1,
+} = {}) {
+  const llcp = parsed.llcp;
+  const snep = parsed.snep;
+  const rawHex = fmtHex(parsed.rawBytes);
+  const ndefHex = fmtHex(parsed.ndefBytes);
+  const snepTag = {
+    protocol: 'ISO18092 NFC-DEP',
+    chip: 'NFCIP-1 LLCP / SNEP v1.0 Beam',
+    family: 'p2p_snep',
+    uid: '',
+    uid_compact: '',
+    atqa: '',
+    sak: '0x40',
+    user_bytes: parsed.rawBytes.length,
+    used_bytes: parsed.ndefBytes.length,
+    writable: false,
+    locked: true,
+    password_protected: false,
+    cc_hex: '',
+    ndef_hex: ndefHex,
+    records: parsed.records || [],
+    pages: [],
+    sectors: [],
+    desfire: null,
+    emv: null,
+    security_card: null,
+    p2p_snep: {
+      framing: parsed.framing,
+      dsap: llcp ? llcp.dsap : null,
+      ssap: llcp ? llcp.ssap : null,
+      ptype: llcp ? llcp.ptype : null,
+      ptype_name: llcp ? llcp.ptypeName : 'Bare SNEP v1.0',
+      ns: llcp ? llcp.ns : 0,
+      nr: llcp ? llcp.nr : 0,
+      llcp_header_len: llcp ? llcp.headerLen : 0,
+      snep_version: snep.versionStr,
+      snep_code: snep.code,
+      snep_code_name: snep.codeName,
+      declared_length: snep.declaredLength,
+      fragments,
+      baud,
+      source_label: sourceLabel,
+      raw_hex: rawHex,
+    },
+    timestamp: new Date().toISOString(),
+  };
+  attachProprietaryAndFilament(snepTag);
+  return _finalizeCanonicalTag(snepTag);
 }
 
 export function exportRawBinary(tag) {
+  if (tag && tag.family === 'sr176') {
+    return exportSr176Binary(tag);
+  }
+  if (tag && tag.family === 'p2p_snep' && tag.p2p_snep?.raw_hex) {
+    return parseHex(tag.p2p_snep.raw_hex);
+  }
+  if (tag && tag.family === 'rf_trace' && tag.rf_trace?.raw_hex) {
+    return parseHex(tag.rf_trace.raw_hex);
+  }
+  if (tag && tag.family === 'type5' && tag.iso15693?.data_hex) {
+    return parseHex(tag.iso15693.data_hex);
+  }
+  const trailingBytes = tag && tag.raw_trailing_hex ? parseHex(tag.raw_trailing_hex) : new Uint8Array(0);
   if (tag.pages && tag.pages.length) {
+    const firstKnown = tag.pages.find((p) => p && p.hex && !p.hex.includes('--'));
+    const padWidth = firstKnown
+      ? Math.max(1, parseHex(firstKnown.hex).length)
+      : (tag.family === 'picopass' ? 8 : 4);
     const sorted = [...tag.pages].sort((a, b) => a.page - b.page);
-    return concatBytes(...sorted.map((p) => (p.hex && !p.hex.includes('--') ? parseHex(p.hex) : new Uint8Array(4))));
+    const pageBytes = concatBytes(...sorted.map((p) => (p.hex && !p.hex.includes('--') ? parseHex(p.hex) : new Uint8Array(padWidth))));
+    return trailingBytes.length ? concatBytes(pageBytes, trailingBytes) : pageBytes;
+  }
+  if (trailingBytes.length && (!tag.sectors || !tag.sectors.length) && !tag.ndef_hex) {
+    return trailingBytes;
   }
   if (tag.sectors && tag.sectors.length) {
-    const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
-    const isMini = !is4k && ((tag.chip || '').includes('Mini') || tag.sectors.length === 5);
-    const totalBlocks = is4k ? 256 : (isMini ? 20 : 64);
+    const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 32;
+    const is2k = !is4k && ((tag.chip || '').includes('2K') || tag.sectors.length === 32);
+    const isMini = !is4k && !is2k && ((tag.chip || '').includes('Mini') || tag.sectors.length === 5);
+    const totalBlocks = is4k ? 256 : (is2k ? 128 : (isMini ? 20 : 64));
     const out = new Uint8Array(totalBlocks * 16);
     for (const s of tag.sectors) {
       for (const b of (s.blocks || [])) {
@@ -2852,14 +4902,55 @@ export function exportRawBinary(tag) {
     return out;
   }
   if (tag.ndef_hex) return parseHex(tag.ndef_hex);
+  if (tag.type4?.raw_ndef_file_hex) return parseHex(tag.type4.raw_ndef_file_hex);
+  if (tag.felica?.services && typeof tag.felica.services === 'object') {
+    const svcChunks = [];
+    for (const svcKey of Object.keys(tag.felica.services).sort()) {
+      const blks = Array.isArray(tag.felica.services[svcKey]) ? tag.felica.services[svcKey] : [];
+      for (const b of [...blks].sort((x, y) => (x.block || 0) - (y.block || 0))) {
+        if (b && b.hex) svcChunks.push(parseHex(b.hex));
+      }
+    }
+    if (svcChunks.length) return concatBytes(...svcChunks);
+  }
   return new Uint8Array(0);
+}
+
+function _looksLikeMifareClassic2kBinary(bytes, filename = '') {
+  if (!bytes || bytes.length !== 2048) return false;
+  // Exclude Amiibo v3 (F1 10 FF EE CC), NTAG I2C 2K CC (E1 10 EA), and NT3H session registers at pages 232-233
+  if (bytes[12] === 0xF1 && bytes[13] === 0x10 && bytes[14] === 0xFF && bytes[15] === 0xEE) return false;
+  if (bytes[12] === 0xE1 && bytes[13] === 0x10 && bytes[14] === 0xEA) return false;
+  const e8Off = 232 * 4;
+  const e9Off = 233 * 4;
+  if ((bytes[e8Off + 2] === 0xF8 && bytes[e8Off + 3] === 0x48) || (bytes[e9Off] === 0x08 && bytes[e9Off + 1] === 0x01)) {
+    return false;
+  }
+  const probeBlocks = [3, 7, 11, 15, 67, 127];
+  let validTrailers = 0;
+  for (const blk of probeBlocks) {
+    const off = blk * 16;
+    if (decodeMifareAccessBits(bytes[off + 6], bytes[off + 7], bytes[off + 8]).valid) {
+      validTrailers++;
+    }
+  }
+  const isMfcExt = /\.(mfd|mfc)$/i.test(filename);
+  return validTrailers >= 2 || (isMfcExt && validTrailers >= 1);
+}
+
+function _looksLikeInfineonMydNfc1k(bytes) {
+  if (!bytes || bytes.length !== 1024) return false;
+  if (bytes[0] !== 0x05) return false;
+  if (!(bytes[12] === 0xE1 && bytes[13] === 0x10 && bytes[14] === 0x7D)) return false;
+  return !decodeMifareAccessBits(bytes[54], bytes[55], bytes[56]).valid;
 }
 
 export function importRawBinary(bytes, filename = '') {
   const len = bytes.length;
+  const lowerName = String(filename || '').toLowerCase();
   // Raw .ndef file
-  if (filename.toLowerCase().endsWith('.ndef')) {
-    return {
+  if (lowerName.endsWith('.ndef')) {
+    const ndefTag = {
       protocol: 'NDEF', chip: 'Raw NDEF File', family: 'ndef',
       uid: '', uid_compact: '', atqa: '', sak: '',
       user_bytes: len, used_bytes: len, writable: true, locked: false,
@@ -2867,12 +4958,25 @@ export function importRawBinary(bytes, filename = '') {
       records: decodeRecords(bytes), pages: [], sectors: [], desfire: null, emv: null,
       timestamp: new Date().toISOString(),
     };
+    attachProprietaryAndFilament(ndefTag);
+    return _finalizeCanonicalTag(ndefTag);
   }
-  // MIFARE Classic Mini (320B), 1K (1024B), or 4K (4096B)
-  if (len === 320 || len === 1024 || len === 4096) {
+  // Proxmark3 .trace binary RF wire capture
+  if (lowerName.endsWith('.trace')) {
+    return importProxmarkTrace(bytes, filename);
+  }
+  // NFC Forum LLCP 1.1 + SNEP v1.0 Peer-to-Peer NDEF Beam capture (.bin)
+  const snepCap = parseLlcpSnepCapture(bytes);
+  if (snepCap) {
+    return buildSnepTagObject(snepCap, { sourceLabel: filename || 'Raw LLCP/SNEP .bin' });
+  }
+  // MIFARE Classic Mini (320B), 1K (1024B), 2K (2048B disambiguated from NTAG I2C 2K), or 4K (4096B)
+  const isMfc2k = len === 2048 && _looksLikeMifareClassic2kBinary(bytes, filename);
+  if (len === 320 || (len === 1024 && !_looksLikeInfineonMydNfc1k(bytes)) || isMfc2k || len === 4096) {
     const is4k = len === 4096;
+    const is2k = isMfc2k;
     const isMini = len === 320;
-    const totalSectors = is4k ? 40 : (isMini ? 5 : 16);
+    const totalSectors = is4k ? 40 : (is2k ? 32 : (isMini ? 5 : 16));
     const sectors = [];
     const ndefChunks = [];
     for (let sec = 0; sec < totalSectors; sec++) {
@@ -2889,26 +4993,36 @@ export function importRawBinary(bytes, filename = '') {
           is_trailer: isTrailer,
           value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
         });
-        if (sec >= 1 && !(is4k && sec === 16) && !isTrailer) ndefChunks.push(b16);
+        if (sec >= 1 && !((is4k || is2k) && sec === 16) && !isTrailer) ndefChunks.push(b16);
       }
-      sectors.push({ sector: sec, authed: true, key_a: fmtHexCompact(bytes.slice((firstBlk + blkCount - 1) * 16, (firstBlk + blkCount - 1) * 16 + 6)), key_type: 'A', blocks });
+      const trOff = (firstBlk + blkCount - 1) * 16;
+      const keyA = fmtHexCompact(bytes.slice(trOff, trOff + 6));
+      const keyB = fmtHexCompact(bytes.slice(trOff + 10, trOff + 16));
+      sectors.push({ sector: sec, authed: true, key_a: keyA, key_b: keyB, key_type: 'A', blocks });
     }
     const uid = bytes.slice(0, 4);
     const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
+    const chipName = is4k
+      ? 'MIFARE Classic 4K'
+      : (is2k ? 'MIFARE Classic 2K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'));
     const mfcTag = {
-      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'), family: 'mifare_classic',
-      uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: fmtHex(new Uint8Array([bytes[7], bytes[6]])), sak: `0x${bytes[5].toString(16).toUpperCase().padStart(2, '0')}`,
-      user_bytes: is4k ? 3440 : (isMini ? 192 : 752), used_bytes: ndef.length, writable: true, locked: false,
+      protocol: 'ISO14443-A', chip: chipName, family: 'mifare_classic',
+      uid: fmtHex(uid), uid_compact: fmtHexCompact(uid),
+      atqa: fmtHex(new Uint8Array([bytes[7], bytes[6]])),
+      sak: `0x${bytes[5].toString(16).toUpperCase().padStart(2, '0')}`,
+      user_bytes: is4k ? 3440 : (is2k ? 1520 : (isMini ? 192 : 752)),
+      used_bytes: ndef.length, writable: true, locked: false,
       password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
       pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
     };
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
     attachProprietaryAndFilament(mfcTag);
     mfcTag.credentials = extractTagCredentials(mfcTag);
-    return mfcTag;
+    return _finalizeCanonicalTag(mfcTag);
   }
-  // Type 1 Jewel / Topaz 96 (120B/122B) or Topaz 512 (512B) raw binary dump
-  if (len === 512 || ((len === 120 || len === 122) && (bytes[0] === 0x11 || bytes[0] === 0x12) && bytes[10] === 0xE1)) {
+  // Type 1 Original Innovision Jewel IRT5001 (96B), Topaz 96 (120B/122B), or Topaz 512 (512B)
+  const isOriginalJewel96 = len === 96 && bytes[10] === 0xE1 && bytes[12] !== 0xE1;
+  if (len === 512 || isOriginalJewel96 || ((len === 120 || len === 122) && (bytes[0] === 0x11 || bytes[0] === 0x12) && bytes[10] === 0xE1)) {
     const is512 = len === 512 || bytes[0] === 0x12;
     const uid = bytes.slice(2, 6);
     const rowCount = Math.floor(len / 4);
@@ -2922,9 +5036,12 @@ export function importRawBinary(bytes, filename = '') {
     const hasNdefCc = cc[0] === 0xE1;
     const userMem = bytes.slice(14);
     const ndef = hasNdefCc ? unwrapNdefTlv(userMem) : new Uint8Array(0);
-    const userCap = is512 ? 480 : (hasNdefCc ? (cc[2] + 1) * 8 : 96);
+    const userCap = is512 ? 480 : (hasNdefCc ? (cc[2] + 1) * 8 : (isOriginalJewel96 ? 82 : 96));
+    const chipLabel = is512
+      ? 'Topaz 512'
+      : (isOriginalJewel96 ? 'Innovision Jewel (IRT5001)' : 'NFC Forum Type 1 (Jewel/Topaz)');
     const t1Tag = {
-      protocol: 'Jewel/Topaz', chip: is512 ? 'Topaz 512' : 'NFC Forum Type 1 (Jewel/Topaz)', family: 'type1',
+      protocol: 'Jewel/Topaz', chip: chipLabel, family: 'type1',
       hr_hex: fmtHex(bytes.slice(0, 2)),
       uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '0C 00', sak: '0x00',
       user_bytes: userCap, used_bytes: ndef.length,
@@ -2934,10 +5051,61 @@ export function importRawBinary(bytes, filename = '') {
       records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
       security_card: null, hidden_data: hasNdefCc ? (detectHiddenTrailingData(userMem) || { detected: false }) : null,
       felica: null, ev1_counters: null, tamper_status: null,
+      raw_trailing_hex: len > rowCount * 4 ? fmtHex(bytes.slice(rowCount * 4)) : '',
       proprietary_tag: null, filament_tag: null, timestamp: new Date().toISOString(),
     };
     attachProprietaryAndFilament(t1Tag);
-    return t1Tag;
+    return _finalizeCanonicalTag(t1Tag);
+  }
+  // Kovio / Thinfilm NFC Barcode (16B = 128-bit or 32B = 256-bit Type-A ROM bitstream; MSB bit 7 = 1, ISO 7816-6 Mfg 0x37)
+  if ((len === 16 || len === 32) && ((bytes[0] & 0x80) === 0x80)
+      && (((bytes[0] & 0x7F) === 0x37) || /(kovio|thinfilm|nfc_?barcode)/i.test(lowerName) || (len === 16 && bytes[1] >= 0x01 && bytes[1] <= 0x04))) {
+    const kvTag = parseKovioBarcodeBinary(bytes);
+    attachProprietaryAndFilament(kvTag);
+    return _finalizeCanonicalTag(kvTag);
+  }
+  // STMicroelectronics SR176 (22B = 11 x 2B user blocks, or 32B = 16 x 2B full dump)
+  if (len === 22 || (len === 32 && /sr176/i.test(lowerName))) {
+    const srTag = parseSr176Binary(bytes);
+    attachProprietaryAndFilament(srTag);
+    return _finalizeCanonicalTag(srTag);
+  }
+  // ASK CTS256B (32B) / CTS512B (64B) C-Ticket ISO 14443-2B dump (guarded against valid Type 2 Ultralight 64B dumps)
+  if (len === 32 || len === 64) {
+    const hdrProbe = parseType2Header(bytes);
+    const looksValidType2 = (hdrProbe.bcc0Ok && hdrProbe.bcc1Ok) || (len >= 16 && bytes[12] === 0xE1);
+    if (!looksValidType2 && (/(cts256|cts512|cticket|ask_?cts)/i.test(lowerName) || (len === 64 && bytes[0] === 0xC7 && bytes[1] === 0x50))) {
+      const ctsTag = parseAskCtsBinary(bytes);
+      attachProprietaryAndFilament(ctsTag);
+      return _finalizeCanonicalTag(ctsTag);
+    }
+  }
+  // Atmel / Microchip CryptoRF AT88RF04C (272B = 4x64B User Zones + 16B System Zone, or 256B explicit cryptorf)
+  if (len === 272 || (len === 256 && /(cryptorf|at88rf)/i.test(lowerName))) {
+    const crfTag = parseCryptoRfBinary(bytes.subarray(0, 256), {
+      sysZoneHex: len === 272 ? fmtHex(bytes.subarray(256, 272)) : '',
+    });
+    attachProprietaryAndFilament(crfTag);
+    return _finalizeCanonicalTag(crfTag);
+  }
+  // STMicroelectronics ISO 14443-2B ST25TB512/SRI512 (68B = 16x4B + 4B OTP) & SRIX4K/ST25TB04K (516B = 128x4B + 4B OTP)
+  if (len === 516 || (len === 68 && (/(st25tb|sri|14b)/i.test(lowerName) || (bytes[12] !== 0xE1 && !(parseType2Header(bytes).bcc0Ok && parseType2Header(bytes).bcc1Ok))))) {
+    const blkCount = (len / 4) - 1;
+    const bMap = new Map();
+    for (let i = 0; i < blkCount; i++) {
+      bMap.set(i, bytes.slice(i * 4, (i + 1) * 4));
+    }
+    const otp4 = bytes.slice(blkCount * 4, (blkCount + 1) * 4);
+    const uidMatch = String(filename || '').match(/([0-9A-Fa-f]{16})/);
+    const uidBytes = (uidMatch && uidMatch[1].toUpperCase().endsWith('D002') || (uidMatch && uidMatch[1].toUpperCase().startsWith('D002')))
+      ? parseHex(uidMatch[1])
+      : new Uint8Array(0);
+    return _buildSt25tbTag({
+      uidBytes,
+      subtype: blkCount === 128 ? 'X4K' : '512AT',
+      blockMap: bMap,
+      otpBytes: otp4,
+    });
   }
   // Reject Amiibo retail key files (80B unfixed-info/locked-secret, 160B key_retail.bin)
   const keyFile = detectAmiiboKeyFile(bytes);
@@ -2949,11 +5117,19 @@ export function importRawBinary(bytes, filename = '') {
   if (bundle) {
     throw new Error(`Multi-tag Amiibo bundle detected (${bundle.slotCount} x ${bundle.slotSize}B slots); use unpackAmiiboBundle() to extract individual tags`);
   }
-  // Type 2 (NTAG / Ultralight / NTAG I2C Plus) binary dump
-  // Supports 532B truncated NTAG215, 572B NTAG215+32B NXP sig, 2048B NTAG I2C Plus 2K, 2080B NTAG I2C Plus 2K+32B sig
+  // Type 2 (NTAG / Ultralight / Ultralight Nano & AES / NTAG I2C / ST25TN / Infineon my-d) binary dump
   let sigBytes = null;
   let dumpBytes = bytes;
-  if (len === 572) {
+  if (len === 88 && bytes[12] === 0xE1 && bytes[14] === 0x05) {
+    dumpBytes = bytes.slice(0, 56);
+    sigBytes = bytes.slice(56, 88);
+  } else if (len === 288) {
+    dumpBytes = bytes.slice(0, 240);
+    sigBytes = bytes.slice(240, 288);
+  } else if (len === 352) {
+    dumpBytes = bytes.slice(0, 304);
+    sigBytes = bytes.slice(304, 352);
+  } else if (len === 572) {
     dumpBytes = bytes.slice(0, 540);
     sigBytes = bytes.slice(540, 572);
   } else if (len === 2080) {
@@ -2962,12 +5138,49 @@ export function importRawBinary(bytes, filename = '') {
   }
   const totalPages = Math.floor(dumpBytes.length / 4);
   const chipByPages = {
-    16: 'MIFARE Ultralight', 20: 'NTAG210', 41: 'NTAG212', 42: 'NTAG203',
-    45: 'NTAG213', 48: 'MIFARE Ultralight C', 60: 'NTAG 223 DNA', 76: 'NTAG 224 DNA',
-    133: 'NTAG215', 135: 'NTAG215',
-    231: 'NTAG216', 256: 'NTAG I2C Plus 1K', 512: 'NTAG I2C Plus 2K',
+    11: 'MIFARE Ultralight Nano',
+    14: 'MIFARE Ultralight Nano',
+    16: 'MIFARE Ultralight',
+    20: 'NTAG210',
+    32: 'ST25TN512',
+    38: 'Infineon my-d move',
+    41: 'NTAG212',
+    42: 'NTAG203',
+    45: 'NTAG213',
+    48: 'MIFARE Ultralight C',
+    52: 'ST25TN01K',
+    60: 'NTAG 223 DNA',
+    76: 'NTAG 224 DNA',
+    133: 'NTAG215',
+    135: 'NTAG215',
+    231: 'NTAG216',
+    256: 'NTAG I2C Plus 1K',
+    512: 'NTAG I2C Plus 2K',
   };
   let chip = chipByPages[totalPages] || 'NTAG215';
+  if (totalPages === 256 && dumpBytes[0] === 0x05 && dumpBytes[12] === 0xE1 && dumpBytes[14] === 0x7D) {
+    chip = 'Infineon my-d NFC';
+  } else if (totalPages === 48 && /(ul_?aes|mf0aes|ultralight_?aes)/i.test(lowerName)) {
+    chip = 'MIFARE Ultralight AES';
+  } else if (totalPages === 60) {
+    const cfg0 = dumpBytes.subarray(41 * 4, 42 * 4);
+    const cfg1 = dumpBytes.subarray(42 * 4, 43 * 4);
+    const cntLim47 = dumpBytes.subarray(47 * 4, 48 * 4);
+    const cntLimZero = cntLim47[0] === 0 && cntLim47[1] === 0 && cntLim47[2] === 0;
+    if (
+      /(ul_?aes|mf0aes|ultralight_?aes)/i.test(lowerName)
+      || cfg1[1] === 0x05
+      || ((cfg1[0] & 0x20) !== 0 && cfg0[1] === 0x00)
+      || ((cfg0[0] & 0x04) !== 0 && cfg0[1] === 0x00 && cntLimZero)
+    ) {
+      chip = 'MIFARE Ultralight AES';
+    } else if (cfg0[1] !== 0x00) {
+      chip = 'NTAG 223 DNA StatusDetect';
+    }
+  } else if (totalPages === 76) {
+    const cfg0 = dumpBytes.subarray(57 * 4, 58 * 4);
+    if (cfg0[1] !== 0x00) chip = 'NTAG 224 DNA StatusDetect';
+  }
   // Detect NTAG I2C Plus 2K (NT3H2211) from hardware config/session registers at Pages 0xE8-0xE9 if non-standard length
   if (totalPages >= 234 && chip === 'NTAG215') {
     const e8 = dumpBytes.slice(232 * 4, 233 * 4);
@@ -3001,12 +5214,12 @@ export function importRawBinary(bytes, filename = '') {
   let signature_status = 'not_present';
   let signature_verified = null;
   let signature_key_name = '';
-  if (sigBytes && uid.length === 7) {
+  if (sigBytes) {
     signature = fmtHex(sigBytes);
     if (isBlankSignaturePadding(sigBytes)) {
       signature_status = 'blank_padding';
       signature_verified = null;
-    } else {
+    } else if (uid.length === 7) {
       try {
         const v = verifyNxpOriginalitySignature(uid, sigBytes);
         signature_verified = v.verified;
@@ -3016,27 +5229,36 @@ export function importRawBinary(bytes, filename = '') {
         signature_status = 'failed';
         signature_verified = false;
       }
+    } else {
+      signature_status = 'present';
     }
   }
+  const consumedPageBytes = totalPages * 4;
+  const rawTrailingBytes = bytes.length > consumedPageBytes ? bytes.slice(consumedPageBytes) : new Uint8Array(0);
   const p2 = pages[2] ? parseHex(pages[2].hex) : new Uint8Array(4);
   const dynLockBytes = profile.dynLockPage !== null && pages[profile.dynLockPage] ? parseHex(pages[profile.dynLockPage].hex) : null;
   const staticLocked = Boolean(p2[2] || p2[3]);
   const dynLocked = Boolean(dynLockBytes && (dynLockBytes[0] || dynLockBytes[1] || dynLockBytes[2]));
   const locked = staticLocked || dynLocked;
   const cfg0 = profile.cfg0Page !== null && pages[profile.cfg0Page] ? parseHex(pages[profile.cfg0Page].hex) : null;
-  const auth0 = cfg0 && cfg0.length >= 4 ? (profile.isNtag22x ? (cfg0[3] & 0x7F) : cfg0[3]) : null;
+  const auth0 = cfg0 && cfg0.length >= 4
+    ? (profile.isUltralightAes ? (cfg0[3] & 0x3F) : (profile.isNtag22x ? (cfg0[3] & 0x7F) : cfg0[3]))
+    : null;
   const decodedRecs = hasNdefCc ? decodeRecords(ndef) : [];
   const rawPagesMap = new Map(pages.map((pg) => [pg.page, parseHex(pg.hex)]));
   const rawSunHits = decodedRecs.map((r) => extractNtag22xSunFromUrl(r.full_uri || r.uri || r.text || '')).filter(Boolean);
   const t2Tag = {
     protocol: 'ISO14443-A', chip, family: 'type2',
+    supports_pwd: profile.supportsPwd,
     header_layout: hdr.headerLayout, header_warnings: hdr.warnings,
     uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '00 44', sak: '0x00',
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: !locked, locked,
     password_protected: auth0 !== null && auth0 < profile.totalPages, auth0,
     signature, signature_status, signature_verified, signature_key_name,
     signature_curve: sigBytes && sigBytes.length === 48 ? 'secp192r1' : (sigBytes && sigBytes.length === 32 ? 'secp128r1' : ''),
+    raw_trailing_hex: rawTrailingBytes.length ? fmtHex(rawTrailingBytes) : '',
     ntag22x: profile.isNtag22x ? summarizeNtag22xConfig(profile, rawPagesMap, null, rawSunHits) : null,
+    ultralight_aes: profile.isUltralightAes ? summarizeUltralightAesConfig(profile, rawPagesMap) : null,
     cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
     records: decodedRecs, pages, sectors: [], desfire: null, emv: null,
     security_card: null, tlv_layout: hasNdefCc ? inspectType2TlvLayout(allUserBytes, profile.userBytes) : null, hidden_data: hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
@@ -3044,7 +5266,7 @@ export function importRawBinary(bytes, filename = '') {
   };
   attachProprietaryAndFilament(t2Tag);
   t2Tag.credentials = extractTagCredentials(t2Tag);
-  return t2Tag;
+  return _finalizeCanonicalTag(t2Tag);
 }
 
 /**
@@ -3160,21 +5382,32 @@ export function unpackAmiiboBundle(bytes, filename = '') {
 
 const FLIPPER_TYPE2_ALIASES = {
   'mifare ultralight': 'MIFARE Ultralight',
+  'mifare ultralight nano': 'MIFARE Ultralight Nano',
+  'ultralight nano': 'MIFARE Ultralight Nano',
   'mifare ultralight 11': 'MIFARE Ultralight EV1 (48B)',
   'mifare ultralight ev1 11': 'MIFARE Ultralight EV1 (48B)',
   'mifare ultralight 21': 'MIFARE Ultralight EV1 (128B)',
   'mifare ultralight ev1 21': 'MIFARE Ultralight EV1 (128B)',
   'mifare ultralight c': 'MIFARE Ultralight C',
+  'mifare ultralight aes': 'MIFARE Ultralight AES',
+  'ultralight aes': 'MIFARE Ultralight AES',
   'ntag203': 'NTAG203',
   'ntag210': 'NTAG210',
+  'ntag210u': 'NTAG210u',
+  'ntag 210u': 'NTAG210u',
   'ntag212': 'NTAG212',
   'ntag213': 'NTAG213',
-  'ntag213 tt': 'NTAG213',
+  'ntag213 tt': 'NTAG213 TT',
+  'ntag 213 tt': 'NTAG213 TT',
+  'ntag213f': 'NTAG213F',
+  'ntag 213f': 'NTAG213F',
   'ntag215': 'NTAG215',
   'ntag216': 'NTAG216',
-  'ntag i2c 1k': 'NTAG I2C Plus 1K',
+  'ntag216f': 'NTAG216F',
+  'ntag 216f': 'NTAG216F',
+  'ntag i2c 1k': 'NTAG I2C 1K',
   'ntag i2c plus 1k': 'NTAG I2C Plus 1K',
-  'ntag i2c 2k': 'NTAG I2C Plus 2K',
+  'ntag i2c 2k': 'NTAG I2C 2K',
   'ntag i2c plus 2k': 'NTAG I2C Plus 2K',
   'ntag 223 dna': 'NTAG 223 DNA',
   'ntag223 dna': 'NTAG 223 DNA',
@@ -3184,15 +5417,27 @@ const FLIPPER_TYPE2_ALIASES = {
   'ntag224 dna': 'NTAG 224 DNA',
   'ntag 224': 'NTAG 224 DNA',
   'ntag 224 dna statusdetect': 'NTAG 224 DNA StatusDetect',
+  'infineon my-d move': 'Infineon my-d move',
+  'my-d move': 'Infineon my-d move',
+  'sle 66r01p': 'Infineon my-d move',
+  'infineon my-d nfc': 'Infineon my-d NFC',
+  'my-d nfc': 'Infineon my-d NFC',
+  'sle 66r32p': 'Infineon my-d NFC',
+  'st25tn512': 'ST25TN512',
+  'st25tn01k': 'ST25TN01K',
 };
 
 const FLIPPER_CHIP_BY_PAGES = {
+  14: 'MIFARE Ultralight Nano',
   16: 'MIFARE Ultralight',
   20: 'NTAG210',
+  32: 'ST25TN512',
+  38: 'Infineon my-d move',
   41: 'NTAG212',
   42: 'NTAG203',
   45: 'NTAG213',
   48: 'MIFARE Ultralight C',
+  52: 'ST25TN01K',
   60: 'NTAG 223 DNA',
   76: 'NTAG 224 DNA',
   133: 'NTAG215',
@@ -3246,9 +5491,11 @@ function bytesToPrintableAscii(bytes) {
 }
 
 function resolveFlipperType2Chip(rawChip, ntagSubType, pageCount, versionHex = '') {
-  if (versionHex) {
-    const verChip = identifyNtag22xFromVersion(parseHex(versionHex));
-    if (verChip) return verChip;
+  const verBytes = versionHex ? parseHex(versionHex) : null;
+  if (verBytes && verBytes.length >= 8) {
+    // Allow hardware GET_VERSION to refine specialized NXP silicon (NTAG 22x, UL-AES, UL-Nano, 213 TT/F, 216F, I2C, 210u)
+    const refined = identifyType2FromVersion(verBytes, { refinedOnly: true });
+    if (refined) return refined;
   }
   for (const candidate of [ntagSubType, rawChip]) {
     const trimmed = String(candidate || '').trim();
@@ -3256,6 +5503,10 @@ function resolveFlipperType2Chip(rawChip, ntagSubType, pageCount, versionHex = '
     if (NTAG_PROFILES[trimmed]) return trimmed;
     const alias = FLIPPER_TYPE2_ALIASES[trimmed.toLowerCase()];
     if (alias) return alias;
+  }
+  if (verBytes && verBytes.length >= 8) {
+    const verChip = identifyType2FromVersion(verBytes);
+    if (verChip) return verChip;
   }
   if (FLIPPER_CHIP_BY_PAGES[pageCount]) return FLIPPER_CHIP_BY_PAGES[pageCount];
   return (rawChip === 'NTAG/Ultralight' || !rawChip) ? 'NTAG215' : rawChip;
@@ -3299,9 +5550,83 @@ function tryDecodeFelicaType3Ndef(blocks) {
   };
 }
 
+export function canExportFlipperNfc(tag) {
+  if (!tag) return false;
+  return ['type2', 'mifare_classic', 'st25tb', 'type3', 'type4', 'type5', 'desfire', 'iso14443_3a', 'iso14443_3b'].includes(tag.family);
+}
+
 export function exportFlipperNfc(tag) {
+  if (tag.family === 'st25tb') {
+    const sub = tag.st25tb?.subtype || (tag.pages?.length > 64 ? 'X4K' : '512AT');
+    const lines = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      '# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)',
+      'Device type: ST25TB',
+      `UID: ${tag.uid || 'D0 02 00 00 00 00 00 00'}`,
+      `ST25TB Type: ${sub}`,
+    ];
+    const sorted = [...(tag.pages || [])].sort((a, b) => a.page - b.page);
+    for (const p of sorted) {
+      if (p.page === 255) continue;
+      lines.push(`Block ${p.page}: ${p.hex && !p.hex.includes('--') ? p.hex : 'FF FF FF FF'}`);
+    }
+    const otpPg = sorted.find((p) => p.page === 255);
+    const otpHex = otpPg?.hex || tag.st25tb?.system_otp_hex || '';
+    if (otpHex && !otpHex.includes('--')) {
+      lines.push(`System OTP Block: ${otpHex}`);
+    }
+    return lines.join('\n') + '\n';
+  }
+
+  if (tag.family === 'type5') {
+    const iso = tag.iso15693 || {};
+    const isSlix = String(tag.chip || '').toLowerCase().includes('slix') || Boolean(iso.capabilities || iso.passwords || tag.signature);
+    const blkSz = Number(iso.block_size) || 4;
+    const dataBytes = iso.data_hex ? parseHex(iso.data_hex) : new Uint8Array(0);
+    const blkCnt = iso.block_count ?? (blkSz > 0 ? Math.floor(dataBytes.length / blkSz) : 0);
+    const lines = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      '# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)',
+      `Device type: ${isSlix ? 'SLIX' : 'ISO15693-3'}`,
+      `UID: ${tag.uid || 'E0 04 01 00 00 00 00 00'}`,
+    ];
+    if (iso.dsfid !== undefined && iso.dsfid !== '') lines.push(`DSFID: ${iso.dsfid}`);
+    if (iso.afi !== undefined && iso.afi !== '') lines.push(`AFI: ${iso.afi}`);
+    if (iso.ic_reference !== undefined && iso.ic_reference !== '') lines.push(`IC Reference: ${iso.ic_reference}`);
+    if (typeof iso.lock_dsfid === 'boolean') lines.push(`Lock DSFID: ${iso.lock_dsfid}`);
+    if (typeof iso.lock_afi === 'boolean') lines.push(`Lock AFI: ${iso.lock_afi}`);
+    lines.push(`Block Count: ${blkCnt}`);
+    lines.push(`Block Size: ${blkSz.toString(16).toUpperCase().padStart(2, '0')}`);
+    lines.push(`Data Content: ${iso.data_hex || ''}`);
+    if (iso.security_status_hex) {
+      lines.push(`Security Status: ${iso.security_status_hex}`);
+    } else if (blkCnt > 0) {
+      lines.push(`Security Status: ${fmtHex(new Uint8Array(blkCnt).fill(tag.locked ? 1 : 0))}`);
+    }
+    if (isSlix) {
+      if (iso.capabilities) lines.push(`Capabilities: ${iso.capabilities}`);
+      if (iso.passwords && typeof iso.passwords === 'object') {
+        if (iso.passwords.read) lines.push(`Password Read: ${iso.passwords.read}`);
+        if (iso.passwords.write) lines.push(`Password Write: ${iso.passwords.write}`);
+        if (iso.passwords.privacy) lines.push(`Password Privacy: ${iso.passwords.privacy}`);
+        if (iso.passwords.destroy) lines.push(`Password Destroy: ${iso.passwords.destroy}`);
+        if (iso.passwords.eas) lines.push(`Password EAS: ${iso.passwords.eas}`);
+      }
+      if (tag.signature) lines.push(`Signature: ${tag.signature}`);
+      if (typeof iso.privacy_mode === 'boolean') lines.push(`Privacy Mode: ${iso.privacy_mode}`);
+      if (iso.protection_pointer !== undefined && iso.protection_pointer !== '') lines.push(`Protection Pointer: ${iso.protection_pointer}`);
+      if (iso.protection_condition !== undefined && iso.protection_condition !== '') lines.push(`Protection Condition: ${iso.protection_condition}`);
+      if (typeof iso.lock_eas === 'boolean') lines.push(`Lock EAS: ${iso.lock_eas}`);
+      if (typeof iso.lock_ppl === 'boolean') lines.push(`Lock PPL: ${iso.lock_ppl}`);
+    }
+    if (tag.ndef_hex) lines.push(`# NDEF: ${tag.ndef_hex}`);
+    return lines.join('\n') + '\n';
+  }
+
   const isMfc = Boolean(tag.sectors && tag.sectors.length);
-  const isType2 = Boolean(tag.pages && tag.pages.length);
+  const isType2 = tag.family === 'type2' && Boolean(tag.pages && tag.pages.length);
   const isFelica = tag.family === 'type3' || Boolean(tag.felica);
   if (isFelica) {
     const idmHex = (tag.felica && tag.felica.idm) || tag.uid || '01 02 03 04 05 06 07 08';
@@ -3309,42 +5634,84 @@ export function exportFlipperNfc(tag) {
     const sysCodes = (tag.felica && Array.isArray(tag.felica.system_codes) && tag.felica.system_codes.length)
       ? tag.felica.system_codes
       : ['12FC'];
+    const fmtVer = Number(tag.felica?.format_version) >= 2 ? Number(tag.felica.format_version) : 2;
     const lines = [
       'Filetype: Flipper NFC device',
       'Version: 4',
       '# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)',
       'Device type: FeliCa',
       `UID: ${idmHex}`,
-      'Data format version: 2',
+      `Data format version: ${fmtVer}`,
       `Manufacture id: ${idmHex}`,
       `Manufacture parameter: ${pmmHex}`,
       `IC Type: ${tag.chip || 'NFC Forum Type 3 (FeliCa)'}`,
       `System found: ${sysCodes.length}`,
     ];
+    const sysDetailMap = new Map(
+      Array.isArray(tag.felica?.systems_detail)
+        ? tag.felica.systems_detail.map((s) => [String(s.code || '').toUpperCase(), s.raw || ''])
+        : [],
+    );
     sysCodes.forEach((sc, idx) => {
-      lines.push(`System ${String(idx).padStart(2, '0')}: ${String(sc).replace(/^0x/i, '').toUpperCase().padStart(4, '0')}`);
+      const codeUp = String(sc).replace(/^0x/i, '').toUpperCase().padStart(4, '0');
+      const rawLine = sysDetailMap.get(codeUp);
+      lines.push(`System ${String(idx).padStart(2, '0')}: ${rawLine || codeUp}`);
     });
+    if (Array.isArray(tag.felica?.areas) && tag.felica.areas.length) {
+      lines.push(`Area found: ${tag.felica.areas.length}`);
+      tag.felica.areas.forEach((ar, idx) => {
+        lines.push(`Area ${String(idx).padStart(3, '0')}: ${ar}`);
+      });
+    }
     const outBlocks = [];
-    const aibHex = (tag.felica && (tag.felica.attribute_block_hex || tag.felica.aib_hex)) || tag.cc_hex || '';
-    if (aibHex) {
-      outBlocks.push({ svc: '000B', idx: 0, hex: fmtHex(parseFlipperHexTokens(aibHex).bytes) });
-    }
-    for (const b of ((tag.felica && tag.felica.ndef_blocks) || [])) {
-      if (b && b.hex) outBlocks.push({ svc: '000B', idx: Number(b.block) || outBlocks.length, hex: fmtHex(parseFlipperHexTokens(b.hex).bytes) });
-    }
-    if (!outBlocks.length && tag.felica && tag.felica.last_service_result && Array.isArray(tag.felica.last_service_result.blocks)) {
-      const svc = String(tag.felica.last_service_result.service || '000B').replace(/^0x/i, '').toUpperCase().padStart(4, '0');
-      for (const b of tag.felica.last_service_result.blocks) {
-        if (b && b.hex) outBlocks.push({ svc, idx: Number(b.block) || 0, hex: fmtHex(parseFlipperHexTokens(b.hex).bytes) });
+    const seenSvcBlk = new Set();
+    const pushBlk = (svc, idx, hexStr) => {
+      const sUp = String(svc || '000B').replace(/^0x/i, '').toUpperCase().padStart(4, '0');
+      const bNum = Number(idx) || 0;
+      const key = `${sUp}:${bNum}`;
+      if (seenSvcBlk.has(key)) return;
+      seenSvcBlk.add(key);
+      outBlocks.push({ svc: sUp, idx: bNum, hex: fmtHex(parseFlipperHexTokens(hexStr).bytes) });
+    };
+    if (tag.felica?.services && typeof tag.felica.services === 'object' && Object.keys(tag.felica.services).length) {
+      for (const [svcCode, blkList] of Object.entries(tag.felica.services)) {
+        for (const b of (Array.isArray(blkList) ? blkList : [])) {
+          if (b && b.hex) pushBlk(svcCode, b.block, b.hex);
+        }
       }
     }
-    if (outBlocks.length) {
-      const uniqueSvcs = Array.from(new Set(outBlocks.map((b) => b.svc)));
+    if (!outBlocks.length) {
+      const aibHex = (tag.felica && (tag.felica.attribute_block_hex || tag.felica.aib_hex)) || tag.cc_hex || '';
+      if (aibHex) pushBlk('000B', 0, aibHex);
+      for (const b of ((tag.felica && tag.felica.ndef_blocks) || [])) {
+        if (b && b.hex) pushBlk('000B', Number(b.block) || outBlocks.length, b.hex);
+      }
+    }
+    if (!outBlocks.length && tag.felica && tag.felica.last_service_result && Array.isArray(tag.felica.last_service_result.blocks)) {
+      const svc = String(tag.felica.last_service_result.service || '000B');
+      for (const b of tag.felica.last_service_result.blocks) {
+        if (b && b.hex) pushBlk(svc, Number(b.block) || 0, b.hex);
+      }
+    }
+    const svcMetaMap = new Map(
+      Array.isArray(tag.felica?.services_meta)
+        ? tag.felica.services_meta.map((m) => [String(m.code || '').toUpperCase(), m.raw || ''])
+        : [],
+    );
+    const uniqueSvcs = Array.from(new Set([...svcMetaMap.keys(), ...outBlocks.map((b) => b.svc)]));
+    if (uniqueSvcs.length) {
       lines.push(`Service found: ${uniqueSvcs.length}`);
       uniqueSvcs.forEach((svc, idx) => {
-        const ro = (parseInt(svc, 16) & 0x01) === 1;
-        lines.push(`Service ${String(idx).padStart(3, '0')}: | Code ${svc} | Attrib. ${svc.slice(-2)} | Public  | Random | ${ro ? 'Read Only ' : 'Read/Write'} |`);
+        const rawSvc = svcMetaMap.get(svc);
+        if (rawSvc) {
+          lines.push(`Service ${String(idx).padStart(3, '0')}: ${rawSvc}`);
+        } else {
+          const ro = (parseInt(svc, 16) & 0x01) === 1;
+          lines.push(`Service ${String(idx).padStart(3, '0')}: | Code ${svc} | Attrib. ${svc.slice(-2)} | Public  | Random | ${ro ? 'Read Only ' : 'Read/Write'} |`);
+        }
       });
+    }
+    if (outBlocks.length) {
       lines.push(`Public blocks read: ${outBlocks.length}`);
       outBlocks.forEach((b, idx) => {
         lines.push(`Block ${String(idx).padStart(4, '0')}: | Service code ${b.svc} | Block index ${String(b.idx).padStart(2, '0')} | Data: ${b.hex} |`);
@@ -3353,11 +5720,96 @@ export function exportFlipperNfc(tag) {
     if (tag.ndef_hex) lines.push(`# NDEF: ${tag.ndef_hex}`);
     return lines.join('\n') + '\n';
   }
+
+  // Flipper v4 Type 4 Tag / Mifare DESFire / Mifare Plus / ISO14443-3B/4B export
+  if (!isMfc && !isType2 && (tag.family === 'type4' || tag.family === 'desfire' || tag.family === 'iso14443_3a' || tag.family === 'iso14443_3b')) {
+    const isB = tag.protocol === 'ISO14443-B';
+    const isDf = tag.family === 'desfire' || Boolean(tag.desfire);
+    const isPlus = Boolean(tag.mifare_plus || tag.security_card?.mifare_plus);
+    const hasT4Ndef = !isDf && !isPlus && !isB && Boolean(tag.ndef_hex);
+    const devType = isB
+      ? (tag.family === 'iso14443_3b' ? 'ISO14443-3B' : 'ISO14443-4B')
+      : (tag.family === 'iso14443_3a' ? 'ISO14443-3A' : (isDf ? 'Mifare DESFire' : (isPlus ? 'Mifare Plus' : (hasT4Ndef ? 'Type 4 Tag' : (tag.chip || 'ISO14443-4A')))));
+    const lines = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      '# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)',
+      `Device type: ${devType}`,
+      `UID: ${tag.uid || '00 00 00 00'}`,
+    ];
+    if (!isB) {
+      lines.push(`ATQA: ${tag.atqa || '03 44'}`);
+      lines.push(`SAK: ${(tag.sak || '0x20').replace(/^0x/i, '')}`);
+    } else if (tag.atqb_hex) {
+      const atqb = parseHex(tag.atqb_hex);
+      if (atqb.length >= 12 && atqb[0] === 0x50) {
+        lines.push(`Application data: ${fmtHex(atqb.subarray(5, 9))}`);
+        lines.push(`Protocol info: ${fmtHex(atqb.subarray(9, 12))}`);
+      }
+    }
+    if (!isB && tag.ats_hex) {
+      const ats = parseHex(tag.ats_hex);
+      const body = (ats.length >= 2 && ats[0] === ats.length) ? ats.subarray(1) : ats;
+      if (body.length >= 1) {
+        const t0 = body[0];
+        lines.push(`T0: ${t0.toString(16).toUpperCase().padStart(2, '0')}`);
+        let pos = 1;
+        if ((t0 & 0x10) && pos < body.length) lines.push(`TA(1): ${body[pos++].toString(16).toUpperCase().padStart(2, '0')}`);
+        if ((t0 & 0x20) && pos < body.length) lines.push(`TB(1): ${body[pos++].toString(16).toUpperCase().padStart(2, '0')}`);
+        if ((t0 & 0x40) && pos < body.length) lines.push(`TC(1): ${body[pos++].toString(16).toUpperCase().padStart(2, '0')}`);
+        if (pos < body.length) lines.push(`T1...Tk: ${fmtHex(body.subarray(pos))}`);
+      }
+    }
+    if (isDf && tag.desfire) {
+      if (tag.desfire.versionHex) lines.push(`PICC Version: ${tag.desfire.versionHex}`);
+      if (typeof tag.desfire.freeMemory === 'number') lines.push(`PICC Free Memory: ${tag.desfire.freeMemory}`);
+      const pMeta = tag.desfire.flipper_picc_meta || {};
+      if (pMeta.changeKeyId !== undefined) lines.push(`PICC Change Key ID: ${pMeta.changeKeyId}`);
+      if (typeof pMeta.configChangeable === 'boolean') lines.push(`PICC Config Changeable: ${pMeta.configChangeable}`);
+      if (typeof pMeta.freeCreateDelete === 'boolean') lines.push(`PICC Free Create Delete: ${pMeta.freeCreateDelete}`);
+      if (typeof pMeta.freeDirectoryList === 'boolean') lines.push(`PICC Free Directory List: ${pMeta.freeDirectoryList}`);
+      if (typeof pMeta.keyChangeable === 'boolean') lines.push(`PICC Key Changeable: ${pMeta.keyChangeable}`);
+      if (pMeta.maxKeys !== undefined) lines.push(`PICC Max Keys: ${pMeta.maxKeys}`);
+      if (pMeta.keyVersions && typeof pMeta.keyVersions === 'object') {
+        for (const [kIdx, kVer] of Object.entries(pMeta.keyVersions)) {
+          lines.push(`PICC Key ${kIdx} Version: ${kVer}`);
+        }
+      }
+      const appsSrc = Array.isArray(tag.desfire.apps) ? tag.desfire.apps : (Array.isArray(tag.desfire.applications) ? tag.desfire.applications : []);
+      const aids = Array.isArray(tag.desfire.aids) && tag.desfire.aids.length
+        ? tag.desfire.aids
+        : appsSrc.map((a) => a.aid).filter((a) => a && a.length === 6);
+      lines.push(`Application Count: ${aids.length}`);
+      if (aids.length) {
+        const aidBytes = concatBytes(...aids.map((a) => parseHex(String(a).padStart(6, '0'))));
+        lines.push(`Application IDs: ${fmtHex(aidBytes)}`);
+      }
+      for (const app of appsSrc) {
+        if (!app || !app.aid || String(app.aid).length !== 6) continue;
+        for (const f of (app.files || [])) {
+          const dHex = f.data_hex || f.dataHex || '';
+          if (dHex) lines.push(`Application ${String(app.aid).toUpperCase()} File ${f.id} Data: ${dHex}`);
+        }
+      }
+    } else if (isPlus) {
+      const mp = tag.mifare_plus || tag.security_card?.mifare_plus;
+      if (mp?.securityLevel) lines.push(`Security Level: ${mp.securityLevel}`);
+      if (mp?.cardType) lines.push(`Card Type: ${mp.cardType}`);
+      if (mp?.memorySize) lines.push(`Memory Size: ${mp.memorySize}`);
+    } else if (hasT4Ndef) {
+      const nb = parseHex(tag.ndef_hex);
+      lines.push(`NDEF Data Size: ${nb.length}`);
+      lines.push(`NDEF Data: ${fmtHex(nb)}`);
+    }
+    if (tag.ndef_hex && !hasT4Ndef) lines.push(`# NDEF: ${tag.ndef_hex}`);
+    return lines.join('\n') + '\n';
+  }
+
   const deviceType = isMfc ? 'Mifare Classic' : (isType2 ? 'NTAG/Ultralight' : (tag.chip || 'ISO14443-4'));
   const lines = [
     'Filetype: Flipper NFC device',
     'Version: 3',
-    `# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)`,
+    '# Exported by Field532 (Adam Risi <ajrisi@gmail.com>)',
     `Device type: ${deviceType}`,
     `UID: ${tag.uid || '00 00 00 00'}`,
     `ATQA: ${tag.atqa || '00 44'}`,
@@ -3368,36 +5820,64 @@ export function exportFlipperNfc(tag) {
     lines.push('Data format version: 2');
     if (tag.signature) lines.push(`Signature: ${tag.signature}`);
     if (tag.version_hex) lines.push(`Mifare version: ${tag.version_hex}`);
-    if (tag.counter !== null && tag.counter !== undefined) lines.push(`Counter 0: ${tag.counter}`);
+    if (Array.isArray(tag.ev1_counters) && tag.ev1_counters.length) {
+      for (const c of tag.ev1_counters) {
+        if (c && typeof c.index === 'number') {
+          if (c.value !== null && c.value !== undefined) lines.push(`Counter ${c.index}: ${c.value}`);
+          if (c.tearing) lines.push(`Tearing ${c.index}: ${String(c.tearing).replace(/^0x/i, '').toUpperCase().padStart(2, '0')}`);
+        }
+      }
+    } else if (tag.counter !== null && tag.counter !== undefined) {
+      lines.push(`Counter 0: ${tag.counter}`);
+    }
+    if (typeof tag.failed_auth_attempts === 'number') {
+      lines.push(`Failed authentication attempts: ${tag.failed_auth_attempts}`);
+    }
+    const readCount = tag.pages.filter((p) => p && p.hex && !p.hex.includes('--')).length;
     lines.push(`Pages total: ${tag.pages.length}`);
-    lines.push(`Pages read: ${tag.pages.length}`);
-    for (const p of tag.pages) lines.push(`Page ${p.page}: ${p.hex}`);
+    lines.push(`Pages read: ${readCount}`);
+    for (const p of tag.pages) {
+      const pageOut = (!p.hex || p.hex.includes('--')) ? '?? ?? ?? ??' : (p.masked_hex || p.hex);
+      lines.push(`Page ${p.page}: ${pageOut}`);
+    }
   } else if (isMfc) {
-    const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
-    const isMini = !is4k && ((tag.chip || '').includes('Mini') || tag.sectors.length === 5);
-    lines.push(`Mifare Classic type: ${is4k ? '4K' : (isMini ? 'MINI' : '1K')}`);
+    const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 32;
+    const is2k = !is4k && ((tag.chip || '').includes('2K') || tag.sectors.length === 32);
+    const isMini = !is4k && !is2k && ((tag.chip || '').includes('Mini') || tag.sectors.length === 5);
+    lines.push(`Mifare Classic type: ${is4k ? '4K' : (is2k ? '2K' : (isMini ? 'MINI' : '1K'))}`);
     lines.push('Data format version: 2');
     const unknownBlk = '?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??';
+    const blkByIndex = new Map();
+    for (const s of tag.sectors) {
+      for (const b of (s.blocks || [])) blkByIndex.set(b.block, { s, b });
+    }
     for (const s of tag.sectors) {
       const firstBlk = s.sector < 32 ? s.sector * 4 : 128 + (s.sector - 32) * 16;
       const blkCount = s.sector < 32 ? 4 : 16;
-      if (s.blocks && s.blocks.length) {
-        for (const b of s.blocks) {
-          let hexOut = b.hex;
-          if (b.is_trailer && b.hex) {
-            const b16 = new Uint8Array(parseHex(b.hex).slice(0, 16));
+      for (let i = 0; i < blkCount; i++) {
+        const blkIdx = firstBlk + i;
+        const found = blkByIndex.get(blkIdx);
+        if (!found) {
+          lines.push(`Block ${blkIdx}: ${unknownBlk}`);
+          continue;
+        }
+        const { b } = found;
+        let hexOut = b.masked_hex || b.hex || unknownBlk;
+        if (b.is_trailer && (b.masked_hex || b.hex)) {
+          const toks = (b.masked_hex || b.hex).trim().split(/\s+/);
+          if (toks.length === 16) {
             if (s.key_a && (s.key_type || 'A') === 'A' && /^[0-9A-F]{12}$/i.test(s.key_a)) {
-              b16.set(parseHex(s.key_a), 0);
+              const kaBytes = parseHex(s.key_a);
+              for (let ki = 0; ki < 6; ki++) toks[ki] = kaBytes[ki].toString(16).toUpperCase().padStart(2, '0');
             }
             if (s.key_b && /^[0-9A-F]{12}$/i.test(s.key_b)) {
-              b16.set(parseHex(s.key_b), 10);
+              const kbBytes = parseHex(s.key_b);
+              for (let ki = 0; ki < 6; ki++) toks[10 + ki] = kbBytes[ki].toString(16).toUpperCase().padStart(2, '0');
             }
-            hexOut = fmtHex(b16);
+            hexOut = toks.join(' ');
           }
-          lines.push(`Block ${b.block}: ${hexOut}`);
         }
-      } else {
-        for (let i = 0; i < blkCount; i++) lines.push(`Block ${firstBlk + i}: ${unknownBlk}`);
+        lines.push(`Block ${blkIdx}: ${hexOut}`);
       }
     }
   } else if (tag.ndef_hex) {
@@ -3406,26 +5886,228 @@ export function exportFlipperNfc(tag) {
   return lines.join('\n') + '\n';
 }
 
+/**
+ * Import Flipper Picopass (.picopass) dumps into a full Field532 tag object
+ * with 8-byte blocks mapped for Memory Explorer inspection.
+ */
+export function importPicopass(text) {
+  let filetype = '';
+  let credentialBytes = null;
+  const blockMap = new Map();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (line.startsWith('Filetype:')) {
+      filetype = line.slice(9).trim();
+    } else if (line.startsWith('Credential:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(11), { allowUnknown: true });
+      if (hasKnownByte && bytes.length) credentialBytes = bytes;
+    } else if (line.startsWith('Block ')) {
+      const m = line.match(/^Block\s+(\d+):\s*(.+)$/);
+      if (m) {
+        const idx = Number(m[1]);
+        const { bytes, hasKnownByte } = parseFlipperHexTokens(m[2], { allowUnknown: true });
+        if (hasKnownByte && bytes.length === 8) blockMap.set(idx, bytes);
+      }
+    }
+  }
+  if (filetype && filetype.toLowerCase() !== 'flipper picopass device') {
+    throw new Error(`Unsupported Picopass file type "${filetype}" (expected "Flipper Picopass device")`);
+  }
+  if (!blockMap.size && !credentialBytes) {
+    throw new Error('Invalid or empty Flipper .picopass dump');
+  }
+  return _buildPicopassTag({ credentialBytes, blockMap });
+}
+
+/**
+ * Import MifareClassicTool (.mct) sector dumps (+Sector: N) and Proxmark3 (.eml)
+ * plain-hex block/page emulator dumps (Mini/1K/2K/4K 16-byte blocks or 4-byte Type 2/ST25TB pages).
+ */
+export function importMctOrEml(text, filename = '') {
+  const rawText = String(text || '');
+  const hasMctHeader = /^\+Sector:\s*\d+/m.test(rawText);
+
+  if (hasMctHeader) {
+    const secRawMap = new Map();
+    let curSec = -1;
+    for (const rawLine of rawText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const mSec = line.match(/^\+Sector:\s*(\d+)/i);
+      if (mSec) {
+        curSec = Number(mSec[1]);
+        if (!secRawMap.has(curSec)) secRawMap.set(curSec, []);
+        continue;
+      }
+      if (curSec >= 0 && /^[0-9a-fA-F\-?*]{32}$/.test(line.replace(/\s+/g, ''))) {
+        secRawMap.get(curSec).push(line.replace(/\s+/g, ''));
+      }
+    }
+    if (!secRawMap.size) throw new Error('Invalid or empty MifareClassicTool (.mct) dump');
+    const maxSec = Math.max(...secRawMap.keys());
+    const is4k = maxSec >= 32;
+    const is2k = !is4k && maxSec >= 16;
+    const isMini = maxSec < 5 && secRawMap.size <= 5 && maxSec === 4;
+    const totalSectors = is4k ? 40 : (is2k ? 32 : (isMini ? 5 : 16));
+    const sectors = [];
+    const ndefChunks = [];
+    let b0Bytes = null;
+
+    for (let sec = 0; sec < totalSectors; sec++) {
+      const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
+      const blkCount = sec < 32 ? 4 : 16;
+      const rawLines = secRawMap.get(sec) || [];
+      const blocks = [];
+      let keyA = '';
+      let keyB = '';
+      for (let b = 0; b < Math.min(blkCount, rawLines.length); b++) {
+        const line32 = rawLines[b];
+        const allUnknown = /^[\-?*]+$/.test(line32);
+        if (allUnknown) continue;
+        const cleanHex = line32.replace(/[\-?*]/g, '0');
+        const b16 = parseHex(cleanHex);
+        const blk = firstBlk + b;
+        const isTrailer = b === blkCount - 1;
+        if (blk === 0) b0Bytes = b16;
+        if (isTrailer) {
+          if (!/[\-?*]/.test(line32.slice(0, 12))) {
+            const ka = line32.slice(0, 12).toUpperCase();
+            if (ka !== '000000000000') keyA = ka;
+          }
+          if (!/[\-?*]/.test(line32.slice(20, 32))) {
+            keyB = line32.slice(20, 32).toUpperCase();
+          }
+        } else if (sec >= 1 && !((is4k || is2k) && sec === 16)) {
+          ndefChunks.push(b16);
+        }
+        let maskedHex = '';
+        if (/[\-?*]/.test(line32)) {
+          const toks = [];
+          for (let bi = 0; bi < 16; bi++) {
+            const pair = line32.slice(bi * 2, bi * 2 + 2);
+            toks.push(/[\-?*]/.test(pair) ? '??' : pair.toUpperCase());
+          }
+          maskedHex = toks.join(' ');
+        }
+        blocks.push({
+          block: blk,
+          hex: fmtHex(b16),
+          ...(maskedHex ? { masked_hex: maskedHex } : {}),
+          ascii: bytesToPrintableAscii(b16),
+          is_trailer: isTrailer,
+          value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
+        });
+      }
+      const secEntry = {
+        sector: sec,
+        authed: blocks.length > 0,
+        key_a: keyA,
+        key_type: (!keyA && keyB) ? 'B' : 'A',
+        blocks,
+      };
+      if (keyB) secEntry.key_b = keyB;
+      sectors.push(secEntry);
+    }
+    const uidBytes = b0Bytes ? b0Bytes.subarray(0, 4) : new Uint8Array(4);
+    const sakByte = b0Bytes ? b0Bytes[5] : (is4k ? 0x18 : (isMini ? 0x09 : 0x08));
+    const atqaBytes = b0Bytes ? new Uint8Array([b0Bytes[7], b0Bytes[6]]) : new Uint8Array([0x00, is4k ? 0x02 : 0x04]);
+    const ndef = ndefChunks.length ? unwrapNdefTlv(concatBytes(...ndefChunks)) : new Uint8Array(0);
+    const chipName = is4k
+      ? 'MIFARE Classic 4K'
+      : (is2k ? 'MIFARE Classic 2K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'));
+    const tag = {
+      protocol: 'ISO14443-A',
+      chip: chipName,
+      family: 'mifare_classic',
+      uid: fmtHex(uidBytes),
+      uid_compact: fmtHexCompact(uidBytes),
+      atqa: fmtHex(atqaBytes),
+      sak: `0x${sakByte.toString(16).toUpperCase().padStart(2, '0')}`,
+      user_bytes: is4k ? 3440 : (is2k ? 1520 : (isMini ? 192 : 752)),
+      used_bytes: ndef.length,
+      writable: true,
+      locked: false,
+      password_protected: false,
+      cc_hex: '',
+      ndef_hex: fmtHex(ndef),
+      records: ndef.length ? decodeRecords(ndef) : [],
+      pages: [],
+      sectors,
+      mifare: null,
+      desfire: null,
+      emv: null,
+      timestamp: new Date().toISOString(),
+    };
+    tag.mifare = analyzeMifareClassic(tag);
+    attachProprietaryAndFilament(tag);
+    tag.credentials = extractTagCredentials(tag);
+    return _finalizeCanonicalTag(tag);
+  }
+
+  // Proxmark3 .eml (plain hex rows: 32 hex chars = 16B MIFARE blocks, 8 hex chars = 4B Type 2 / ST25TB pages)
+  const hexRows = [];
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const clean = rawLine.split('#')[0].trim().replace(/\s+/g, '');
+    if (!clean) continue;
+    if (/^[0-9a-fA-F\-?*]+$/.test(clean) && clean.length % 2 === 0) {
+      hexRows.push(clean.replace(/[\-?*]/g, '0'));
+    }
+  }
+  if (!hexRows.length) throw new Error('Invalid or empty .eml/.mct dump');
+  const chunks = hexRows.map((r) => parseHex(r));
+  return importRawBinary(concatBytes(...chunks), filename || 'imported.bin');
+}
+
 export function importFlipperNfc(text) {
+  const rawStr = String(text || '');
+  if (/^Filetype:\s*Flipper Picopass device/im.test(rawStr)) {
+    return importPicopass(rawStr);
+  }
+  if (/^\+Sector:\s*\d+/m.test(rawStr)) {
+    return importMctOrEml(rawStr);
+  }
+
   const rawPages = [];
   const blockMap = new Map();
+  const st25tbBlocks = new Map();
+  let st25tbType = '';
+  let st25tbOtpBytes = null;
   const felicaBlocks = [];
   const felicaServices = {};
   const felicaSystemCodes = [];
+  const felicaSystemsDetail = [];
+  const felicaAreas = [];
+  const felicaServicesMeta = [];
+  let felicaFmtVer = null;
   let filetype = '', hasDeviceType = false;
   let chip = 'NTAG215', ntagSubType = '', uid = '', atqa = '00 44', sak = '0x00', mfcType = '', commentNdef = '';
-  let flpSigHex = '', flpVerHex = '', flpCounter = null;
+  let flpSigHex = '', flpVerHex = '', flpCounter = null, flpFailedAuthAttempts = null;
+  const ev1CountersMap = new Map();
   let felicaIdm = '', felicaPmm = '', felicaIcType = '';
-  let iso15DataBytes = null, iso15SecurityBytes = null, iso15BlockSize = 4;
+  let iso15DataBytes = null, iso15SecurityBytes = null, iso15BlockSize = 4, iso15BlockCountDeclared = null;
+  let iso15Dsfid = '', iso15Afi = '', iso15IcRef = '', iso15LockDsfid = null, iso15LockAfi = null;
+  let slixCapabilities = '', slixPrivacyMode = null, slixProtPtr = '', slixProtCond = '', slixLockEas = null, slixLockPpl = null;
+  const slixPasswords = {};
+  let atsT0 = null, atsTa1 = null, atsTb1 = null, atsTc1 = null, atsTkBytes = new Uint8Array(0);
+  let typeBAppData = null, typeBProtoInfo = null;
+  let t4NdefDataSize = 0, t4NdefDataBytes = null;
+  let dfPiccVerBytes = null, dfFreeMem = null, dfAppIdsBytes = null, dfChangeKeyId = null, dfMaxKeys = null;
+  let dfCfgChangeable = null, dfFreeCreateDelete = null, dfFreeDirList = null, dfKeyChangeable = null;
+  const dfPiccKeyVersions = {};
+  const dfAppFileData = [];
+  let mpSecLevel = '', mpCardType = '', mpMemSize = '';
   let nonCommentLines = 0, candidateKeyLines = 0;
 
-  for (const rawLine of String(text || '').split(/\r?\n/)) {
+  for (const rawLine of rawStr.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
     if (line.startsWith('# NDEF:')) { commentNdef = line.slice(7).trim(); continue; }
     if (line.startsWith('#')) continue;
     nonCommentLines++;
-    if (/^[0-9a-fA-F]{12}$/.test(line) || /^[0-9a-fA-F]{32}$/.test(line)) candidateKeyLines++;
+    if (/^[0-9a-fA-F]{8}$/.test(line) || /^[0-9a-fA-F]{12}$/.test(line) || /^[0-9a-fA-F]{16}$/.test(line) || /^[0-9a-fA-F]{32}$/.test(line)) {
+      candidateKeyLines++;
+    }
 
     if (line.startsWith('Filetype:')) {
       filetype = line.slice(9).trim();
@@ -3436,6 +6118,11 @@ export function importFlipperNfc(text) {
       ntagSubType = line.slice(21).trim();
     } else if (line.startsWith('Mifare Classic type:')) {
       mfcType = line.slice(20).trim();
+    } else if (line.startsWith('ST25TB Type:')) {
+      st25tbType = line.slice(12).trim();
+    } else if (line.startsWith('System OTP Block:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(17), { allowUnknown: true });
+      if (hasKnownByte && bytes.length === 4) st25tbOtpBytes = bytes;
     } else if (line.startsWith('UID:')) {
       const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(4), { allowUnknown: true });
       uid = hasKnownByte ? fmtHex(bytes) : '';
@@ -3445,15 +6132,103 @@ export function importFlipperNfc(text) {
     } else if (line.startsWith('SAK:')) {
       const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(4), { allowUnknown: true });
       if (hasKnownByte && bytes.length) sak = `0x${bytes[0].toString(16).toUpperCase().padStart(2, '0')}`;
+    } else if (line.startsWith('T0:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(3));
+      if (hasKnownByte && bytes.length) atsT0 = bytes[0];
+    } else if (line.startsWith('TA(1):')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(6));
+      if (hasKnownByte && bytes.length) atsTa1 = bytes[0];
+    } else if (line.startsWith('TB(1):')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(6));
+      if (hasKnownByte && bytes.length) atsTb1 = bytes[0];
+    } else if (line.startsWith('TC(1):')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(6));
+      if (hasKnownByte && bytes.length) atsTc1 = bytes[0];
+    } else if (line.startsWith('T1...Tk:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(8), { allowUnknown: true });
+      if (hasKnownByte && bytes.length) atsTkBytes = bytes;
+    } else if (line.startsWith('Application data:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(17), { allowUnknown: true });
+      if (hasKnownByte && bytes.length === 4) typeBAppData = bytes;
+    } else if (line.startsWith('Protocol info:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(14), { allowUnknown: true });
+      if (hasKnownByte && bytes.length === 3) typeBProtoInfo = bytes;
+    } else if (line.startsWith('NDEF Data Size:')) {
+      const sz = Number(line.slice(15).trim());
+      if (Number.isFinite(sz) && sz >= 0) t4NdefDataSize = sz;
+    } else if (line.startsWith('NDEF Data:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(10), { allowUnknown: true });
+      if (hasKnownByte && bytes.length) t4NdefDataBytes = bytes;
+    } else if (line.startsWith('PICC Version:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(13), { allowUnknown: true });
+      if (hasKnownByte && bytes.length) dfPiccVerBytes = bytes;
+    } else if (line.startsWith('PICC Free Memory:')) {
+      const fm = Number(line.slice(17).trim());
+      if (Number.isFinite(fm)) dfFreeMem = fm;
+    } else if (line.startsWith('PICC Change Key ID:')) {
+      dfChangeKeyId = line.slice(19).trim();
+    } else if (line.startsWith('PICC Config Changeable:')) {
+      dfCfgChangeable = line.slice(23).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('PICC Free Create Delete:')) {
+      dfFreeCreateDelete = line.slice(24).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('PICC Free Directory List:')) {
+      dfFreeDirList = line.slice(25).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('PICC Key Changeable:')) {
+      dfKeyChangeable = line.slice(20).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('PICC Max Keys:')) {
+      dfMaxKeys = line.slice(14).trim();
+    } else if (/^PICC\s+Key\s+\d+\s+Version:/i.test(line)) {
+      const mKv = line.match(/^PICC\s+Key\s+(\d+)\s+Version:\s*(.+)$/i);
+      if (mKv) dfPiccKeyVersions[mKv[1]] = mKv[2].trim();
+    } else if (line.startsWith('Data format version:')) {
+      const fv = Number(line.slice(20).trim());
+      if (Number.isFinite(fv)) felicaFmtVer = fv;
+    } else if (line.startsWith('Failed authentication attempts:')) {
+      const fa = Number(line.slice(31).trim());
+      if (Number.isFinite(fa)) flpFailedAuthAttempts = fa;
+    } else if (line.startsWith('Application IDs:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(16), { allowUnknown: true });
+      if (hasKnownByte && bytes.length) dfAppIdsBytes = bytes;
+    } else if (/^Application\s+[0-9a-fA-F]{6}\s+File\s+[0-9a-fA-F]+(?:\s+Data)?:/i.test(line)) {
+      const mAf = line.match(/^Application\s+([0-9a-fA-F]{6})\s+File\s+([0-9a-fA-F]+)(?:\s+Data)?:\s*(.+)$/i);
+      if (mAf) {
+        const { bytes, hasKnownByte } = parseFlipperHexTokens(mAf[3], { allowUnknown: true });
+        if (hasKnownByte && bytes.length) {
+          dfAppFileData.push({ aid: mAf[1].toUpperCase(), fileId: /^[0-9]+$/.test(mAf[2]) ? Number(mAf[2]) : parseInt(mAf[2], 16), bytes });
+        }
+      }
+    } else if (line.startsWith('Security Level:')) {
+      mpSecLevel = line.slice(15).trim();
+    } else if (line.startsWith('Card Type:')) {
+      mpCardType = line.slice(10).trim();
+    } else if (line.startsWith('Memory Size:')) {
+      mpMemSize = line.slice(12).trim();
     } else if (line.startsWith('Signature:')) {
       const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(10), { allowUnknown: true });
       if (hasKnownByte && bytes.length) flpSigHex = fmtHex(bytes);
     } else if (line.startsWith('Mifare version:')) {
       const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(15), { allowUnknown: true });
       if (hasKnownByte && bytes.length) flpVerHex = fmtHex(bytes);
-    } else if (line.startsWith('Counter 0:')) {
-      const cNum = Number(line.slice(10).trim());
-      if (Number.isFinite(cNum)) flpCounter = cNum;
+    } else if (/^Counter\s+([0-2]):/i.test(line)) {
+      const mCnt = line.match(/^Counter\s+([0-2]):\s*(\d+)/i);
+      if (mCnt) {
+        const idx = Number(mCnt[1]);
+        const cNum = Number(mCnt[2]);
+        if (idx === 0 && Number.isFinite(cNum)) flpCounter = cNum;
+        const cur = ev1CountersMap.get(idx) || { index: idx, value: null, tearing: null, validFlag: false };
+        cur.value = cNum;
+        ev1CountersMap.set(idx, cur);
+      }
+    } else if (/^Tearing\s+([0-2]):/i.test(line)) {
+      const mTear = line.match(/^Tearing\s+([0-2]):\s*([0-9a-fA-F]{1,2})/i);
+      if (mTear) {
+        const idx = Number(mTear[1]);
+        const tHex = `0x${mTear[2].toUpperCase().padStart(2, '0')}`;
+        const cur = ev1CountersMap.get(idx) || { index: idx, value: 0, tearing: null, validFlag: false };
+        cur.tearing = tHex;
+        cur.validFlag = tHex === '0xBD';
+        ev1CountersMap.set(idx, cur);
+      }
     } else if (line.startsWith('Manufacture id:')) {
       const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(15), { allowUnknown: true });
       if (hasKnownByte && bytes.length) felicaIdm = fmtHex(bytes);
@@ -3463,17 +6238,36 @@ export function importFlipperNfc(text) {
     } else if (line.startsWith('IC Type:')) {
       felicaIcType = line.slice(8).trim();
     } else if (/^System\s+\d+:/i.test(line)) {
-      const mSys = line.match(/^System\s+\d+:\s*([0-9a-fA-F]{4})\b/);
+      const mSys = line.match(/^System\s+\d+:\s*(([0-9a-fA-F]{4}).*)$/);
       if (mSys) {
-        const sc = mSys[1].toUpperCase();
+        const sc = mSys[2].toUpperCase();
         if (!felicaSystemCodes.includes(sc)) felicaSystemCodes.push(sc);
+        felicaSystemsDetail.push({ code: sc, raw: mSys[1].trim() });
       }
+    } else if (/^Area\s+\d+:/i.test(line)) {
+      const mArea = line.match(/^Area\s+\d+:\s*(.+)$/);
+      if (mArea) felicaAreas.push(mArea[1].trim());
     } else if (/^Service\s+\d+:/i.test(line)) {
-      const mSvc = line.match(/Code\s+([0-9a-fA-F]{4})\b/i);
-      if (mSvc) {
-        const code = mSvc[1].toUpperCase();
+      const mSvc = line.match(/^Service\s+\d+:\s*(.*)$/i);
+      const mCode = line.match(/Code\s+([0-9a-fA-F]{4})\b/i);
+      if (mCode) {
+        const code = mCode[1].toUpperCase();
         if (!felicaServices[code]) felicaServices[code] = [];
+        if (mSvc) felicaServicesMeta.push({ code, raw: mSvc[1].trim() });
       }
+    } else if (line.startsWith('DSFID:')) {
+      iso15Dsfid = line.slice(6).trim().toUpperCase();
+    } else if (line.startsWith('AFI:')) {
+      iso15Afi = line.slice(4).trim().toUpperCase();
+    } else if (line.startsWith('IC Reference:')) {
+      iso15IcRef = line.slice(13).trim().toUpperCase();
+    } else if (line.startsWith('Lock DSFID:')) {
+      iso15LockDsfid = line.slice(11).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('Lock AFI:')) {
+      iso15LockAfi = line.slice(9).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('Block Count:')) {
+      const parsedCnt = Number(line.slice(12).trim());
+      if (Number.isFinite(parsedCnt) && parsedCnt >= 0) iso15BlockCountDeclared = parsedCnt;
     } else if (line.startsWith('Block Size:')) {
       const parsedSz = parseInt(line.slice(11).trim(), 16);
       if (Number.isFinite(parsedSz) && parsedSz > 0) iso15BlockSize = parsedSz;
@@ -3483,15 +6277,46 @@ export function importFlipperNfc(text) {
     } else if (line.startsWith('Security Status:')) {
       const { bytes } = parseFlipperHexTokens(line.slice(16), { allowUnknown: true });
       if (bytes.length) iso15SecurityBytes = bytes;
+    } else if (line.startsWith('Capabilities:')) {
+      slixCapabilities = line.slice(13).trim();
+    } else if (line.startsWith('Password Read:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(14));
+      if (hasKnownByte && bytes.length) slixPasswords.read = fmtHex(bytes);
+    } else if (line.startsWith('Password Write:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(15));
+      if (hasKnownByte && bytes.length) slixPasswords.write = fmtHex(bytes);
+    } else if (line.startsWith('Password Privacy:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(17));
+      if (hasKnownByte && bytes.length) slixPasswords.privacy = fmtHex(bytes);
+    } else if (line.startsWith('Password Destroy:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(17));
+      if (hasKnownByte && bytes.length) slixPasswords.destroy = fmtHex(bytes);
+    } else if (line.startsWith('Password EAS:')) {
+      const { bytes, hasKnownByte } = parseFlipperHexTokens(line.slice(13));
+      if (hasKnownByte && bytes.length) slixPasswords.eas = fmtHex(bytes);
+    } else if (line.startsWith('Privacy Mode:')) {
+      slixPrivacyMode = line.slice(13).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('Protection Pointer:')) {
+      slixProtPtr = line.slice(19).trim();
+    } else if (line.startsWith('Protection Condition:')) {
+      slixProtCond = line.slice(21).trim().toUpperCase();
+    } else if (line.startsWith('Lock EAS:')) {
+      slixLockEas = line.slice(9).trim().toLowerCase() === 'true';
+    } else if (line.startsWith('Lock PPL:')) {
+      slixLockPpl = line.slice(9).trim().toLowerCase() === 'true';
     } else if (line.startsWith('Page ')) {
       const m = line.match(/^Page\s+(\d+):\s*(.+)$/);
       if (m) {
         const page = Number(m[1]);
-        const { bytes, hasKnownByte } = parseFlipperHexTokens(m[2], { allowUnknown: true });
+        const { bytes, knownMask, hasKnownByte } = parseFlipperHexTokens(m[2], { allowUnknown: true });
         if (bytes.length) {
           const hex = hasKnownByte ? fmtHex(bytes) : Array.from({ length: bytes.length }, () => '--').join(' ');
+          const hasPartialUnknown = hasKnownByte && knownMask.some((flag) => flag === 0);
+          const maskedHex = hasPartialUnknown
+            ? Array.from(bytes, (bv, bi) => (knownMask[bi] ? bv.toString(16).toUpperCase().padStart(2, '0') : '??')).join(' ')
+            : '';
           const ascii = hasKnownByte ? bytesToPrintableAscii(bytes) : '.'.repeat(bytes.length);
-          rawPages.push({ page, hex, ascii });
+          rawPages.push({ page, hex, ...(maskedHex ? { masked_hex: maskedHex } : {}), ascii });
         }
       }
     } else if (line.startsWith('Block ')) {
@@ -3513,16 +6338,26 @@ export function importFlipperNfc(text) {
         if (!hasKnownByte || bytes.length < 16) continue;
         // Flipper FeliCa Data format v1 prepends 2 status flag bytes (SF1, SF2) before the 16-byte block payload
         const blk16 = bytes.length === 18 ? bytes.slice(2, 18) : bytes.slice(0, 16);
+        const sfHex = bytes.length === 18 && (bytes[0] !== 0 || bytes[1] !== 0) ? fmtHex(bytes.slice(0, 2)) : '';
         const entry = {
           block: blkIdx,
           service: svcCode,
           bytes: blk16,
           hex: fmtHex(blk16),
           ascii: bytesToPrintableAscii(blk16),
+          ...(sfHex ? { sf1_sf2_hex: sfHex } : {}),
         };
         felicaBlocks.push(entry);
         if (!felicaServices[svcCode]) felicaServices[svcCode] = [];
-        felicaServices[svcCode].push({ block: entry.block, hex: entry.hex, ascii: entry.ascii });
+        felicaServices[svcCode].push({
+          block: entry.block,
+          hex: entry.hex,
+          ascii: entry.ascii,
+          ...(sfHex ? { sf1_sf2_hex: sfHex } : {}),
+        });
+      } else if (chip.toLowerCase() === 'st25tb' || st25tbType) {
+        const { bytes, hasKnownByte } = parseFlipperHexTokens(rhs, { allowUnknown: true });
+        if (hasKnownByte && bytes.length === 4) st25tbBlocks.set(rawIdx, bytes);
       } else {
         const { bytes, knownMask, hasKnownByte } = parseFlipperHexTokens(rhs, { allowUnknown: true });
         if (hasKnownByte && bytes.length >= 16) {
@@ -3530,6 +6365,8 @@ export function importFlipperNfc(text) {
             bytes: bytes.slice(0, 16),
             knownMask: knownMask.slice(0, 16),
           });
+        } else if (hasKnownByte && bytes.length === 4) {
+          st25tbBlocks.set(rawIdx, bytes);
         }
       }
     }
@@ -3539,17 +6376,50 @@ export function importFlipperNfc(text) {
     throw new Error(`Unsupported Flipper file type "${filetype}" (expected "Flipper NFC device")`);
   }
   const hasAnyTagContent = Boolean(
-    hasDeviceType || uid || rawPages.length || blockMap.size || felicaBlocks.length || iso15DataBytes || commentNdef,
+    hasDeviceType || uid || rawPages.length || blockMap.size || st25tbBlocks.size
+    || felicaBlocks.length || iso15DataBytes || t4NdefDataBytes || dfPiccVerBytes || commentNdef,
   );
   if (!filetype && !hasAnyTagContent) {
-    if (candidateKeyLines > 0 && candidateKeyLines === nonCommentLines) {
+    if (candidateKeyLines > 0 && candidateKeyLines >= Math.max(1, nonCommentLines - 1)) {
       throw new Error('NFC key dictionary file detected — import it via Key Dictionary instead of Import Tag');
     }
     throw new Error('Invalid or empty Flipper .nfc tag dump');
   }
 
+  // Reconstruct ISO 14443-4A ATS hex when T0 / TA(1) / TB(1) / TC(1) / T1...Tk are present
+  let reconstructedAtsHex = '';
+  if (atsT0 !== null) {
+    const body = [atsT0];
+    if (atsTa1 !== null) body.push(atsTa1);
+    if (atsTb1 !== null) body.push(atsTb1);
+    if (atsTc1 !== null) body.push(atsTc1);
+    for (const b of atsTkBytes) body.push(b);
+    const tl = body.length + 1;
+    reconstructedAtsHex = fmtHex(new Uint8Array([tl, ...body]));
+  }
+
+  // Reconstruct 12-byte ISO 14443-3B ATQB (0x50 || PUPI[4] || AppData[4] || ProtoInfo[3])
+  let reconstructedAtqbHex = '';
+  const flpUidBytes = uid ? parseFlipperHexTokens(uid, { allowUnknown: true }).bytes : new Uint8Array(0);
+  if (typeBAppData && typeBProtoInfo) {
+    const pupi4 = flpUidBytes.length >= 4 ? flpUidBytes.subarray(0, 4) : new Uint8Array(4);
+    reconstructedAtqbHex = fmtHex(concatBytes(new Uint8Array([0x50]), pupi4, typeBAppData, typeBProtoInfo));
+  }
+
+  const chipLower = chip.toLowerCase();
+
+  // 0. Flipper Zero v4 ST25TB (ISO 14443-2B SRx / ST25TB512 / SRIX4K)
+  if (chipLower === 'st25tb' || st25tbType || (st25tbBlocks.size > 0 && !rawPages.length && !blockMap.size)) {
+    return _buildSt25tbTag({
+      uidBytes: flpUidBytes,
+      subtype: st25tbType,
+      blockMap: st25tbBlocks,
+      otpBytes: st25tbOtpBytes,
+    });
+  }
+
   // 1. Flipper Zero FeliCa (Type 3) dumps (Data format v1 18-byte blocks & v2/v3/v4 service/pipe tables)
-  if (chip.toLowerCase() === 'felica' || felicaBlocks.length > 0) {
+  if (chipLower === 'felica' || felicaBlocks.length > 0) {
     const idmHex = felicaIdm || uid || '';
     const sysCodes = felicaSystemCodes.length ? felicaSystemCodes : [];
     const primarySvc = felicaServices['000B'] ? '000B' : (Object.keys(felicaServices)[0] || '000B');
@@ -3603,13 +6473,17 @@ export function importFlipperNfc(text) {
         pmm: felicaPmm,
         polling_system_code: sysCodes[0] || '',
         system_codes: sysCodes,
+        ...(felicaFmtVer !== null ? { format_version: felicaFmtVer } : {}),
+        ...(felicaSystemsDetail.length ? { systems_detail: felicaSystemsDetail } : {}),
+        ...(felicaAreas.length ? { areas: felicaAreas } : {}),
+        ...(felicaServicesMeta.length ? { services_meta: felicaServicesMeta } : {}),
         attribute_block_hex: t3Decoded ? t3Decoded.aibHex : '',
         ndef_blocks: t3Decoded ? t3Decoded.ndefBlocks : [],
         services: felicaServices,
         last_service_result: displayBlocks.length ? {
           idm: idmHex,
           service: primarySvc,
-          systemCodes: sysCodes.length ? sysCodes : undefined,
+          ...(sysCodes.length ? { systemCodes: sysCodes } : {}),
           blocks: displayBlocks,
         } : null,
       },
@@ -3622,15 +6496,17 @@ export function importFlipperNfc(text) {
     };
     attachProprietaryAndFilament(felicaTag);
     felicaTag.credentials = extractTagCredentials(felicaTag);
-    return felicaTag;
+    return _finalizeCanonicalTag(felicaTag);
   }
 
-  // 2. Flipper Zero MIFARE Classic (Mini / 1K / 4K) dumps (including single-nibble tokens & partial '??' trailers)
-  if (blockMap.size > 0 || chip.toLowerCase() === 'mifare classic') {
+  // 2. Flipper Zero MIFARE Classic (Mini / 1K / 2K / 4K) dumps (including single-nibble tokens & partial '??' trailers)
+  if (blockMap.size > 0 || chipLower === 'mifare classic') {
     const maxBlk = blockMap.size > 0 ? Math.max(...blockMap.keys()) : 0;
-    const is4k = mfcType.toUpperCase() === '4K' || blockMap.size > 64 || maxBlk >= 64;
-    const isMini = !is4k && (mfcType.toUpperCase() === 'MINI' || (blockMap.size === 20 && maxBlk === 19));
-    const totalSectors = is4k ? 40 : (isMini ? 5 : 16);
+    const mfcUp = mfcType.toUpperCase();
+    const is4k = mfcUp === '4K' || blockMap.size > 128 || maxBlk >= 128;
+    const is2k = !is4k && (mfcUp === '2K' || blockMap.size > 64 || maxBlk >= 64);
+    const isMini = !is4k && !is2k && (mfcUp === 'MINI' || (blockMap.size === 20 && maxBlk === 19));
+    const totalSectors = is4k ? 40 : (is2k ? 32 : (isMini ? 5 : 16));
     const sectors = [];
     const ndefChunks = [];
     for (let sec = 0; sec < totalSectors; sec++) {
@@ -3655,14 +6531,19 @@ export function importFlipperNfc(text) {
             inferredKeyB = fmtHexCompact(b16.slice(10, 16));
           }
         }
+        const hasPartialUnknown = knownMask.some((flag) => flag === 0);
+        const maskedHex = hasPartialUnknown
+          ? Array.from(b16, (bv, bi) => (knownMask[bi] ? bv.toString(16).toUpperCase().padStart(2, '0') : '??')).join(' ')
+          : '';
         blocks.push({
           block: blk,
           hex: fmtHex(b16),
+          ...(maskedHex ? { masked_hex: maskedHex } : {}),
           ascii: bytesToPrintableAscii(b16),
           is_trailer: isTrailer,
           value_block: !isTrailer && blk > 0 ? decodeValueBlock(b16) : null,
         });
-        if (sec >= 1 && !(is4k && sec === 16) && !isTrailer) ndefChunks.push(b16);
+        if (sec >= 1 && !((is4k || is2k) && sec === 16) && !isTrailer) ndefChunks.push(b16);
       }
       const secObj = {
         sector: sec,
@@ -3675,15 +6556,18 @@ export function importFlipperNfc(text) {
       sectors.push(secObj);
     }
     const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
+    const chipLabel = is4k
+      ? 'MIFARE Classic 4K'
+      : (is2k ? 'MIFARE Classic 2K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'));
     const mfcTag = {
       protocol: 'ISO14443-A',
-      chip: is4k ? 'MIFARE Classic 4K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'),
+      chip: chipLabel,
       family: 'mifare_classic',
       uid,
       uid_compact: uid.replace(/\s+/g, ''),
       atqa,
       sak,
-      user_bytes: is4k ? 3440 : (isMini ? 192 : 752),
+      user_bytes: is4k ? 3440 : (is2k ? 1520 : (isMini ? 192 : 752)),
       used_bytes: ndef.length,
       writable: true,
       locked: false,
@@ -3704,11 +6588,10 @@ export function importFlipperNfc(text) {
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
     attachProprietaryAndFilament(mfcTag);
     mfcTag.credentials = extractTagCredentials(mfcTag);
-    return mfcTag;
+    return _finalizeCanonicalTag(mfcTag);
   }
 
   // 3. Flipper Zero v4 ISO 15693-3 / ICODE SLIX (Type 5 Vicinity) dumps
-  const chipLower = chip.toLowerCase();
   if (!rawPages.length && (iso15DataBytes || chipLower.startsWith('slix') || chipLower.startsWith('iso15693'))) {
     const dataBytes = iso15DataBytes || new Uint8Array(0);
     let ccHex = '';
@@ -3736,12 +6619,13 @@ export function importFlipperNfc(text) {
       used_bytes: ndef.length,
       writable: !anyLocked,
       locked: anyLocked,
-      password_protected: false,
+      password_protected: Boolean(slixPrivacyMode) || Object.keys(slixPasswords).length > 0,
       counter: null,
-      signature: '',
-      signature_status: 'not_present',
+      signature: flpSigHex,
+      signature_status: !flpSigHex ? 'not_present' : (isBlankSignaturePadding(parseHex(flpSigHex)) ? 'blank_padding' : 'present'),
       signature_verified: null,
       signature_key_name: '',
+      signature_curve: flpSigHex && parseHex(flpSigHex).length === 32 ? 'secp128r1' : '',
       cc_hex: ccHex,
       ndef_hex: fmtHex(ndef),
       records: ndef.length ? decodeRecords(ndef) : [],
@@ -3749,9 +6633,21 @@ export function importFlipperNfc(text) {
       sectors: [],
       iso15693: {
         block_size: iso15BlockSize,
-        block_count: iso15BlockSize > 0 ? Math.floor(dataBytes.length / iso15BlockSize) : 0,
+        block_count: iso15BlockCountDeclared ?? (iso15BlockSize > 0 ? Math.floor(dataBytes.length / iso15BlockSize) : 0),
         data_hex: fmtHex(dataBytes),
         security_status_hex: iso15SecurityBytes ? fmtHex(iso15SecurityBytes) : '',
+        ...(iso15Dsfid ? { dsfid: iso15Dsfid } : {}),
+        ...(iso15Afi ? { afi: iso15Afi } : {}),
+        ...(iso15IcRef ? { ic_reference: iso15IcRef } : {}),
+        ...(iso15LockDsfid !== null ? { lock_dsfid: iso15LockDsfid } : {}),
+        ...(iso15LockAfi !== null ? { lock_afi: iso15LockAfi } : {}),
+        ...(slixCapabilities ? { capabilities: slixCapabilities } : {}),
+        ...(Object.keys(slixPasswords).length ? { passwords: slixPasswords } : {}),
+        ...(slixPrivacyMode !== null ? { privacy_mode: slixPrivacyMode } : {}),
+        ...(slixProtPtr ? { protection_pointer: slixProtPtr } : {}),
+        ...(slixProtCond ? { protection_condition: slixProtCond } : {}),
+        ...(slixLockEas !== null ? { lock_eas: slixLockEas } : {}),
+        ...(slixLockPpl !== null ? { lock_ppl: slixLockPpl } : {}),
       },
       desfire: null,
       emv: null,
@@ -3768,10 +6664,174 @@ export function importFlipperNfc(text) {
     };
     attachProprietaryAndFilament(t5Tag);
     t5Tag.credentials = extractTagCredentials(t5Tag);
-    return t5Tag;
+    return _finalizeCanonicalTag(t5Tag);
   }
 
-  // 4. Flipper Zero Type 2 (NTAG / Ultralight / NTAG 22x DNA) & Type 4 (ISO14443-4 / DESFire) dumps
+  // 4. Flipper Zero v4 Structured Smartcards: Mifare DESFire, Mifare Plus, Type 4 Tag, ISO14443-3A/3B/4B
+  if (!rawPages.length && (
+    chipLower.includes('desfire')
+    || chipLower === 'mifare plus'
+    || chipLower === 'type 4 tag'
+    || chipLower.startsWith('iso14443-')
+  )) {
+    const isTypeB = chipLower.includes('14443-3b') || chipLower.includes('14443-4b');
+    const is3A = chipLower === 'iso14443-3a';
+    const is3B = chipLower === 'iso14443-3b';
+    const isDf = chipLower.includes('desfire') || Boolean(dfPiccVerBytes);
+    const isPlus = chipLower === 'mifare plus' || Boolean(mpSecLevel || mpCardType);
+
+    let ndefBytes = new Uint8Array(0);
+    if (t4NdefDataBytes && t4NdefDataBytes.length) {
+      // Strip optional 2-byte big-endian NLEN prefix when present
+      if (t4NdefDataBytes.length >= 3 && (((t4NdefDataBytes[0] << 8) | t4NdefDataBytes[1]) === t4NdefDataBytes.length - 2)) {
+        ndefBytes = t4NdefDataBytes.slice(2);
+      } else {
+        ndefBytes = t4NdefDataBytes;
+      }
+    } else if (dfAppFileData.length) {
+      for (const f of dfAppFileData) {
+        if (f.bytes.length >= 5 && (f.aid === 'E10400' || f.aid === '0004E1' || f.fileId === 2)) {
+          const nlen = (f.bytes[0] << 8) | f.bytes[1];
+          if (nlen > 0 && nlen + 2 <= f.bytes.length) {
+            ndefBytes = f.bytes.slice(2, 2 + nlen);
+            break;
+          }
+        }
+      }
+    } else if (commentNdef) {
+      ndefBytes = parseFlipperHexTokens(commentNdef).bytes;
+    }
+
+    let desfireObj = null;
+    let mifarePlusObj = null;
+    let secCardObj = null;
+    let resolvedSmartChip = chip;
+    let family = 'type4';
+    let userCap = Math.max(t4NdefDataSize, ndefBytes.length);
+
+    if (isDf) {
+      family = 'desfire';
+      const aids = [];
+      if (dfAppIdsBytes && dfAppIdsBytes.length >= 3) {
+        for (let off = 0; off + 3 <= dfAppIdsBytes.length; off += 3) {
+          aids.push(fmtHexCompact(dfAppIdsBytes.subarray(off, off + 3)));
+        }
+      }
+      const apps = aids.map((aid) => ({
+        aid,
+        files: dfAppFileData
+          .filter((f) => f.aid === aid)
+          .map((f) => ({ id: f.fileId, size: f.bytes.length, data_hex: fmtHex(f.bytes) })),
+      }));
+      desfireObj = _buildDesfireSummaryFromVersionBytes(dfPiccVerBytes, {
+        freeMem: dfFreeMem,
+        aids,
+        apps,
+        keySettingsHex: [dfChangeKeyId, dfMaxKeys].filter(Boolean).join(':'),
+      });
+      if (
+        dfChangeKeyId !== null || dfMaxKeys !== null || dfCfgChangeable !== null
+        || dfFreeCreateDelete !== null || dfFreeDirList !== null || dfKeyChangeable !== null
+        || Object.keys(dfPiccKeyVersions).length > 0
+      ) {
+        desfireObj.flipper_picc_meta = {
+          ...(dfChangeKeyId !== null ? { changeKeyId: dfChangeKeyId } : {}),
+          ...(dfCfgChangeable !== null ? { configChangeable: dfCfgChangeable } : {}),
+          ...(dfFreeCreateDelete !== null ? { freeCreateDelete: dfFreeCreateDelete } : {}),
+          ...(dfFreeDirList !== null ? { freeDirectoryList: dfFreeDirList } : {}),
+          ...(dfKeyChangeable !== null ? { keyChangeable: dfKeyChangeable } : {}),
+          ...(dfMaxKeys !== null ? { maxKeys: dfMaxKeys } : {}),
+          ...(Object.keys(dfPiccKeyVersions).length ? { keyVersions: dfPiccKeyVersions } : {}),
+        };
+        if (dfPiccKeyVersions['0'] !== undefined) {
+          desfireObj.piccKey0Version = `0x${String(dfPiccKeyVersions['0']).replace(/^0x/i, '').toUpperCase().padStart(2, '0')}`;
+        }
+      }
+      resolvedSmartChip = desfireObj.chip;
+      userCap = desfireObj.storageBytes || dfFreeMem || userCap;
+    } else if (isPlus) {
+      const cleanCard = mpCardType ? (mpCardType.toLowerCase().startsWith('mifare') ? mpCardType : `MIFARE ${mpCardType}`) : 'MIFARE Plus';
+      const parts = [cleanCard, mpMemSize, mpSecLevel ? `(${mpSecLevel})` : ''].filter(Boolean);
+      resolvedSmartChip = parts.join(' ');
+      const resolvedSl = mpSecLevel || 'SL3';
+      mifarePlusObj = {
+        securityLevel: resolvedSl,
+        cardType: mpCardType || 'Plus',
+        memorySize: mpMemSize || '',
+        aesEnforced: resolvedSl === 'SL3',
+        detail: `${cleanCard}${mpMemSize ? (' ' + mpMemSize) : ''} (${resolvedSl === 'SL3' ? 'AES-128 ISO 14443-4 mode' : 'Crypto1 / hybrid compatibility mode'})`,
+      };
+      secCardObj = { mifare_plus: mifarePlusObj };
+      userCap = mpMemSize === '4K' ? 4096 : (mpMemSize === '2K' ? 2048 : 0);
+    } else if (is3A) {
+      family = 'iso14443_3a';
+      resolvedSmartChip = 'ISO 14443-3A (UID-Only Tag)';
+      userCap = 0;
+    } else if (is3B) {
+      family = 'iso14443_3b';
+      resolvedSmartChip = 'ISO 14443-3B Tag';
+      userCap = 0;
+    } else if (chipLower === 'iso14443-4b') {
+      resolvedSmartChip = 'ISO 14443-4B (Type 4B Tag)';
+    } else if (chipLower === 'type 4 tag') {
+      resolvedSmartChip = 'ISO 14443-4 (Type 4 Tag)';
+    }
+
+    const smartTag = {
+      protocol: isTypeB ? 'ISO14443-B' : 'ISO14443-A',
+      chip: resolvedSmartChip,
+      family,
+      version_hex: dfPiccVerBytes ? fmtHex(dfPiccVerBytes) : flpVerHex,
+      supports_pwd: false,
+      uid,
+      uid_compact: uid.replace(/\s+/g, ''),
+      atqa: isTypeB ? '' : atqa,
+      sak: isTypeB ? '' : sak,
+      ats_hex: reconstructedAtsHex,
+      atqb_hex: reconstructedAtqbHex,
+      attrib_hex: '',
+      hr_hex: '',
+      user_bytes: userCap,
+      used_bytes: ndefBytes.length,
+      writable: !is3A && !is3B,
+      locked: is3A || is3B,
+      password_protected: false,
+      auth0: null,
+      counter: flpCounter,
+      signature: '',
+      signature_status: 'not_present',
+      signature_verified: null,
+      signature_key_name: '',
+      signature_curve: '',
+      ntag22x: null,
+      cc_hex: '',
+      ndef_hex: fmtHex(ndefBytes),
+      records: ndefBytes.length ? decodeRecords(ndefBytes) : [],
+      pages: [],
+      sectors: [],
+      type4: (t4NdefDataBytes && t4NdefDataBytes.length) ? {
+        declared_size: t4NdefDataSize || t4NdefDataBytes.length,
+        raw_ndef_file_hex: fmtHex(t4NdefDataBytes),
+      } : null,
+      desfire: desfireObj,
+      ...(mifarePlusObj ? { mifare_plus: mifarePlusObj } : {}),
+      emv: null,
+      security_card: secCardObj,
+      tlv_layout: null,
+      hidden_data: { detected: false },
+      felica: null,
+      ev1_counters: null,
+      tamper_status: null,
+      proprietary_tag: null,
+      filament_tag: null,
+      credentials: null,
+      timestamp: new Date().toISOString(),
+    };
+    attachProprietaryAndFilament(smartTag);
+    return _finalizeCanonicalTag(smartTag);
+  }
+
+  // 5. Flipper Zero Type 2 (NTAG / Ultralight / Ultralight Nano & AES / NTAG 22x DNA / Vendor Type 2) dumps
   const sortedRawPages = [...rawPages].sort((a, b) => a.page - b.page);
   const resolvedChip = resolveFlipperType2Chip(chip, ntagSubType, sortedRawPages.length, flpVerHex);
   const profile = NTAG_PROFILES[resolvedChip] || NTAG_PROFILES.NTAG215;
@@ -3799,7 +6859,6 @@ export function importFlipperNfc(text) {
   let flpSigVerified = null;
   let flpSigKeyName = '';
   let flpSigCurve = '';
-  const flpUidBytes = uid ? parseFlipperHexTokens(uid, { allowUnknown: true }).bytes : new Uint8Array(0);
   if (flpSigHex) {
     const sb = parseHex(flpSigHex);
     if (isBlankSignaturePadding(sb)) {
@@ -3831,18 +6890,39 @@ export function importFlipperNfc(text) {
   const flpPagesMap = new Map(pages.filter((pg) => pg.hex && !pg.hex.includes('--')).map((pg) => [pg.page, parseHex(pg.hex)]));
   const flpSunHits = flpRecs.map((r) => extractNtag22xSunFromUrl(r.full_uri || r.uri || r.text || '')).filter(Boolean);
   const flpCfg0 = profile.cfg0Page !== null ? flpPagesMap.get(profile.cfg0Page) : null;
-  const flpAuth0 = flpCfg0 && flpCfg0.length >= 4 ? (profile.isNtag22x ? (flpCfg0[3] & 0x7F) : flpCfg0[3]) : null;
+  const flpAuth0 = flpCfg0 && flpCfg0.length >= 4
+    ? (profile.isUltralightAes ? (flpCfg0[3] & 0x3F) : (profile.isNtag22x ? (flpCfg0[3] & 0x7F) : flpCfg0[3]))
+    : null;
   const isType2Dump = pages.length > 0;
+  let flpHeaderLayout = '';
+  let flpHeaderWarnings = [];
+  if (isType2Dump && flpPagesMap.has(0) && flpPagesMap.has(1) && flpPagesMap.has(2)) {
+    const p0 = flpPagesMap.get(0);
+    const p1 = flpPagesMap.get(1);
+    const p2 = flpPagesMap.get(2);
+    if (p0.length === 4 && p1.length === 4 && p2.length === 4) {
+      const parsedHdr = parseType2Header(concatBytes(p0, p1, p2));
+      flpHeaderLayout = parsedHdr.headerLayout;
+      flpHeaderWarnings = parsedHdr.warnings;
+    }
+  }
+  const ev1Counters = ev1CountersMap.size > 0
+    ? Array.from(ev1CountersMap.values()).sort((a, b) => a.index - b.index)
+    : null;
   const flpTag = {
     protocol: chipLower.includes('14443-3b') || chipLower.includes('14443-4b') ? 'ISO14443-B' : 'ISO14443-A',
     chip: resolvedChip,
     family: isType2Dump ? 'type2' : (chipLower.includes('desfire') ? 'desfire' : 'type4'),
     version_hex: flpVerHex,
     supports_pwd: isType2Dump ? profile.supportsPwd : false,
+    header_layout: flpHeaderLayout,
+    header_warnings: flpHeaderWarnings,
     uid,
     uid_compact: uid.replace(/\s+/g, ''),
     atqa,
     sak,
+    ats_hex: reconstructedAtsHex,
+    atqb_hex: reconstructedAtqbHex,
     user_bytes: isType2Dump ? profile.userBytes : ndef.length,
     used_bytes: ndef.length,
     writable: !locked,
@@ -3856,6 +6936,7 @@ export function importFlipperNfc(text) {
     signature_key_name: flpSigKeyName,
     signature_curve: flpSigCurve,
     ntag22x: isType2Dump && profile.isNtag22x ? summarizeNtag22xConfig(profile, flpPagesMap, null, flpSunHits) : null,
+    ultralight_aes: isType2Dump && profile.isUltralightAes ? summarizeUltralightAesConfig(profile, flpPagesMap) : null,
     cc_hex: p3Obj ? p3Obj.hex : '',
     ndef_hex: fmtHex(ndef),
     records: flpRecs,
@@ -3867,7 +6948,8 @@ export function importFlipperNfc(text) {
     tlv_layout: (userChunks.length && hasNdefCc) ? inspectType2TlvLayout(allUserBytes, profile.userBytes) : null,
     hidden_data: (userChunks.length && hasNdefCc) ? detectHiddenTrailingData(allUserBytes) : { detected: false },
     felica: null,
-    ev1_counters: null,
+    ev1_counters: ev1Counters,
+    ...(flpFailedAuthAttempts !== null ? { failed_auth_attempts: flpFailedAuthAttempts } : {}),
     tamper_status: null,
     proprietary_tag: null,
     filament_tag: null,
@@ -3876,7 +6958,7 @@ export function importFlipperNfc(text) {
   };
   attachProprietaryAndFilament(flpTag);
   flpTag.credentials = extractTagCredentials(flpTag);
-  return flpTag;
+  return _finalizeCanonicalTag(flpTag);
 }
 
 export function diffTags(tagA, tagB) {
@@ -3910,4 +6992,739 @@ export function diffTags(tagA, tagB) {
     sameNdef: (tagA.ndef_hex || '') === (tagB.ndef_hex || ''),
     pageDiffs: diffs,
   };
+}
+
+// =============================================================================
+// Proxmark3 .trace RF Wire Capture Importer, .dfc DESFire Credential
+// Importer, and Flipper Auxiliary Resource Parser
+// =============================================================================
+
+const _TRACE_KNOWN_AIDS = {
+  '325041592E5359532E4444463031': 'EMV Contactless PPSE (2PAY.SYS.DDF01)',
+  '315041592E5359532E4444463031': 'EMV Contact PSE (1PAY.SYS.DDF01)',
+  'A0000000031010': 'Visa Credit / Debit',
+  'A0000000032010': 'Visa Electron',
+  'A0000000041010': 'Mastercard Credit / Debit',
+  'A00000002501': 'American Express',
+  'A0000001523010': 'Discover / Diners',
+  'A0000004400001010001': 'HID iCLASS Seos ADF',
+  'D2760000850101': 'NFC Forum Type 4 NDEF Tag',
+  'D2760000850100': 'NXP DESFire ISO 7816 DF',
+  '4F53452E5641532E3031': 'Apple Wallet VAS (OSE.VAS.01)',
+  'A000000476D0000111': 'Google Wallet Smart Tap 2.1',
+  '4144204631': 'OSPT CIPURSE ADF (AD F1)',
+  'D4100000030001': 'Korea T-money (KS X 6924)',
+};
+
+const _TRACE_DESFIRE_INS = {
+  0x0A: 'DESFire Authenticate (Legacy DES/3DES)',
+  0x1A: 'DESFire AuthenticateISO (2K3DES)',
+  0x3D: 'DESFire WriteData',
+  0x51: 'NTAG 424 / DESFire GetCardUID',
+  0x5A: 'DESFire SelectApplication',
+  0x5F: 'DESFire ChangeFileSettings',
+  0x60: 'DESFire GetVersion',
+  0x6A: 'DESFire GetApplicationIDs',
+  0x6C: 'DESFire GetValue',
+  0x6E: 'DESFire GetFreeMemory',
+  0x6F: 'DESFire GetFileIDs',
+  0x71: 'DESFire AuthenticateEV2First (AES-128)',
+  0x77: 'DESFire AuthenticateEV2NonFirst',
+  0x8D: 'DESFire WriteData (EV2)',
+  0xAA: 'DESFire AuthenticateAES',
+  0xAD: 'DESFire ReadData (EV2)',
+  0xAF: 'DESFire AdditionalFrame (0xAF)',
+  0xBB: 'DESFire ReadRecords',
+  0xBD: 'DESFire ReadData',
+  0xC4: 'DESFire ChangeKey',
+  0xF5: 'DESFire GetFileSettings',
+  0xF7: 'NTAG 424 TagTamper GetTTStatus',
+};
+
+function _lookupTraceAidName(aidHex) {
+  const up = String(aidHex || '').toUpperCase();
+  if (_TRACE_KNOWN_AIDS[up]) return _TRACE_KNOWN_AIDS[up];
+  for (const [prefix, label] of Object.entries(_TRACE_KNOWN_AIDS)) {
+    if (up.startsWith(prefix)) return `${label} (${up})`;
+  }
+  return `AID ${up}`;
+}
+
+function _decodeIso7816TraceApdu(apdu, isResponse, aidsProbed) {
+  if (!apdu || !apdu.length) return isResponse ? 'Empty ISO-DEP payload' : 'Empty APDU';
+  if (isResponse) {
+    if (apdu.length >= 2) {
+      const sw1 = apdu[apdu.length - 2];
+      const sw2 = apdu[apdu.length - 1];
+      const swHex = `${sw1.toString(16).toUpperCase().padStart(2, '0')}${sw2.toString(16).toUpperCase().padStart(2, '0')}`;
+      const bodyLen = apdu.length - 2;
+      if (sw1 === 0x91) {
+        const dfStatus = sw2 === 0x00 ? 'OPERATION_OK' : (sw2 === 0xAF ? 'ADDITIONAL_FRAME' : `DESFire 0x91${sw2.toString(16).toUpperCase().padStart(2, '0')}`);
+        return `DESFire Status 0x${swHex} (${dfStatus}${bodyLen > 0 ? `, ${bodyLen}B data` : ''})`;
+      }
+      const swDesc = decodeStatusWord(sw1, sw2);
+      return `APDU Response SW=${swHex} (${swDesc}${bodyLen > 0 ? `, ${bodyLen}B data` : ''})`;
+    }
+    return `Response (${apdu.length}B)`;
+  }
+
+  // Native unwrapped DESFire command inside ISO-DEP I-block (1 byte or cmd+params)
+  if (apdu.length >= 4 && apdu[0] === 0x90 && apdu[2] === 0x00 && apdu[3] === 0x00 && _TRACE_DESFIRE_INS[apdu[1]]) {
+    const ins = apdu[1];
+    if (ins === 0x5A && apdu.length >= 8) {
+      const aid = fmtHexCompact(apdu.subarray(5, 8));
+      return `${_TRACE_DESFIRE_INS[ins]} (AID 0x${aid})`;
+    }
+    return `${_TRACE_DESFIRE_INS[ins]} (ISO Wrapped 90 ${ins.toString(16).toUpperCase().padStart(2, '0')})`;
+  }
+
+  if (apdu.length >= 4) {
+    const cla = apdu[0];
+    const ins = apdu[1];
+    const p1 = apdu[2];
+    const p2 = apdu[3];
+    if (ins === 0xA4 && p1 === 0x04 && apdu.length >= 5) {
+      const lc = apdu[4];
+      const aidBytes = apdu.subarray(5, Math.min(apdu.length, 5 + lc));
+      const aidHex = fmtHexCompact(aidBytes);
+      const label = _lookupTraceAidName(aidHex);
+      if (aidHex && !aidsProbed.includes(aidHex)) aidsProbed.push(aidHex);
+      return `ISO 7816 SELECT AID -> ${label}`;
+    }
+    if (ins === 0xA4 && (p1 === 0x00 || p1 === 0x02) && apdu.length >= 7) {
+      const fid = fmtHexCompact(apdu.subarray(5, 7));
+      return `ISO 7816 SELECT EF 0x${fid}`;
+    }
+    if (ins === 0xB0) return `ISO 7816 READ BINARY (P1=0x${p1.toString(16).toUpperCase().padStart(2, '0')}, P2=0x${p2.toString(16).toUpperCase().padStart(2, '0')})`;
+    if (ins === 0xB2) return `ISO 7816 READ RECORD (Rec #${p1}, P2=0x${p2.toString(16).toUpperCase().padStart(2, '0')})`;
+    if (ins === 0xD6) return `ISO 7816 UPDATE BINARY (P1=0x${p1.toString(16).toUpperCase().padStart(2, '0')}, P2=0x${p2.toString(16).toUpperCase().padStart(2, '0')})`;
+    if (cla === 0x80 && ins === 0xA8) return 'EMV GET PROCESSING OPTIONS (GPO 80 A8)';
+    if (ins === 0x84) return 'ISO 7816 GET CHALLENGE (00 84)';
+    if (ins === 0x82) return 'ISO 7816 EXTERNAL / MUTUAL AUTHENTICATE (00 82)';
+    if (ins === 0x88) return 'ISO 7816 INTERNAL AUTHENTICATE (00 88)';
+    if ((cla & 0xF0) === 0x00 || (cla & 0xF0) === 0x80) {
+      return `ISO 7816 APDU (CLA=0x${cla.toString(16).toUpperCase().padStart(2, '0')} INS=0x${ins.toString(16).toUpperCase().padStart(2, '0')})`;
+    }
+  }
+
+  if (_TRACE_DESFIRE_INS[apdu[0]]) {
+    return `${_TRACE_DESFIRE_INS[apdu[0]]} (Native 0x${apdu[0].toString(16).toUpperCase().padStart(2, '0')})`;
+  }
+  return `ISO-DEP Payload (${apdu.length}B)`;
+}
+
+function _annotateRfTracePackets(packets, filename = '') {
+  let has14a = false;
+  let has14b = false;
+  let hasIsoDep = false;
+  let hasAppleEcp = false;
+  let hasUlAes = false;
+  let hasMfpSl3 = false;
+  let hasDesfire = false;
+  let hasSeos = false;
+  let hasEmv = false;
+  let hasCryptoRf = false;
+
+  let atqaHex = '';
+  let sakHex = '';
+  let atqbHex = '';
+  let atsHex = '';
+  const uidParts = [];
+  let pupiHex = '';
+  const aidsProbed = [];
+  let lastReaderCmd = null;
+
+  for (let idx = 0; idx < packets.length; idx++) {
+    const pkt = packets[idx];
+    const b = pkt.raw;
+    const len = b.length;
+    let summary = '';
+    let layer = 'RF';
+
+    if (!pkt.isResponse) {
+      // Reader -> Tag
+      if (len === 1 && b[0] === 0x26) {
+        has14a = true; layer = '14443-3A'; summary = 'REQA (0x26, 7-bit short frame)';
+      } else if (len === 1 && b[0] === 0x52) {
+        has14a = true; layer = '14443-3A'; summary = 'WUPA (0x52, 7-bit wakeup)';
+      } else if (len >= 6 && b[0] === 0x6A && b[1] === 0x02) {
+        has14a = true; hasAppleEcp = true; layer = 'Apple ECP';
+        summary = `Apple Enhanced Contactless Polling (ECP v2: TCI ${fmtHex(b.subarray(2, Math.min(len - 2, 7)))})`;
+      } else if (len === 2 && (b[0] === 0x93 || b[0] === 0x95 || b[0] === 0x97) && b[1] === 0x20) {
+        has14a = true; layer = '14443-3A';
+        const cl = b[0] === 0x93 ? 1 : (b[0] === 0x95 ? 2 : 3);
+        summary = `ANTICOLLISION CL${cl} (0x${b[0].toString(16).toUpperCase()} 0x20)`;
+      } else if (len === 9 && (b[0] === 0x93 || b[0] === 0x95 || b[0] === 0x97) && b[1] === 0x70) {
+        has14a = true; layer = '14443-3A';
+        const cl = b[0] === 0x93 ? 1 : (b[0] === 0x95 ? 2 : 3);
+        const seg = b[2] === 0x88 ? b.subarray(3, 6) : b.subarray(2, 6);
+        if (cl === 1) uidParts.length = 0;
+        uidParts.push(seg);
+        summary = `SELECT CL${cl} (UID part ${fmtHex(seg)})`;
+      } else if (len === 4 && b[0] === 0x50 && b[1] === 0x00) {
+        has14a = true; layer = '14443-3A'; summary = 'HLTA (0x50 0x00 Halt)';
+      } else if (len === 4 && b[0] === 0xE0) {
+        has14a = true; hasIsoDep = true; layer = '14443-4A';
+        const fsdi = (b[1] >>> 4) & 0x0F;
+        const cid = b[1] & 0x0F;
+        summary = `RATS (0xE0, FSDI=${fsdi}, CID=${cid})`;
+      } else if (len === 5 && b[0] === 0x05) {
+        has14b = true; layer = '14443-3B';
+        summary = `REQB / WUPB (AFI=0x${b[1].toString(16).toUpperCase().padStart(2, '0')}, PARAM=0x${b[2].toString(16).toUpperCase().padStart(2, '0')})`;
+      } else if (len >= 11 && b[0] === 0x1D) {
+        has14b = true; hasIsoDep = true; layer = '14443-3B';
+        summary = `ATTRIB (PUPI ${fmtHex(b.subarray(1, 5))})`;
+      } else if (len === 7 && b[0] === 0x50 && has14b) {
+        layer = '14443-3B'; summary = `HLTB (PUPI ${fmtHex(b.subarray(1, 5))})`;
+      } else if (len >= 3 && (b[0] === 0x0D || b[0] === 0x5D || (len === 1 && b[0] === 0xB1))) {
+        has14b = true; layer = '14443-2B';
+        summary = len === 1 ? 'Type-B Slot / Poll Pulse (0xB1)' : `Proprietary Type-B Command (0x${b[0].toString(16).toUpperCase().padStart(2, '0')})`;
+      } else if (has14b && len >= 4 && (b[0] === 0xB4 || b[0] === 0xB2 || b[0] === 0xB0 || b[0] === 0xB6)) {
+        hasCryptoRf = true; layer = 'CryptoRF';
+        const crfMap = { 0xB4: 'Set User Zone', 0xB2: 'Read User Zone', 0xB0: 'Write User Zone', 0xB6: 'Read System Zone' };
+        summary = `CryptoRF ${crfMap[b[0]]} (0x${b[0].toString(16).toUpperCase()})`;
+      } else if (!hasIsoDep && len === 3 && b[0] === 0x60) {
+        layer = 'Type 2'; summary = 'GET_VERSION (0x60)';
+      } else if (!hasIsoDep && (len === 4 || len === 5) && b[0] === 0x1A) {
+        hasUlAes = true; layer = 'UL-AES';
+        summary = `UL-AES / NTAG 224 AUTHENTICATE Pass 1 (0x1A, Key #${b[1]})`;
+      } else if (!hasIsoDep && len >= 19 && b[0] === 0xAF) {
+        hasUlAes = true; layer = 'UL-AES';
+        summary = "UL-AES / NTAG 224 AUTHENTICATE Pass 2 (0xAF || Ek(RndA || RndB'))";
+      } else if (!hasIsoDep && len >= 4 && b[0] === 0x30) {
+        layer = len > 4 ? 'UL-AES (CMAC)' : 'Type 2';
+        if (len > 4) hasUlAes = true;
+        summary = `READ Pages ${b[1]}..${b[1] + 3} (0x30 0x${b[1].toString(16).toUpperCase().padStart(2, '0')}${len > 4 ? ' + 8B CMACt' : ''})`;
+      } else if (!hasIsoDep && len >= 5 && b[0] === 0x3A) {
+        layer = 'Type 2';
+        summary = `FAST_READ Pages ${b[1]}..${b[2]} (0x3A)`;
+      } else if (!hasIsoDep && len >= 8 && b[0] === 0xA2) {
+        layer = 'Type 2';
+        summary = `WRITE Page ${b[1]} (0xA2)`;
+      } else if (hasIsoDep && len >= 3 && ((b[0] & 0xE2) === 0x02)) {
+        layer = 'ISO-DEP';
+        const hasCid = Boolean(b[0] & 0x08);
+        const hasNad = Boolean(b[0] & 0x04);
+        const hdrOff = 1 + (hasCid ? 1 : 0) + (hasNad ? 1 : 0);
+        const inner = len > hdrOff + 2 ? b.subarray(hdrOff, len - 2) : b.subarray(hdrOff);
+        if (inner.length >= 2 && inner[0] >= 0x70 && inner[0] <= 0x75) {
+          hasMfpSl3 = true;
+          summary = `MIFARE Plus SL3 AuthFirst/NonFirst (0x${inner[0].toString(16).toUpperCase().padStart(2, '0')} BlkKey 0x${((inner[2] << 8) | inner[1]).toString(16).toUpperCase().padStart(4, '0')})`;
+        } else if (inner.length >= 4 && (inner[0] >= 0x30 && inner[0] <= 0x37)) {
+          hasMfpSl3 = true;
+          summary = `MIFARE Plus SL3 Read (0x${inner[0].toString(16).toUpperCase().padStart(2, '0')}, Blk 0x${((inner[2] << 8) | inner[1]).toString(16).toUpperCase().padStart(4, '0')}, Cnt=${inner[3]})`;
+        } else {
+          summary = _decodeIso7816TraceApdu(inner, false, aidsProbed);
+          if (summary.includes('DESFire')) hasDesfire = true;
+          if (summary.includes('Seos')) hasSeos = true;
+          if (summary.includes('EMV') || summary.includes('Visa') || summary.includes('Mastercard')) hasEmv = true;
+        }
+      } else if (hasIsoDep && len >= 3 && ((b[0] & 0xE6) === 0xA2)) {
+        layer = 'ISO-DEP';
+        summary = (b[0] & 0x10) ? 'ISO-DEP R(NAK)' : 'ISO-DEP R(ACK)';
+      } else if (hasIsoDep && len >= 3 && ((b[0] & 0xC7) === 0xC2)) {
+        layer = 'ISO-DEP';
+        summary = (b[0] & 0x30) === 0x30 ? 'ISO-DEP S(WTX)' : 'ISO-DEP S(DESELECT)';
+      } else {
+        summary = `Reader Command (${len}B: 0x${b[0].toString(16).toUpperCase().padStart(2, '0')})`;
+      }
+      lastReaderCmd = b;
+    } else {
+      // Tag -> Reader
+      const prev = lastReaderCmd;
+      if (prev && prev.length === 1 && (prev[0] === 0x26 || prev[0] === 0x52) && len === 2) {
+        layer = '14443-3A';
+        atqaHex = fmtHex(new Uint8Array([b[1], b[0]]));
+        summary = `ATQA (${fmtHex(b)} -> ${atqaHex})`;
+      } else if (prev && prev.length === 2 && (prev[0] === 0x93 || prev[0] === 0x95 || prev[0] === 0x97) && prev[1] === 0x20 && len === 5) {
+        layer = '14443-3A';
+        const bccCalc = b[0] ^ b[1] ^ b[2] ^ b[3];
+        summary = `UID CL${prev[0] === 0x93 ? 1 : 2} Answer (${fmtHex(b.subarray(0, 4))}, BCC=0x${b[4].toString(16).toUpperCase().padStart(2, '0')} ${bccCalc === b[4] ? 'OK' : 'ERR'})`;
+      } else if (prev && prev.length === 9 && (prev[0] === 0x93 || prev[0] === 0x95 || prev[0] === 0x97) && prev[1] === 0x70 && len === 3) {
+        layer = '14443-3A';
+        sakHex = `0x${b[0].toString(16).toUpperCase().padStart(2, '0')}`;
+        const cascade = Boolean(b[0] & 0x04);
+        const iso4 = Boolean(b[0] & 0x20);
+        summary = `SAK = ${sakHex}${cascade ? ' (Cascade -> next CL)' : (iso4 ? ' (ISO 14443-4 compliant)' : ' (UID complete)')}`;
+      } else if (prev && prev.length === 4 && prev[0] === 0xE0 && len >= 3) {
+        layer = '14443-4A';
+        atsHex = fmtHex(b.subarray(0, Math.max(1, len - 2)));
+        summary = `ATS (${atsHex})`;
+      } else if (len >= 12 && b[0] === 0x50 && has14b) {
+        layer = '14443-3B';
+        atqbHex = fmtHex(b.subarray(0, 12));
+        pupiHex = fmtHex(b.subarray(1, 5));
+        summary = `ATQB (PUPI=${pupiHex}, AppData=${fmtHex(b.subarray(5, 9))}, Proto=${fmtHex(b.subarray(9, 12))})`;
+      } else if (prev && prev[0] === 0x1A && len >= 19 && b[0] === 0xAF) {
+        hasUlAes = true; layer = 'UL-AES';
+        summary = 'UL-AES / NTAG 224 Challenge (0xAF || Ek(RndB), 16B)';
+      } else if (prev && prev[0] === 0xAF && !hasIsoDep && len >= 17 && b[0] === 0x00) {
+        hasUlAes = true; layer = 'UL-AES';
+        summary = "UL-AES / NTAG 224 Auth Complete (0x00 || Ek(RndA'), Session Established)";
+      } else if (hasIsoDep && len >= 3 && ((b[0] & 0xE2) === 0x02)) {
+        layer = 'ISO-DEP';
+        const hasCid = Boolean(b[0] & 0x08);
+        const hasNad = Boolean(b[0] & 0x04);
+        const hdrOff = 1 + (hasCid ? 1 : 0) + (hasNad ? 1 : 0);
+        const inner = len > hdrOff + 2 ? b.subarray(hdrOff, len - 2) : b.subarray(hdrOff);
+        if (hasMfpSl3 && inner.length >= 1 && (inner[0] === 0x90 || inner[0] === 0xAF)) {
+          summary = `MIFARE Plus SL3 Status 0x${inner[0].toString(16).toUpperCase().padStart(2, '0')} (${inner.length - 1}B payload)`;
+        } else {
+          summary = _decodeIso7816TraceApdu(inner, true, aidsProbed);
+        }
+      } else if (!hasIsoDep && len === 1 && (b[0] & 0xF0) === 0x00) {
+        layer = 'Type 2';
+        summary = b[0] === 0x0A ? 'Type 2 ACK (0x0A, 4-bit)' : `Type 2 NAK (0x${b[0].toString(16).toUpperCase().padStart(2, '0')})`;
+      } else {
+        summary = `Tag Response (${len}B)`;
+      }
+    }
+
+    pkt.layer = layer;
+    pkt.annotation = summary;
+  }
+
+  const uidBytes = uidParts.length ? concatBytes(...uidParts) : (pupiHex ? parseHex(pupiHex) : new Uint8Array(0));
+  const uidHex = uidBytes.length ? fmtHex(uidBytes) : '';
+  const lowFile = String(filename || '').toLowerCase();
+
+  let detectedProtocol = 'ISO14443-A';
+  if (has14b && !has14a) detectedProtocol = hasIsoDep ? 'ISO14443-4B' : 'ISO14443-B';
+  else if (hasIsoDep) detectedProtocol = 'ISO14443-4A (ISO-DEP)';
+
+  let inferredTarget = detectedProtocol;
+  if (hasUlAes || lowFile.includes('mful_aes')) inferredTarget = 'MIFARE Ultralight AES (Type 2)';
+  else if (hasMfpSl3 || lowFile.includes('mfp_')) inferredTarget = 'MIFARE Plus SL3 (AES-128)';
+  else if (hasSeos || lowFile.includes('seos')) inferredTarget = 'HID iCLASS Seos Smartcard';
+  else if (hasAppleEcp || hasEmv || lowFile.includes('visa') || lowFile.includes('ecp')) inferredTarget = hasAppleEcp ? 'EMV Contactless + Apple ECP v2' : 'EMV Contactless Payment';
+  else if (hasDesfire || lowFile.includes('mfdes')) inferredTarget = 'MIFARE DESFire ISO-DEP';
+  else if (hasCryptoRf || lowFile.includes('cryptorf')) inferredTarget = 'Atmel CryptoRF (ISO 14443-2B)';
+  else if (has14b && lowFile.includes('xerox')) inferredTarget = 'Xerox Type-B Consumable Tag';
+  else if (has14b) inferredTarget = 'ISO 14443-B Target';
+
+  return {
+    uidHex,
+    uidCompact: uidBytes.length ? fmtHexCompact(uidBytes) : '',
+    atqaHex,
+    sakHex,
+    atqbHex,
+    atsHex,
+    detectedProtocol,
+    inferredTarget,
+    aidsProbed,
+  };
+}
+
+/**
+ * Import a binary Proxmark3 RF packet trace (.trace) into a Field532 rf_trace tag object.
+ */
+export function importProxmarkTrace(bytes, filename = '') {
+  if (!bytes || bytes.length < 9) {
+    throw new Error('Proxmark3 .trace capture is empty or shorter than minimum 9-byte packet record');
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let off = 0;
+  const packets = [];
+  let readerFrames = 0;
+  let tagFrames = 0;
+  let payloadByteSum = 0;
+
+  while (off + 8 <= bytes.length) {
+    const tsCycles = dv.getUint32(off, true);
+    const durCycles = dv.getUint16(off + 4, true);
+    const lenAndFlag = dv.getUint16(off + 6, true);
+    const isResponse = Boolean(lenAndFlag & 0x8000);
+    const dataLen = lenAndFlag & 0x7FFF;
+    const parityLen = Math.ceil(dataLen / 8);
+    if (dataLen === 0 || dataLen > 2048 || off + 8 + dataLen + parityLen > bytes.length) {
+      throw new Error(`Malformed Proxmark3 .trace record at byte offset ${off} (dataLen=${dataLen})`);
+    }
+    const raw = bytes.slice(off + 8, off + 8 + dataLen);
+    const parity = bytes.slice(off + 8 + dataLen, off + 8 + dataLen + parityLen);
+    off += 8 + dataLen + parityLen;
+
+    const firstTs = packets.length ? packets[0].timestampCycles : tsCycles;
+    const prevEnd = packets.length
+      ? (packets[packets.length - 1].timestampCycles + packets[packets.length - 1].durationCycles)
+      : tsCycles;
+    const relMs = Number(((tsCycles - firstTs) / 13560).toFixed(3));
+    const deltaUs = Math.round((tsCycles - prevEnd) / 13.56);
+
+    if (isResponse) tagFrames++;
+    else readerFrames++;
+    payloadByteSum += dataLen;
+
+    packets.push({
+      index: packets.length,
+      timestampCycles: tsCycles,
+      durationCycles: durCycles,
+      relMs,
+      deltaUs,
+      isResponse,
+      direction: isResponse ? 'Tag -> Reader' : 'Reader -> Tag',
+      dirShort: isResponse ? 'Tag <-' : 'Rdr ->',
+      length: dataLen,
+      hex: fmtHex(raw),
+      ascii: bytesToPrintableAscii(raw),
+      parityHex: fmtHex(parity),
+      raw,
+      layer: 'RF',
+      annotation: '',
+    });
+  }
+
+  if (off !== bytes.length || !packets.length) {
+    throw new Error('Trailing unaligned bytes in Proxmark3 .trace capture');
+  }
+
+  const meta = _annotateRfTracePackets(packets, filename);
+  const firstCycles = packets[0].timestampCycles;
+  const lastPkt = packets[packets.length - 1];
+  const totalSpanCycles = Math.max(0, (lastPkt.timestampCycles + lastPkt.durationCycles) - firstCycles);
+  const totalSpanMs = Number((totalSpanCycles / 13560).toFixed(2));
+
+  // Strip internal raw Uint8Array view from serialized packet objects so JSON export stays compact
+  const cleanPackets = packets.map(({ raw: _raw, ...rest }) => rest);
+
+  const traceTag = {
+    protocol: meta.detectedProtocol,
+    chip: `RF Trace: ${meta.inferredTarget}`,
+    family: 'rf_trace',
+    uid: meta.uidHex,
+    uid_compact: meta.uidCompact,
+    atqa: meta.atqaHex,
+    sak: meta.sakHex,
+    ats_hex: meta.atsHex,
+    atqb_hex: meta.atqbHex,
+    user_bytes: bytes.length,
+    used_bytes: payloadByteSum,
+    writable: false,
+    locked: true,
+    password_protected: false,
+    cc_hex: '',
+    ndef_hex: '',
+    records: [],
+    pages: [],
+    sectors: [],
+    desfire: null,
+    emv: null,
+    security_card: null,
+    rf_trace: {
+      filename: filename || 'capture.trace',
+      totalBytes: bytes.length,
+      payloadBytes: payloadByteSum,
+      packetCount: cleanPackets.length,
+      readerFrames,
+      tagFrames,
+      totalSpanCycles,
+      totalSpanMs,
+      detectedProtocol: meta.detectedProtocol,
+      inferredTarget: meta.inferredTarget,
+      aidsProbed: meta.aidsProbed,
+      raw_hex: fmtHex(bytes),
+      packets: cleanPackets,
+    },
+    timestamp: new Date().toISOString(),
+  };
+  attachProprietaryAndFilament(traceTag);
+  return _finalizeCanonicalTag(traceTag);
+}
+
+/**
+ * Import a Proxmark3 / Iceman DESFire Credential (.dfc) key-value text dump into a Field532 desfire tag object.
+ */
+export function importDesfireDfc(text, filename = '') {
+  const lines = String(text || '').split(/\r?\n/);
+  let filetype = '';
+  let version = 0;
+  let cardGen = 'EV1';
+  let cardStorage = 4096;
+  let uidBytes = new Uint8Array(0);
+  let uidProvenance = '';
+  let piccKs1 = '';
+  let piccKs2 = '';
+  let piccAuthMode = '';
+  const appMap = new Map();
+
+  const ensureApp = (idx) => {
+    if (!appMap.has(idx)) {
+      appMap.set(idx, {
+        index: idx,
+        aidHex: '000000',
+        isoFileId: '',
+        dfName: '',
+        ks1: '',
+        ks2: '',
+        authMode: '',
+        keys: new Map(),
+        files: new Map(),
+      });
+    }
+    return appMap.get(idx);
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.replace(/#.*$/, '').trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(':');
+    if (colon < 0) continue;
+    const key = trimmed.slice(0, colon).trim();
+    const val = trimmed.slice(colon + 1).trim();
+
+    if (key === 'Filetype') filetype = val;
+    else if (key === 'Version') version = Number(val) || 0;
+    else if (key === 'Card Generation') cardGen = val;
+    else if (key === 'Card Storage') cardStorage = Number(val) || 4096;
+    else if (key === 'UID') uidBytes = parseFlipperHexTokens(val).bytes;
+    else if (key === 'UID Provenance') uidProvenance = val;
+    else if (key === 'PICC Key Settings 1') piccKs1 = val.toUpperCase();
+    else if (key === 'PICC Key Settings 2') piccKs2 = val.toUpperCase();
+    else if (key === 'PICC Authentication Mode') piccAuthMode = val;
+    else {
+      const appMatch = key.match(/^Application\s+(\d+)\s+(.+)$/i);
+      if (!appMatch) continue;
+      const appIdx = Number(appMatch[1]);
+      const sub = appMatch[2].trim();
+      const app = ensureApp(appIdx);
+
+      let m;
+      if (sub === 'AID') {
+        app.aidHex = fmtHexCompact(parseFlipperHexTokens(val).bytes).padStart(6, '0');
+      } else if (sub === 'ISO File ID') {
+        app.isoFileId = fmtHexCompact(parseFlipperHexTokens(val).bytes);
+      } else if (sub === 'DF Name') {
+        app.dfName = fmtHexCompact(parseFlipperHexTokens(val).bytes);
+      } else if (sub === 'Key Settings 1') {
+        app.ks1 = val.toUpperCase();
+      } else if (sub === 'Key Settings 2') {
+        app.ks2 = val.toUpperCase();
+      } else if (sub === 'Authentication Mode') {
+        app.authMode = val;
+      } else if ((m = sub.match(/^Key\s+(\d+)(?:\s+Version)?$/i))) {
+        const kNo = Number(m[1]);
+        if (!app.keys.has(kNo)) app.keys.set(kNo, { keyNo: kNo, keyHex: '', versionHex: '00' });
+        const kEntry = app.keys.get(kNo);
+        if (/Version$/i.test(sub)) kEntry.versionHex = val.toUpperCase();
+        else kEntry.keyHex = fmtHexCompact(parseFlipperHexTokens(val).bytes);
+      } else if ((m = sub.match(/^File\s+(\d+)\s+(.+)$/i))) {
+        const fSlot = Number(m[1]);
+        const fProp = m[2].trim();
+        if (!app.files.has(fSlot)) {
+          app.files.set(fSlot, {
+            slot: fSlot, id: fSlot, numberHex: '', type: 'Standard Data',
+            commHex: '00', accessHex: '', isoFileId: '', size: 0, dataBytes: new Uint8Array(0), dataComplete: false,
+          });
+        }
+        const fObj = app.files.get(fSlot);
+        if (fProp === 'Number') {
+          fObj.numberHex = val.toUpperCase();
+          const parsedId = parseInt(val, 16);
+          if (Number.isFinite(parsedId)) fObj.id = parsedId;
+        } else if (fProp === 'Type') fObj.type = val;
+        else if (fProp === 'Communication Settings') fObj.commHex = val.toUpperCase();
+        else if (fProp === 'Access Rights') fObj.accessHex = fmtHexCompact(parseFlipperHexTokens(val).bytes);
+        else if (fProp === 'ISO File ID') fObj.isoFileId = fmtHexCompact(parseFlipperHexTokens(val).bytes);
+        else if (fProp === 'Size') fObj.size = Number(val) || 0;
+        else if (fProp === 'Data') fObj.dataBytes = parseFlipperHexTokens(val).bytes;
+        else if (fProp === 'Data Complete') fObj.dataComplete = val === '1' || val.toLowerCase() === 'true';
+      }
+    }
+  }
+
+  if (filetype !== 'DFC Credential') {
+    throw new Error(`Unsupported .dfc header "${filetype || '(missing)'}" (expected "Filetype: DFC Credential")`);
+  }
+
+  const commLabel = (hex) => {
+    const code = parseInt(hex || '0', 16) & 0x03;
+    if (code === 0x01) return 'MACed';
+    if (code === 0x03) return 'Full (Enc+MAC)';
+    return 'Plain';
+  };
+
+  const sortedApps = Array.from(appMap.values()).sort((a, b) => a.index - b.index);
+  const aids = [];
+  const apps = [];
+  let ndefBytes = new Uint8Array(0);
+  let totalFileDataBytes = 0;
+
+  for (const a of sortedApps) {
+    if (!aids.includes(a.aidHex)) aids.push(a.aidHex);
+    const filesOut = [];
+    for (const f of Array.from(a.files.values()).sort((x, y) => x.id - y.id)) {
+      const dHex = f.dataBytes.length ? fmtHex(f.dataBytes) : '';
+      totalFileDataBytes += f.dataBytes.length;
+      filesOut.push({
+        id: f.id,
+        numberHex: f.numberHex || f.id.toString(16).toUpperCase().padStart(2, '0'),
+        type: f.type,
+        comm: commLabel(f.commHex),
+        commHex: f.commHex,
+        access: f.accessHex,
+        isoFileId: f.isoFileId,
+        size: f.size || f.dataBytes.length,
+        dataHex: dHex,
+        data_hex: dHex,
+        dataComplete: f.dataComplete,
+      });
+      if (!ndefBytes.length && f.dataBytes.length >= 5 && (a.aidHex === 'E10400' || a.aidHex === '0004E1' || a.dfName === 'D2760000850101')) {
+        const nlen = (f.dataBytes[0] << 8) | f.dataBytes[1];
+        if (nlen > 0 && nlen + 2 <= f.dataBytes.length) {
+          ndefBytes = f.dataBytes.slice(2, 2 + nlen);
+        }
+      }
+    }
+    const appMaxKeys = a.ks2 ? (parseInt(a.ks2, 16) & 0x3F) : a.keys.size;
+    apps.push({
+      aid: a.aidHex,
+      isoFileId: a.isoFileId,
+      dfName: a.dfName,
+      authMode: a.authMode,
+      keySettings: (a.authMode || a.ks2)
+        ? {
+          keyType: a.authMode || 'DESFire',
+          maxKeys: appMaxKeys,
+          allowChangeMasterKey: a.ks1 ? Boolean(parseInt(a.ks1, 16) & 0x01) : true,
+        }
+        : null,
+      keySettingsHex: [a.ks1, a.ks2].filter(Boolean).join(' '),
+      keys: Array.from(a.keys.values()).sort((x, y) => x.keyNo - y.keyNo),
+      files: filesOut,
+    });
+  }
+
+  const sizeLabel = cardStorage >= 1024 ? `${Math.round(cardStorage / 1024)}K` : `${cardStorage}B`;
+  const chipLabel = `MIFARE DESFire ${cardGen || 'EV1'} ${sizeLabel}`;
+  const isHidSio = aids.some((aid) => aid === '53494F' || aid === 'D3494F');
+  const findings = [];
+  if (isHidSio) {
+    findings.push('HID Secure Identity Object (SIO) DESFire credential detected (AID 0x53494F / 0xD3494F, File 0x0F ASN.1 DER payload).');
+  }
+  const provisionedKeys = apps.reduce((acc, a) => acc + a.keys.length, 0);
+  if (provisionedKeys > 0) {
+    findings.push(`DFC credential contains ${provisionedKeys} exported application key(s) across ${apps.length} application(s).`);
+  }
+
+  const tag = {
+    protocol: 'ISO14443-A',
+    chip: chipLabel,
+    family: 'desfire',
+    uid: uidBytes.length ? fmtHex(uidBytes) : '',
+    uid_compact: uidBytes.length ? fmtHexCompact(uidBytes) : '',
+    atqa: '03 44',
+    sak: '0x20',
+    user_bytes: cardStorage,
+    used_bytes: ndefBytes.length || totalFileDataBytes,
+    writable: true,
+    locked: false,
+    password_protected: provisionedKeys > 0,
+    counter: null,
+    cc_hex: '',
+    ndef_hex: fmtHex(ndefBytes),
+    records: ndefBytes.length ? decodeRecords(ndefBytes) : [],
+    pages: [],
+    sectors: [],
+    desfire: {
+      chip: chipLabel,
+      versionHex: '',
+      hwVendor: 'NXP Semiconductors (DFC)',
+      hwVersion: cardGen || 'EV1',
+      swVersion: `DFC v${version || 1}`,
+      storage: cardStorage >= 1024 ? `${Math.round(cardStorage / 1024)} KB` : `${cardStorage} B`,
+      storageBytes: cardStorage,
+      freeMemory: null,
+      batch: uidProvenance || '-',
+      production: piccAuthMode || '-',
+      piccKeySettings: (piccAuthMode || piccKs1)
+        ? {
+          keyType: piccAuthMode || 'DESFire',
+          allowChangeMasterKey: piccKs1 ? Boolean(parseInt(piccKs1, 16) & 0x01) : true,
+        }
+        : null,
+      piccKey0Version: null,
+      piccKeySettingsHex: [piccKs1, piccKs2].filter(Boolean).join(' '),
+      piccAuthMode,
+      aids,
+      apps,
+      applications: apps,
+      postureFindings: findings,
+      ntag424: null,
+      ttStatus: null,
+      sun: [],
+      dfc: {
+        filename,
+        version,
+        cardGeneration: cardGen,
+        uidProvenance,
+        piccAuthMode,
+        keyCount: provisionedKeys,
+      },
+    },
+    emv: null,
+    security_card: null,
+    timestamp: new Date().toISOString(),
+  };
+  attachProprietaryAndFilament(tag);
+  return _finalizeCanonicalTag(tag);
+}
+
+/**
+ * Parse non-tag Flipper Zero firmware auxiliary .nfc resource files:
+ * - "Filetype: Flipper EMV resources" (aid.nfc)
+ * - "Filetype: Flipper NFC resources" (skylanders.nfc, etc.)
+ * - "Filetype: Flipper NFC test" (nfc_nfca_signal_short.nfc RF pulse timings)
+ * Keeps importFlipperNfc() strict on "Flipper NFC device" tag dumps.
+ */
+export function parseFlipperAuxiliaryResource(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  let filetype = '';
+  let version = 0;
+  let dataLength = 0;
+  let plainDataHex = '';
+  let timingsLength = 0;
+  let timings = [];
+  const entries = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.replace(/#.*$/, '').trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(':');
+    if (colon < 0) continue;
+    const k = trimmed.slice(0, colon).trim();
+    const v = trimmed.slice(colon + 1).trim();
+    if (k === 'Filetype') filetype = v;
+    else if (k === 'Version') version = Number(v) || 0;
+    else if (filetype === 'Flipper NFC test') {
+      if (k === 'Data length') dataLength = Number(v) || 0;
+      else if (k === 'Plain data') plainDataHex = fmtHex(parseFlipperHexTokens(v).bytes);
+      else if (k === 'Timings length') timingsLength = Number(v) || 0;
+      else if (k === 'Timings') timings = v.split(/\s+/).filter(Boolean).map((n) => Number(n));
+    } else if (filetype === 'Flipper EMV resources' || filetype === 'Flipper NFC resources') {
+      if (/^[0-9A-Fa-f]+$/.test(k.replace(/\s+/g, ''))) {
+        entries.push({ code: k.replace(/\s+/g, '').toUpperCase(), name: v });
+      }
+    }
+  }
+
+  if (filetype === 'Flipper NFC test') {
+    return {
+      kind: 'flipper_nfc_test',
+      filetype,
+      version,
+      dataLength,
+      plainDataHex,
+      timingsLength: timingsLength || timings.length,
+      timings,
+    };
+  }
+  if (filetype === 'Flipper EMV resources' || filetype === 'Flipper NFC resources') {
+    return {
+      kind: filetype === 'Flipper EMV resources' ? 'flipper_emv_resources' : 'flipper_nfc_resources',
+      filetype,
+      version,
+      count: entries.length,
+      entries,
+    };
+  }
+  throw new Error(`Not a recognized Flipper auxiliary resource (Filetype: "${filetype || 'none'}")`);
 }

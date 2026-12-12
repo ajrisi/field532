@@ -25,8 +25,10 @@
       <div>Field532</div>
       <div style="font-size:11px;font-weight:500;color:var(--muted)"
            x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'PN532 Field Workbench · Web Serial, Python Bridge, or Simulator'"></div>
-      <div class="row" style="margin-top:4px;gap:6px">
+      <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
         <span class="pill" :class="connected ? 'pill-green' : 'pill-red'" x-text="connected ? '● Online' : '○ Offline'"></span>
+        <span class="pill pill-amber" x-show="connected && boardProfile && boardProfile.badge" x-text="boardProfile.badge" :title="boardProfile ? boardProfile.name : ''"></span>
+        <span class="pill pill-green" x-show="connected && baudrate > 115200" x-text="formatBaudLabel(baudrate)" title="Active high-speed PN532 HSU UART link rate"></span>
         <span class="pill pill-purple" x-show="emulation.running">◉ Emulating</span>
       </div>
     </div>
@@ -43,11 +45,14 @@
         <option :value="p.device" x-text="p.device"></option>
       </template>
     </select>
-    <select x-model.number="baudrate" :disabled="connected" style="width:98px" title="PN532 High-Speed UART (HSU) baud rate in bps (115200 is the NXP hardware power-on default).">
+    <select x-model.number="baudrate" :disabled="connected" style="width:104px" title="PN532 High-Speed UART (HSU) baud rate in bps (115200 is the NXP hardware power-on default; Field532 also auto-recovers active 230.4k–1.288M Turbo sessions on reconnect).">
       <option value="115200">115200</option>
-      <option value="9600">9600</option>
-      <option value="57600">57600</option>
       <option value="230400">230400</option>
+      <option value="460800">460800</option>
+      <option value="921600">921600</option>
+      <option value="1288000">1288000</option>
+      <option value="57600">57600</option>
+      <option value="9600">9600</option>
     </select>
     <button class="btn-primary" @click="connected ? disconnect() : connect()" :disabled="busy" x-text="connected ? 'Disconnect' : 'Connect'" title="Open or close the selected PN532 serial transport (runs wakeup + SAMConfiguration + GetFirmwareVersion)."></button>
     <button @click="dark = !dark" :title="dark ? 'Switch to light theme' : 'Switch to dark theme'" style="width:34px;height:34px;padding:0;justify-content:center;font-size:16px" x-text="dark ? '☀️' : '🌙'"></button>
@@ -56,10 +61,10 @@
 
 <!-- TABS -->
 <div class="tabs">
-  <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags, MIFARE Classic 1K/4K, DESFire, EMV, FeliCa, FIDO2, OpenPGP, PIV, ePassport, HID SEOS, Calypso, and MIFARE Plus with bit-level Memory Explorer.">Read</button>
+  <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags (Type 1-5, NTAG 223/224/413/424 DNA, Ultralight AES, MIFARE Classic Mini/1K/2K/4K, DESFire, ST25TB, PicoPass, SR176, ASK CTS, CryptoRF, Innovatron B', Kovio, FeliCa, LLCP/SNEP), smartcards (EMV, FIDO2, OpenPGP, PIV, ePassport, CIPURSE, CEPAS, T-money, VAS, Smart Tap, SEOS, Calypso), and .trace RF captures with bit-level Memory Explorer.">Read</button>
   <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 32 NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
-  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, write 3D printer filament spools, configure NTAG mirroring/counters, manage MIFARE Classic keys/value blocks/trailers/Gen1a/Gen2, DESFire, NTAG 424 SDM, and offline ePassport BAC.">Clone &amp; Other</button>
+  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, write 3D printer filament spools, provision NTAG 223/224 DNA &amp; NTAG 424 DNA SUN tags, authenticate Ultralight C/AES, manage MIFARE Classic keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, offline ePassport BAC, InCommunicateThru Type-B/B'/PicoPass/Kovio, and NFCIP-1 LLCP/SNEP Beam.">Clone &amp; Other</button>
   <button class="tab" :class="tab==='hooks' && 'active'" @click="tab='hooks'" title="Map NFC Tag UIDs to GET or POST webhooks with full tag JSON payload, sorting, and Save/Load config.">Hooks <span class="pill" :class="hooks.active ? 'pill-green' : 'pill-gray'" x-show="hooks.active || hooks.entries.length" x-text="hooks.active ? 'ON' : hooks.entries.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="27 RF, Crypto Keypair, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
@@ -86,7 +91,7 @@
   <!-- ==================== READ TAB ==================== -->
   <div x-show="tab==='read'">
     <div class="kv doc-banner" role="button" tabindex="0" @click="openReadmeTab('read-tab')" @keydown.enter="openReadmeTab('read-tab')" title="Open Read Tab documentation in README" style="margin-bottom:12px;font-size:12.5px">
-      <b>Read &amp; Inspect:</b> Tap any NFC tag (Type 1-4, MIFARE Classic/DESFire/Ultralight, NTAG, FeliCa), 3D printer filament spool, smartcard, security key, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.nfc</code>, <code>.bin</code>, <code>.mfd</code>, <code>.ndef</code>).
+      <b>Read &amp; Inspect:</b> Tap any NFC tag (Type 1-4, NTAG 223/224/424 DNA, Ultralight AES, MIFARE Classic/DESFire, FeliCa, Type-B ST25TB/SR176/CTS/CryptoRF/PicoPass, Innovatron B', Kovio), 3D printer filament spool, arcade/gaming card, smartcard, or passport to decode NDEF records, detect hidden post-<code>0xFE</code> data, verify NXP ECDSA originality, explore every byte/bit, diff tags, or import/export universal dumps (<code>.json</code>, <code>.pm3json</code>, <code>.mdjson</code>, <code>.nfc</code>, <code>.picopass</code>, <code>.dfc</code>, <code>.trace</code>, <code>.mct</code>/<code>.eml</code>, <code>.bin</code>/<code>.mfd</code>, <code>.ndef</code>).
     </div>
     <div class="card">
       <h3>
@@ -94,13 +99,13 @@
         <div class="row">
           <label class="row" style="font-size:12.5px" title="Continuously poll every 500ms and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:180px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x / NTAG 223 DNA PWD_AUTH (0x1B) password for reading password-protected Type 2 tags.">
-          <button type="button" class="btn-sm" :class="ntag22xForm.activeForReadWrite ? 'btn-blue' : ''" @click="ntag22xForm.activeForReadWrite = !ntag22xForm.activeForReadWrite" title="Enable automatic 3-pass AES-128 mutual authentication (0x1A 0x00) when reading or modifying protected NTAG 224 DNA (and StatusDetect) tags.">224 AES</button>
-          <input type="text" x-show="ntag22xForm.activeForReadWrite" x-model="ntag22xForm.aesKeyHex" placeholder="NTAG 224 AES Key (32 hex)" style="width:210px" class="mono" title="16-byte (32 hex char) NTAG 224 DNA AES_KEY used for 3-pass AES-128 mutual authentication (0x1A 0x00) when 224 AES is active.">
+          <button type="button" class="btn-sm" :class="ntag22xForm.activeForReadWrite ? 'btn-blue' : ''" @click="ntag22xForm.activeForReadWrite = !ntag22xForm.activeForReadWrite" title="Enable automatic 3-pass AES-128 mutual authentication (0x1A 0x00) when reading or modifying protected NTAG 224 DNA or MIFARE Ultralight AES (including CMAC_PROT) tags.">224/UL AES</button>
+          <input type="text" x-show="ntag22xForm.activeForReadWrite" x-model="ntag22xForm.aesKeyHex" placeholder="224 / UL-AES Key (32 hex)" style="width:210px" class="mono" title="16-byte (32 hex char) AES-128 key used for NTAG 224 DNA AES_KEY or MIFARE Ultralight AES DataProtKey 3-pass mutual authentication (0x1A 0x00 + CMAC_PROT) when 224/UL AES is active.">
           <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Keys panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || importedBundle || tagDiff" :disabled="busy" title="Clear the current tag scan or loaded bundle and reset the Read page back to empty for a fresh card.">Clear</button>
-          <label class="btn btn-sm btn-accent-outline" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), single or multi-tag .bin/.mfd/.dmp/.dump binary dump, .ndef file, or decryption key file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
-          <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
+          <label class="btn btn-sm btn-accent-outline" style="margin:0" title="Import any Field532 / Proxmark3 / Metrodroid .json/.pm3json/.mdjson, Flipper Zero .nfc/.picopass, Proxmark3 .trace RF wire capture or .dfc DESFire Credential, MifareClassicTool .mct / .eml, LLCP/SNEP or tag .bin/.mfd/.mfc/.dmp/.dump binary dump, .ndef file, or decryption key file.">Import Tag<input type="file" accept=".json,.pm3json,.mdjson,.nfc,.picopass,.mct,.eml,.dfc,.trace,.bin,.mfd,.mfc,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
+          <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds across ISO 14443-A/B, FeliCa, Jewel/Topaz, and automatic InCommunicateThru Type-B/B'/PicoPass/Kovio fallback.">
             <span x-text="busy ? 'Waiting / Scanning…' : 'Tap &amp; Read Tag'">Tap &amp; Read Tag</span>
           </button>
         </div>
@@ -158,28 +163,35 @@
               <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA ' + (lastTag.signature_curve || 'secp128r1') + ' verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
               <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="READ_SIG (32B secp128r1 or 48B secp192r1) did not match NXP published originality keys (possible compatible/clone chip).">Unverified Sig</span>
               <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard ? '🔐 Hidden Field532 Crypto Card (Post-0xFE)' : (lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)'))" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
+              <span class="pill" x-show="lastTag.tamper_status" :class="lastTag.tamper_status && (lastTag.tamper_status.intact || !lastTag.tamper_status.tampered) ? 'pill-green' : 'pill-red'" :title="lastTag.tamper_status ? (lastTag.tamper_status.summary || 'Physical TagTamper / StatusDetect conductive loop state') : ''" x-text="lastTag.tamper_status ? ((lastTag.tamper_status.intact || !lastTag.tamper_status.tampered) ? 'Tamper Seal Intact' : 'Tamper Loop Open / Latched') : ''"></span>
               <span class="pill pill-amber" x-show="multiTargets.length > 1" x-text="'⚠ ' + multiTargets.length + ' Tags Detected'" title="Multiple contactless tags were detected on the antenna coil at the same time. Details for Tg #1 are shown below."></span>
             </div>
             <div class="read-tag-actions">
-              <button class="btn-sm btn-blue" @click="loadTagToWrite()">Edit in Write</button>
-              <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected">Emulate</button>
+              <button class="btn-sm btn-blue" @click="loadTagToWrite()" title="Load this tag's decoded NDEF records (and any Type 2 Lock Control TLV 0x01) into the Write tab editor.">Edit in Write</button>
+              <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected" title="Emulate this tag's NDEF payload as a phone-scannable ISO 14443-4 Type 4 Tag (or FeliCa target) on the Emulate tab.">Emulate</button>
               <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #4) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
-              <button class="btn-sm" @click="tab='clone'">Clone</button>
-              <button class="btn-sm" @click="pinForCompare()">Pin for Diff</button>
-              <button class="btn-sm" x-show="compareTag" @click="runTagDiff()">Diff vs Pinned</button>
-              <button class="btn-sm" @click="exportFlipper()" title="Export Flipper Zero .nfc file (supports Type 2 pages, MIFARE Classic 1K/4K blocks, and DESFire/Type 4).">Flipper .nfc</button>
-              <button class="btn-sm" @click="exportTagBinary()" title="Export raw binary memory dump (.bin for Type 2, .mfd for MIFARE Classic 1K/4K, .ndef for NDEF-only tags).">Raw .bin/.mfd</button>
-              <button class="btn-sm" @click="exportTagJson()" title="Export lossless Field532 JSON containing all pages, sectors, DESFire apps, NTAG 424 SUN, EMV PPSE, and NDEF records.">JSON</button>
+              <button class="btn-sm" @click="tab='clone'" title="Open the Clone &amp; Other tab with this tag loaded as the active source.">Clone</button>
+              <button class="btn-sm" @click="pinForCompare()" title="Pin a snapshot of this tag so you can scan or import a second dump and compare page/block/NDEF differences.">Pin for Diff</button>
+              <button class="btn-sm" x-show="compareTag" @click="runTagDiff()" title="Compare the currently displayed tag byte-for-byte against the pinned reference snapshot.">Diff vs Pinned</button>
+              <button class="btn-sm" x-show="canExportFlipper(lastTag)" @click="exportFlipper()" title="Export Flipper Zero .nfc file (supports Type 2 pages, MIFARE Classic Mini/1K/2K/4K blocks, ST25TB, FeliCa, and DESFire/MIFARE Plus/Type 4).">Flipper .nfc</button>
+              <button class="btn-sm" x-show="lastTag && lastTag.family === 'picopass'" @click="exportPicopassFile()" title="Export Flipper Picopass (.picopass) 8-byte block dump.">Picopass .picopass</button>
+              <button class="btn-sm" @click="exportTagBinary()" title="Export raw binary dump (.bin for Type 2/ST25TB/PicoPass/SR176/CTS/CryptoRF/Kovio/LLCP-SNEP, .mfd for MIFARE Classic, .trace for RF wire captures, .ndef for NDEF-only tags)." x-text="lastTag && lastTag.family === 'rf_trace' ? 'Raw .trace' : 'Raw .bin/.mfd'">Raw .bin/.mfd</button>
+              <button class="btn-sm" @click="exportTagJson()" title="Export lossless Field532 v2 JSON containing all pages, sectors, DESFire/DFC apps, NTAG 22x/424 SUN, smartcard applets, RF trace metadata, and NDEF records.">JSON</button>
             </div>
           </div>
 
           <div class="grid-kv">
-            <div class="kv"><div class="kv-label"><span class="tip-label" title="Unique Identifier (4B single-size, 7B double-size, or 8B FeliCa IDm) burned into the chip at the factory (except Magic Cards).">UID / Serial</span></div><div class="kv-val" x-text="lastTag.uid || '-'"></div></div>
-            <div class="kv"><div class="kv-label"><span class="tip-label" title="Contactless RF modulation & framing standard (ISO 14443-A 106k, ISO 14443-B 106k, FeliCa 212/424k, or Jewel/Topaz).">Protocol</span></div><div class="kv-val" x-text="lastTag.protocol"></div></div>
-            <div class="kv"><div class="kv-label"><span class="tip-label" title="ATQA (Answer To Request A, 2B) encodes UID size & anti-collision; SAK (Select Acknowledge, 1B) identifies the chip family (0x00=Type 2, 0x08/0x18=MIFARE Classic 1K/4K, bit 5 0x20=ISO 14443-4).">ATQA / SAK</span></div><div class="kv-val" x-text="(lastTag.atqa || '-') + ' / ' + (lastTag.sak || '-')"></div></div>
-            <div class="kv"><div class="kv-label"><span class="tip-label" title="Decoded NDEF payload bytes currently stored vs total writable user memory capacity on this chip.">Memory Used</span></div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
-            <div class="kv"><div class="kv-label"><span class="tip-label" title="NFC Forum Capability Container: Page 3 (4B: 0xE1 magic, version, size/8, R/W access) on Type 2 tags, or File E103 (15-32B: CCLEN, Mapping v2.0, MLe/MLc, and E104/E105 File Control TLVs) on Type 4 / NTAG 424 DNA tags.">Capability Container</span></div><div class="kv-val kv-val-wrap" style="font-size:12px" x-text="lastTag.cc_hex || '-'"></div></div>
-            <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label"><span class="tip-label" title="Hardware 24-bit one-way NFC tap counter (NTAG21x READ_CNT 0x39). Automatically increments by +1 on each RF field tap when enabled.">NFC Tap Counter</span></div><div class="kv-val" x-text="lastTag.counter"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Unique Identifier / Serial Number: 4B/7B/10B ISO 14443-A UID, 4B Type-B PUPI, 8B ISO 14443-2B / ST25TB / SR176 UID, 8B PicoPass CSN, or 8B FeliCa IDm.">UID / Serial</span></div><div class="kv-val" x-text="lastTag.uid || '-'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Contactless RF modulation &amp; framing layer: ISO 14443-A/4A (106-848k), ISO 14443-B/2B/4B (10% ASK BPSK), Innovatron ISO 14443-B', FeliCa JIS X 6319-4 (212/424k), Jewel/Topaz, ISO 18092 NFC-DEP (LLCP/SNEP), or 13.56 MHz RF Trace.">Protocol</span></div><div class="kv-val" x-text="lastTag.protocol"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="ATQA (Answer To Request A, 2B) encodes Type-A UID size &amp; anti-collision; SAK (Select Acknowledge, 1B) identifies the Type-A family (0x00=Type 2, 0x09/0x08/0x18=MIFARE Classic Mini/1K/4K, bit 5 0x20=ISO 14443-4). Shows - / - on Type-B, FeliCa, and NFC-DEP targets.">ATQA / SAK</span></div><div class="kv-val" x-text="(lastTag.atqa || '-') + ' / ' + (lastTag.sak || '-')"></div></div>
+            <div class="kv" x-show="lastTag.atqb_hex"><div class="kv-label"><span class="tip-label" title="ISO/IEC 14443-3B Answer To Request Type B (12B: 0x50 + 4B PUPI + 4B Application Data + 3B Protocol Info).">Type-B ATQB</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.atqb_hex || '-'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Decoded NDEF or captured payload bytes currently stored vs total addressable user memory capacity on this target.">Memory Used</span></div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="NFC Forum Capability Container: Page 3 (4B: 0xE1 magic, version, size/8, R/W access) on Type 2 / ST25TB tags, Bytes 10-13 on Type 1, Block 00 AIB on FeliCa, or File E103 (15-32B) on Type 4 / NTAG 424 DNA tags.">Capability Container</span></div><div class="kv-val kv-val-wrap" style="font-size:12px" x-text="lastTag.cc_hex || '-'"></div></div>
+            <div class="kv" x-show="lastTag.counter !== null && lastTag.counter !== undefined"><div class="kv-label"><span class="tip-label" title="Hardware 24-bit one-way NFC tap counter (Type 2 READ_CNT 0x39). Automatically increments by +1 on each RF field tap when enabled.">NFC Tap Counter</span></div><div class="kv-val" x-text="lastTag.counter"></div></div>
+            <div class="kv" x-show="lastTag.ultralight_aes"><div class="kv-label"><span class="tip-label" title="MIFARE Ultralight AES (MF0AES20) hardware 3-pass AES-128 mutual auth (0x1A 0x00) &amp; CMAC_PROT secure messaging configuration at Pages 41-42.">Ultralight AES Config</span></div><div class="kv-val row" style="justify-content:space-between;gap:6px;font-size:12px"><span class="mono" x-text="lastTag.ultralight_aes ? ('AUTH0=' + lastTag.ultralight_aes.auth0 + ' · ' + (lastTag.ultralight_aes.protReadWrite ? 'PROT=R/W' : 'PROT=Write') + ' · CMAC=' + (lastTag.ultralight_aes.cmacProt ? 'ON' : 'OFF') + ' · LIM=' + (lastTag.ultralight_aes.authLim || '0')) : ''"></span><button type="button" class="btn-sm" @click="openUlAesLab()" title="Open Clone &amp; Other #8 in MIFARE Ultralight AES mode to authenticate or update DataProtKey, AUTH0, and CMAC_PROT.">Auth / Key in #8</button></div></div>
+            <div class="kv" x-show="lastTag.p2p_snep"><div class="kv-label"><span class="tip-label" title="NFC Forum LLCP 1.1 I-PDU header (DSAP / PTYPE / SSAP) and SNEP v1.0 request/response envelope decoded from this NFCIP-1 Peer-to-Peer capture.">LLCP / SNEP Frame</span></div><div class="kv-val row" style="justify-content:space-between;gap:6px;font-size:12px"><span class="mono" x-text="lastTag.p2p_snep ? ((lastTag.p2p_snep.dsap !== null ? ('DSAP ' + lastTag.p2p_snep.dsap + ' / SSAP ' + lastTag.p2p_snep.ssap + ' · ') : '') + 'SNEP ' + (lastTag.p2p_snep.snep_code_name || 'PUT') + ' (' + (lastTag.p2p_snep.declared_length ?? lastTag.used_bytes ?? 0) + 'B NDEF)') : ''"></span><button type="button" class="btn-sm" @click="tab='clone'; cloneCardsOpen.clone_snep=true" title="Open Clone &amp; Other #16 (NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam &amp; Receiver).">Beam / RX in #16</button></div></div>
+            <div class="kv" x-show="lastTag.kovio"><div class="kv-label"><span class="tip-label" title="Kovio / Thinfilm NFC Barcode 128-bit or 256-bit anticollision-less ROM bitstream CRC-16 check and ISO 7816-6 manufacturer ID.">NFC Barcode ROM</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.kovio ? (lastTag.kovio.bitLength + '-bit · Mfg ' + lastTag.kovio.manufacturerHex + ' · CRC ' + lastTag.kovio.crcStoredHex + (lastTag.kovio.crcValid ? ' (VALID)' : ' (Unverified)')) : ''"></div></div>
+            <div class="kv" x-show="lastTag.b_prime"><div class="kv-label"><span class="tip-label" title="Innovatron ISO 14443-B' (B-Prime) Answer-To-Reset captured via APGEN (01 0F FF FF 00 10) over PN532 Type-B InCommunicateThru.">Innovatron B' ATR</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.b_prime ? (lastTag.b_prime.atrHex + (lastTag.b_prime.records && lastTag.b_prime.records.length ? (' · ' + lastTag.b_prime.records.length + ' Calypso SFI rec(s)') : '')) : ''"></div></div>
           </div>
 
           <!-- Tag Diff Result -->
@@ -350,7 +362,7 @@
     <div class="card" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected" style="display:none;border-color:var(--purple)">
       <h3>
         <span>Hidden Post-<code>0xFE</code> Trailing Data Detected</span>
-        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasCryptoCard ? 'Field532 Hidden Crypto Card (0xF534)' : (lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? 'Field532 AES-128 Vault (0xF532)' : 'Field532 Post-0xFE Vault (Unencrypted 0xF533)') : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes'))) : ''"></span>
+        <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected ? (lastTag.hidden_data.hasCryptoCard ? 'Field532 Hidden Crypto Card (0xF534)' : (lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? 'Field532 AES-128 Vault (0xF532)' : 'Field532 Post-0xFE Vault (Unencrypted 0xF533)') : ((lastTag.hidden_data.totalBytes || 0) + ' hidden trailing bytes'))) : ''"></span>
       </h3>
       <p class="muted" style="margin-top:0;font-size:12px">Phones stop reading Type 2 NFC tags at the <code>0xFE</code> terminator byte. Field532 found non-zero hidden data starting at user-memory byte offset <b x-text="lastTag && lastTag.hidden_data ? lastTag.hidden_data.startByte : 0"></b>.</p>
       <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--blue)" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard">
@@ -372,34 +384,34 @@
       </div>
       <div class="kv mono" style="font-size:11.5px;word-break:break-all">
         <div class="kv-label">Raw Trailing Bytes After 0xFE</div>
-        <div x-text="lastTag && lastTag.hidden_data ? ('ASCII: ' + lastTag.hidden_data.trailingAscii) : ''"></div>
-        <div class="muted" x-text="lastTag && lastTag.hidden_data ? ('HEX: ' + lastTag.hidden_data.trailingHex) : ''"></div>
+        <div x-text="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected ? ('ASCII: ' + (lastTag.hidden_data.trailingAscii || '')) : ''"></div>
+        <div class="muted" x-text="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected ? ('HEX: ' + (lastTag.hidden_data.trailingHex || '')) : ''"></div>
       </div>
     </div>
 
-    <!-- Cryptographic & Security Smartcard Card (FIDO2 / OpenPGP / PIV / ePassport) -->
+    <!-- Cryptographic, Transit & Security Smartcard Card -->
     <div class="card" x-show="lastTag && lastTag.security_card" style="display:none">
       <h3>
-        <span>Cryptographic &amp; Security Smartcard Inspector (Read-Only)</span>
-        <span class="pill pill-blue">ISO 7816-4</span>
+        <span>Cryptographic, Transit &amp; Security Smartcard Inspector</span>
+        <span class="pill pill-blue" title="Non-destructive ISO/IEC 7816-4 SELECT AID &amp; public data-object inspection over ISO 14443-4A/4B.">ISO 7816-4</span>
       </h3>
       <div class="grid-kv">
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.fido2">
           <div class="kv">
-            <div class="kv-label">FIDO2 / CTAP2 / U2F Security Key</div>
+            <div class="kv-label"><span class="tip-label" title="FIDO Alliance NFC CTAP2 / U2F Authenticator (SELECT A0000006472F0001 + authenticatorGetInfo 0x04 CBOR capabilities &amp; offline AAGUID lookup).">FIDO2 / CTAP2 / U2F Security Key</span></div>
             <div class="kv-val" x-text="(lastTag.security_card.fido2.hardwareModel ? (lastTag.security_card.fido2.hardwareModel + ' · ') : '') + (lastTag.security_card.fido2.versions.join(', ') || lastTag.security_card.fido2.protocol) + (lastTag.security_card.fido2.aaguid ? (' · AAGUID ' + lastTag.security_card.fido2.aaguid) : '')"></div>
             <div class="muted mono" style="font-size:11px;margin-top:3px" x-show="lastTag.security_card.fido2.options || lastTag.security_card.fido2.firmwareVersion" x-text="(lastTag.security_card.fido2.firmwareVersion ? ('FW ' + lastTag.security_card.fido2.firmwareVersion + ' · ') : '') + (lastTag.security_card.fido2.options ? ('Options: ' + Object.entries(lastTag.security_card.fido2.options).map(([k,v]) => k + '=' + v).join(', ')) : '')"></div>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.openpgp">
           <div class="kv">
-            <div class="kv-label">OpenPGP Smartcard</div>
+            <div class="kv-label"><span class="tip-label" title="ISO 7816-4 OpenPGP Smartcard Application (SELECT D27600012401 + GET DATA 0065/006E public cardholder &amp; key fingerprints).">OpenPGP Smartcard</span></div>
             <div class="kv-val" x-text="(lastTag.security_card.openpgp.cardholder || 'Present') + (lastTag.security_card.openpgp.signFp ? (' · Sign FP: ' + lastTag.security_card.openpgp.signFp.slice(0,16) + '…') : '')"></div>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.piv">
           <div class="kv">
-            <div class="kv-label">NIST PIV Smartcard</div>
+            <div class="kv-label"><span class="tip-label" title="NIST SP 800-73 Personal Identity Verification Smartcard (SELECT A00000030800001000 + GET DATA CHUID 5FC102 &amp; X.509 PIV Auth Certificate 5FC105).">NIST PIV Smartcard</span></div>
             <div class="kv-val" x-text="(lastTag.security_card.piv.label || 'Present') + (lastTag.security_card.piv.guid ? (' · GUID: ' + lastTag.security_card.piv.guid) : '') + (lastTag.security_card.piv.expiry ? (' · Exp: ' + lastTag.security_card.piv.expiry) : '')"></div>
             <template x-if="lastTag.security_card.piv.cert">
               <div class="muted mono" style="font-size:11px;margin-top:4px" x-text="lastTag.security_card.piv.cert.compressed ? ('Public Auth Cert (GZIP, ' + lastTag.security_card.piv.cert.derBytesLen + 'B · SHA-256 ' + lastTag.security_card.piv.cert.sha256Thumbprint.slice(0,16) + '…)') : ('X.509 Auth Cert: ' + (lastTag.security_card.piv.cert.subject || '-') + ' · Issuer: ' + (lastTag.security_card.piv.cert.issuer || '-') + ' · ' + (lastTag.security_card.piv.cert.notBefore || '?') + ' to ' + (lastTag.security_card.piv.cert.notAfter || '?') + ' · ' + lastTag.security_card.piv.cert.keyAlgo + ' · SHA-256 ' + lastTag.security_card.piv.cert.sha256Thumbprint.slice(0,16) + '…')"></div>
@@ -408,25 +420,61 @@
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.epassport">
           <div class="kv">
-            <div class="kv-label">ICAO 9303 ePassport / eMRTD</div>
-            <div class="kv-val" x-text="lastTag.security_card.epassport.paceSupported ? ('Active · PACE Supported' + (lastTag.security_card.epassport.paceProtocols && lastTag.security_card.epassport.paceProtocols.length ? (' (' + lastTag.security_card.epassport.paceProtocols.map((p) => p.name).join(', ') + ')') : '')) : 'Active · BAC / Standard MRTD'"></div>
+            <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+              <div class="kv-label" style="margin:0"><span class="tip-label" title="ICAO Doc 9303 Electronic Machine Readable Travel Document (EF.CardAccess 011C PACE OIDs &amp; LDS AID A0000002471001).">ICAO 9303 ePassport / eMRTD</span></div>
+              <button type="button" class="btn-sm" @click="openBacLab()" title="Open Clone &amp; Other #14 to derive offline MRZ BAC keys and test Basic Access Control mutual authentication.">BAC Auth in #14</button>
+            </div>
+            <div class="kv-val" style="margin-top:3px" x-text="lastTag.security_card.epassport.paceSupported ? ('Active · PACE Supported' + (lastTag.security_card.epassport.paceProtocols && lastTag.security_card.epassport.paceProtocols.length ? (' (' + lastTag.security_card.epassport.paceProtocols.map((p) => p.name).join(', ') + ')') : '')) : 'Active · BAC / Standard MRTD'"></div>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.seos">
           <div class="kv">
-            <div class="kv-label">HID iCLASS SEOS Access Control</div>
+            <div class="kv-label"><span class="tip-label" title="HID Global Seos Contactless Access Credential (SELECT A0000004400001010001 returning ASN.1 OID diversifier &amp; cipher suite FCI).">HID iCLASS SEOS Access Control</span></div>
             <div class="kv-val mono" style="font-size:12px" x-text="'AID ' + lastTag.security_card.seos.aid + (lastTag.security_card.seos.fciHex ? (' · FCI: ' + lastTag.security_card.seos.fciHex.slice(0, 48)) : '')"></div>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.calypso">
           <div class="kv">
-            <div class="kv-label">Calypso Transit Smartcard</div>
+            <div class="kv-label"><span class="tip-label" title="Calypso Transit Smartcard (SELECT 1TIC.ICA / 315449432E494341 + READ RECORD on Environment SFI 07, Events SFI 08, Contracts SFI 09).">Calypso Transit Smartcard</span></div>
             <div class="kv-val mono" style="font-size:12px" x-text="lastTag.security_card.calypso.label + (lastTag.security_card.calypso.environmentHex ? (' · Env: ' + lastTag.security_card.calypso.environmentHex.slice(0, 32) + '…') : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.cipurse">
+          <div class="kv" style="border-left:3px solid var(--purple)">
+            <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+              <div class="kv-label" style="margin:0"><span class="tip-label" title="OSPT Alliance CIPURSE Rev2 open transit smartcard architecture (CIPURSE-L / S / T) with 3-pass AES-128 challenge-response mutual authentication (00 84 / 00 82).">OSPT CIPURSE Rev2 Transit Smartcard</span></div>
+              <button type="button" class="btn-sm" @click="openCipurseLab()" title="Open Clone &amp; Other #12 to run OSPT CIPURSE AES-128 mutual authentication and read/write CIPURSE elementary files.">Auth / R/W in #12</button>
+            </div>
+            <div class="kv-val mono" style="font-size:12px;margin-top:3px" x-text="(lastTag.security_card.cipurse.profile || 'CIPURSE') + ' · AID ' + (lastTag.security_card.cipurse.aid || '4144204631') + (lastTag.security_card.cipurse.ef2ff7Hex ? (' · EF.ID_INFO: ' + lastTag.security_card.cipurse.ef2ff7Hex.slice(0, 32)) : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.apple_vas">
+          <div class="kv">
+            <div class="kv-label"><span class="tip-label" title="Apple Wallet Value Added Services (SELECT OSE.VAS.01 + GET VAS DATA 80 CA 01 01).">Apple Wallet VAS Pass (OSE.VAS.01)</span></div>
+            <div class="kv-val mono" style="font-size:12px" x-text="(lastTag.security_card.apple_vas.appLabel || 'OSE.VAS.01') + ' · ' + (lastTag.security_card.apple_vas.protocolVersion || 'VAS 1.0') + (lastTag.security_card.apple_vas.capabilitiesHex ? (' · Caps ' + lastTag.security_card.apple_vas.capabilitiesHex) : '') + (lastTag.security_card.apple_vas.ecpFrameHex ? (' · ECP ' + lastTag.security_card.apple_vas.ecpFrameHex) : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.smart_tap">
+          <div class="kv">
+            <div class="kv-label"><span class="tip-label" title="Google Wallet Smart Tap 2.1 loyalty/transit pass handshake (AID A000000476D0000111).">Google Wallet Smart Tap 2.1</span></div>
+            <div class="kv-val mono" style="font-size:12px" x-text="'AID ' + (lastTag.security_card.smart_tap.aid || 'A000000476D0000111') + ' · v' + (lastTag.security_card.smart_tap.version || '2.1') + (lastTag.security_card.smart_tap.maxVersionHex ? (' (Max ' + lastTag.security_card.smart_tap.maxVersionHex + ')') : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.cepas">
+          <div class="kv" style="border-left:3px solid var(--green)">
+            <div class="kv-label"><span class="tip-label" title="Singapore CEPAS 2.0 (SS 518) electronic purse read via ReadPurse (90 32 03 00 00) and ReadTxLog (90 32 03 00 01).">Singapore CEPAS 2.0 Purse (EZ-Link / NETS)</span></div>
+            <div class="kv-val mono" style="font-size:12px" x-text="'Balance: ' + (lastTag.security_card.cepas.balanceFormatted || '-') + ' · CAN: ' + (lastTag.security_card.cepas.can || '-') + (lastTag.security_card.cepas.expiryDate ? (' · Exp: ' + lastTag.security_card.cepas.expiryDate) : '')"></div>
+          </div>
+        </template>
+        <template x-if="lastTag && lastTag.security_card && lastTag.security_card.tmoney">
+          <div class="kv" style="border-left:3px solid var(--blue)">
+            <div class="kv-label"><span class="tip-label" title="South Korea KS X 6924 T-money / Cashbee transit purse (AID D4100000030001 + Read Balance 90 4C 00 00 04).">Korea T-money Transit Purse (KS X 6924)</span></div>
+            <div class="kv-val mono" style="font-size:12px" x-text="'Balance: ' + (lastTag.security_card.tmoney.balanceFormatted || '-') + (lastTag.security_card.tmoney.cardNumber ? (' · Card #: ' + lastTag.security_card.tmoney.cardNumber) : '')"></div>
           </div>
         </template>
         <template x-if="lastTag && lastTag.security_card && lastTag.security_card.mifare_plus">
           <div class="kv" :style="lastTag.security_card.mifare_plus.aesEnforced ? 'border-left:3px solid var(--green)' : 'border-left:3px solid var(--amber)'">
-            <div class="kv-label">MIFARE Plus Security Level Audit</div>
+            <div class="kv-label"><span class="tip-label" title="Audits MIFARE Plus Security Level posture (SL0 unpersonalized, SL1 Crypto1 compatibility, SL2 hybrid, SL3 mandatory AES-128 ISO 14443-4).">MIFARE Plus Security Level Audit</span></div>
             <div class="kv-val" style="font-size:12px" x-text="lastTag.security_card.mifare_plus.securityLevel + ' · ' + lastTag.security_card.mifare_plus.detail"></div>
           </div>
         </template>
@@ -481,20 +529,24 @@
         <span>MIFARE DESFire / NTAG 424 DNA Inspector</span>
         <div class="row">
           <span class="pill" :class="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled ? 'pill-green' : 'pill-amber'" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424" title="Indicates whether Secure Dynamic Messaging (SDM / SUN) is currently enabled on NTAG 424 DNA File 02 (E104)." x-text="lastTag && lastTag.desfire && lastTag.desfire.ntag424 ? (lastTag.desfire.ntag424.sdmEnabled ? 'SDM / SUN Active' : 'SDM Off') : ''"></span>
-          <span class="pill pill-purple" x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
+          <span class="pill" x-show="lastTag && lastTag.desfire && lastTag.desfire.ttStatus" :class="lastTag && lastTag.desfire && lastTag.desfire.ttStatus && !lastTag.desfire.ttStatus.tampered ? 'pill-green' : 'pill-red'" :title="lastTag && lastTag.desfire && lastTag.desfire.ttStatus ? lastTag.desfire.ttStatus.summary : 'NTAG 424 DNA TagTamper GetTTStatus (0xF7) permanent and live conductive loop status.'" x-text="lastTag && lastTag.desfire && lastTag.desfire.ttStatus ? ('TagTamper ' + (lastTag.desfire.ttStatus.permChar || '?') + (lastTag.desfire.ttStatus.currChar || '?')) : ''"></span>
+          <span class="pill pill-purple" title="Identified DESFire / NTAG 413 / NTAG 424 silicon generation and non-volatile storage size." x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
+          <button type="button" class="btn-sm" x-show="lastTag && hasMemoryExplorer(lastTag) && !(lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.ndefFileSettings)" @click="inspectDesfireExplorer()" title="Jump to Memory Explorer to inspect this DESFire card's 28-byte GetVersion silicon descriptor and plain-readable application files.">Inspect in Memory Explorer</button>
+          <button type="button" class="btn-sm btn-blue" x-show="lastTag && lastTag.desfire && !lastTag.desfire.ntag424" @click="openDesfireLab()" title="Open Clone &amp; Other #12 with this card's first DESFire AID pre-filled for EV2/AES/3DES/DES mutual authentication and file Read/Write.">Auth / Files in #12</button>
           <button class="btn-sm btn-primary" x-show="lastTag && lastTag.desfire && (lastTag.desfire.ntag424 || (lastTag.desfire.sun && lastTag.desfire.sun.length))" @click="openTagInNtag424Lab()" title="Load this NTAG 424 DNA tag's SUN URL, UID, and File 02 SDM configuration into Clone &amp; Other #13 (NTAG 424 DNA Provisioner, SUN Verifier &amp; Tap Simulator).">Open in NTAG 424 Lab</button>
         </div>
       </h3>
       <template x-if="lastTag && lastTag.desfire">
         <div>
           <div class="grid-kv" style="margin-bottom:12px">
-            <div class="kv"><div class="kv-label">Vendor</div><div class="kv-val" x-text="lastTag.desfire.hwVendor"></div></div>
-            <div class="kv"><div class="kv-label">HW / SW Version</div><div class="kv-val" x-text="lastTag.desfire.hwVersion + ' / ' + lastTag.desfire.swVersion"></div></div>
-            <div class="kv"><div class="kv-label">Storage</div><div class="kv-val" x-text="lastTag.desfire.storage"></div></div>
-            <div class="kv" x-show="lastTag.desfire.freeMemory !== null"><div class="kv-label">Free Memory</div><div class="kv-val" x-text="lastTag.desfire.freeMemory + ' bytes'"></div></div>
-            <div class="kv"><div class="kv-label">Batch</div><div class="kv-val" x-text="lastTag.desfire.batch"></div></div>
-            <div class="kv"><div class="kv-label">Production</div><div class="kv-val" x-text="lastTag.desfire.production"></div></div>
-            <div class="kv" x-show="lastTag.desfire.piccKeySettings"><div class="kv-label">PICC Key Posture</div><div class="kv-val" style="font-size:12px" x-text="lastTag.desfire.piccKeySettings ? (lastTag.desfire.piccKeySettings.keyType + ' · ' + (lastTag.desfire.piccKeySettings.allowChangeMasterKey ? 'Master Changeable' : 'Master Frozen') + (lastTag.desfire.piccKey0Version ? (' · v' + lastTag.desfire.piccKey0Version) : '')) : ''"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Hardware vendor ID byte from DESFire GetVersion (0x60) frame 1 (0x04 = NXP Semiconductors).">Vendor</span></div><div class="kv-val" x-text="lastTag.desfire.hwVendor || '-'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Silicon hardware major.minor revision and embedded OS software major.minor revision from GetVersion (0x60) frames 1-2.">HW / SW Version</span></div><div class="kv-val" x-text="(lastTag.desfire.hwVersion || '-') + ' / ' + (lastTag.desfire.swVersion || '-')"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Total non-volatile EEPROM / Flash capacity encoded in GetVersion storage byte (or DFC Card Storage header).">Storage</span></div><div class="kv-val" x-text="lastTag.desfire.storage || '-'"></div></div>
+            <div class="kv" x-show="lastTag.desfire.freeMemory !== null && lastTag.desfire.freeMemory !== undefined"><div class="kv-label"><span class="tip-label" title="Unallocated PICC non-volatile memory reported by GetFreeMemory (0x6E).">Free Memory</span></div><div class="kv-val" x-text="lastTag.desfire.freeMemory + ' bytes'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="5-byte wafer fabrication batch number from GetVersion (0x60) frame 3 (or UID provenance on imported .dfc credentials).">Batch</span></div><div class="kv-val" x-text="lastTag.desfire.batch || '-'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="BCD manufacturing week and year from GetVersion (0x60) frame 3 bytes 26-27 (or PICC auth mode on imported .dfc credentials).">Production</span></div><div class="kv-val" x-text="lastTag.desfire.production || '-'"></div></div>
+            <div class="kv" x-show="lastTag.desfire.piccKeySettings"><div class="kv-label"><span class="tip-label" title="PICC Master Key Settings (GetKeySettings 0x45 on AID 000000): cipher family, whether Master Key #0 can still be changed, and Key #0 version.">PICC Key Posture</span></div><div class="kv-val" style="font-size:12px" x-text="lastTag.desfire.piccKeySettings ? (lastTag.desfire.piccKeySettings.keyType + ' · ' + (lastTag.desfire.piccKeySettings.allowChangeMasterKey ? 'Master Changeable' : 'Master Frozen') + (lastTag.desfire.piccKey0Version ? (' · v' + lastTag.desfire.piccKey0Version) : '')) : ''"></div></div>
+            <div class="kv" x-show="lastTag.desfire.dfc"><div class="kv-label"><span class="tip-label" title="Imported Proxmark3 / Standalone DESFire Credential (.dfc) metadata including exported application keys and UID provenance.">DFC Credential</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.desfire.dfc ? ('v' + lastTag.desfire.dfc.version + ' · ' + (lastTag.desfire.dfc.keyCount || 0) + ' key(s) · UID ' + (lastTag.desfire.dfc.uidProvenance || 'static')) : ''"></div></div>
             <div class="kv" x-show="ntag424KeyVersionsSummary(lastTag)"><div class="kv-label"><span class="tip-label" title="NTAG 424 DNA NDEF Application Key Versions (Keys 0..4 queried via GetKeyVersion 0x64). Factory keys report 0x00; rotated production keys report v0x01+.">App Key Versions (0x64)</span></div><div class="kv-val mono" style="font-size:12px" x-text="ntag424KeyVersionsSummary(lastTag)"></div></div>
           </div>
 
@@ -535,7 +587,7 @@
             <div class="kv" style="margin-bottom:8px">
               <div class="kv-label" x-text="'AID: 0x' + app.aid + ' (' + app.files.length + ' file(s))' + (app.keySettings ? (' · ' + app.keySettings.keyType + ' · ' + app.keySettings.maxKeys + ' key(s)' + (app.key0Version ? ' · v' + app.key0Version : '')) : '')"></div>
               <template x-for="f in app.files" :key="f.id">
-                <div class="mono" style="font-size:12px" x-text="'File ' + f.id + ': ' + f.type + ' · ' + f.comm + (f.size !== null ? (' · ' + f.size + 'B') : '') + ' · Access ' + f.access"></div>
+                <div class="mono" style="font-size:12px" x-text="'File ' + f.id + ': ' + (f.type || 'Data') + ' · ' + (f.comm || 'Plain') + (f.size !== null && f.size !== undefined ? (' · ' + f.size + 'B') : '') + ' · Access ' + (f.access || '----')"></div>
               </template>
             </div>
           </template>
@@ -552,7 +604,7 @@
       <template x-for="(a, ai) in (lastTag && lastTag.emv ? lastTag.emv.apps : [])" :key="ai">
         <div class="kv" style="margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px">
           <div>
-            <div class="kv-label" x-text="(a.knownName || 'EMV Application') + (a.priority !== null ? (' · Priority ' + a.priority) : '')"></div>
+            <div class="kv-label" x-text="(a.knownName || 'EMV Application') + (a.priority !== null && a.priority !== undefined ? (' · Priority ' + a.priority) : '')"></div>
             <div class="kv-val" x-text="'AID: ' + a.aid + (a.label ? ('  (' + a.label + ')') : '')"></div>
           </div>
           <button class="btn-sm btn-blue" @click="readEmvDetails(a.aid)" :disabled="!connected || busy" title="Send SELECT AID -> GPO -> READ RECORD (read-only) to inspect public masked PAN, expiry, and label.">Read Public Data</button>
@@ -608,7 +660,10 @@
     <div class="card" x-show="lastTag && lastTag.proprietary_tag" style="display:none;border-color:var(--purple)">
       <h3>
         <span x-text="lastTag && lastTag.proprietary_tag ? ((lastTag.proprietary_tag.is_gaming ? 'Gaming Tag Analysis: ' : 'Non-NDEF Binary Analysis: ') + lastTag.proprietary_tag.platform) : ''"></span>
-        <span class="pill pill-purple" x-text="lastTag && lastTag.proprietary_tag ? ('Confidence: ' + lastTag.proprietary_tag.confidence) : ''"></span>
+        <div class="row">
+          <span class="pill pill-purple" title="Structural signature, key-derivation, checksum, and Shannon byte-entropy match confidence." x-text="lastTag && lastTag.proprietary_tag ? ('Confidence: ' + lastTag.proprietary_tag.confidence) : ''"></span>
+          <button type="button" class="btn-sm btn-primary" x-show="lastTag && lastTag.proprietary_tag && lastTag.proprietary_tag.kind === 'gaming_sega_aime'" @click="openAimeProvisioner()" title="Load this 20-digit BCD Access Code into Clone &amp; Other #9 to edit or provision onto a MIFARE Classic 1K card.">Provision / Edit in #9</button>
+        </div>
       </h3>
       <p class="muted" style="margin-top:0;margin-bottom:10px;font-size:12.5px" x-text="lastTag && lastTag.proprietary_tag ? lastTag.proprietary_tag.summary : ''"></p>
       <div class="rec-detail-grid" style="grid-template-columns:165px 1fr">
@@ -757,6 +812,57 @@
       </template>
     </div>
 
+    <!-- RF Packet Trace Timeline & Wireshark .pcap Bridge (Proxmark3 .trace) -->
+    <div class="card" x-show="lastTag && lastTag.rf_trace" style="display:none;border-color:var(--blue)">
+      <h3>
+        <span>
+          <span>RF Packet Trace Timeline</span>
+          <span class="pill pill-blue" style="margin-left:6px" title="Detected ISO 14443 / ISO-DEP air-interface protocol from wire framing." x-text="lastTag && lastTag.rf_trace ? lastTag.rf_trace.detectedProtocol : ''"></span>
+          <span class="pill pill-purple" style="margin-left:4px" title="Inferred contactless target silicon or smartcard application profile." x-text="lastTag && lastTag.rf_trace ? lastTag.rf_trace.inferredTarget : ''"></span>
+        </span>
+        <div class="row" style="gap:6px">
+          <button class="btn-sm btn-blue" @click="inspectRfTracePacket(0)" title="Jump to Memory Explorer to inspect individual wire bytes, ISO-DEP PCB bitfields, and CRC bytes.">Inspect Bytes</button>
+          <button class="btn-sm btn-primary" @click="exportRfTracePcap()" title="Convert this 13.56 MHz RF packet capture into a Wireshark-compatible libpcap v2.4 (.pcap, DLT_USER0=147) file with microsecond carrier-cycle timestamps.">Export Wireshark .pcap</button>
+        </div>
+      </h3>
+      <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px;font-size:12px">
+        <span class="muted mono" x-text="lastTag && lastTag.rf_trace ? (lastTag.rf_trace.filename + ' · ' + lastTag.rf_trace.packetCount + ' frames (Reader TX: ' + lastTag.rf_trace.readerFrames + ', Tag RX: ' + lastTag.rf_trace.tagFrames + ') · Span: ' + lastTag.rf_trace.totalSpanMs + ' ms (' + lastTag.rf_trace.totalSpanCycles + ' cycles @ 13.56 MHz)') : ''"></span>
+        <input type="text" x-model="rfTraceFilter" placeholder="Filter hex, APDU, AID, or Reader/Tag..." style="width:260px;padding:4px 8px;font-size:12px" title="Filter captured RF frames by command annotation, AID, direction (Reader / Tag), or hex bytes.">
+      </div>
+      <div class="row" style="gap:5px;flex-wrap:wrap;margin-bottom:8px" x-show="lastTag && lastTag.rf_trace && lastTag.rf_trace.aidsProbed && lastTag.rf_trace.aidsProbed.length">
+        <span class="muted" style="font-size:11.5px">Probed ISO 7816 AIDs:</span>
+        <template x-for="aid in (lastTag && lastTag.rf_trace && lastTag.rf_trace.aidsProbed ? lastTag.rf_trace.aidsProbed : [])" :key="aid">
+          <span class="pill pill-purple mono" style="font-size:11px" title="ISO 7816-4 SELECT AID observed in this RF capture." x-text="aid"></span>
+        </template>
+      </div>
+      <div style="max-height:300px;overflow-y:auto;border:1px solid var(--border);border-radius:8px">
+        <table class="mem-table" style="margin:0">
+          <thead>
+            <tr>
+              <th style="width:52px" title="Chronological packet index (click any row to pin in Memory Explorer).">#</th>
+              <th style="width:128px" title="Relative time in milliseconds from first frame and inter-frame turnaround delta in microseconds (13.56 MHz carrier cycles).">+Time (Delta)</th>
+              <th style="width:74px" title="Frame direction: Reader -> Tag (PCD modulation) or Tag -> Reader (PICC load modulation).">Dir</th>
+              <th title="Raw over-the-air hexadecimal frame bytes (including ISO 14443 CRC_A / CRC_B where transmitted).">Wire Hex</th>
+              <th title="Decoded ISO 14443-A/B, Apple ECP, UL-AES, MIFARE Plus SL3, DESFire, or ISO 7816-4 APDU meaning.">Decoded Protocol Annotation</th>
+            </tr>
+          </thead>
+          <tbody>
+            <template x-for="pkt in filteredRfTracePackets()" :key="pkt.index">
+              <tr style="cursor:pointer" @click="inspectRfTracePacket(pkt.index)" :title="'Click to inspect Frame #' + pkt.index + ' byte-by-byte in Memory Explorer.'">
+                <td class="mono muted" x-text="'#' + pkt.index"></td>
+                <td class="mono" style="font-size:11px;white-space:nowrap" x-text="'+' + pkt.relMs + 'ms (' + (pkt.deltaUs >= 0 ? '+' : '') + pkt.deltaUs + 'us)'"></td>
+                <td>
+                  <span class="pill mono" :class="pkt.isResponse ? 'pill-green' : 'pill-blue'" style="font-size:10.5px;padding:1px 6px" x-text="pkt.dirShort"></span>
+                </td>
+                <td class="mono" style="font-size:11.5px;word-break:break-all" x-text="pkt.hex"></td>
+                <td style="font-size:11.5px" x-text="pkt.annotation"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <!-- Memory Explorer -->
     <div class="card" id="memory-explorer-card" x-show="hasMemoryExplorer(lastTag)" style="display:none">
       <h3>
@@ -790,6 +896,19 @@
               <span style="cursor:help" title="16-byte FeliCa NDEF (Service 0x000B) or custom/transit service data blocks.">■ 16B Service Blocks</span>
             </div>
           </template>
+          <template x-if="memoryExplorerMode(lastTag) === 'p2p_snep'">
+            <div class="row" style="font-size:11px;gap:6px">
+              <span class="byte-pill byte-t4-nlen" style="cursor:help;margin:0" title="NFC Forum LLCP 1.1 Data Link Header (6-bit DSAP, 4-bit PTYPE, 6-bit SSAP, and N(S)/N(R) sliding-window sequence nibbles).">LLCP 1.1</span>
+              <span class="byte-pill byte-sdm-ctr" style="cursor:help;margin:0" title="NFC Forum SNEP v1.0 6-Byte Header (Version 0x10, Request/Response Code, and 32-bit BE Information Length).">SNEP v1.0</span>
+              <span class="byte-pill byte-sdm-macin" style="cursor:help;margin:0" title="Embedded NDEF Message payload beamed over ISO 18092 NFC-DEP.">Beamed NDEF</span>
+            </div>
+          </template>
+          <template x-if="memoryExplorerMode(lastTag) === 'rf_trace'">
+            <div class="row" style="font-size:11px;gap:6px">
+              <span class="byte-pill byte-t4-nlen" style="cursor:help;margin:0" title="Reader -> Tag (PCD) command frame bytes.">Reader -&gt; Tag</span>
+              <span class="byte-pill byte-sdm-ctr" style="cursor:help;margin:0" title="Tag -> Reader (PICC) load-modulated response bytes.">Tag &lt;- Reader</span>
+            </div>
+          </template>
         </div>
       </h3>
 
@@ -800,7 +919,7 @@
             <table class="mem-table">
               <thead>
                 <tr>
-                  <th title="4-byte page address in decimal and hexadecimal.">Page</th>
+                  <th title="Page or block address in decimal and hexadecimal." x-text="pageRowUnit(lastTag)">Page</th>
                   <th title="Hover any byte to inspect its bitfield; click any byte or page number to pin it in the Inspector.">Bytes (Hover / Click)</th>
                   <th title="Printable 7-bit ASCII characters for this 4-byte page (non-printable bytes shown as dots).">ASCII</th>
                   <th title="Memory region and decoded protocol/TLV/mirror role for this page.">Region / Role</th>
@@ -810,10 +929,10 @@
               <tbody>
                 <template x-for="p in displayType2Pages(lastTag)" :key="p.page">
                   <tr :class="'reg-' + p.region" @mouseenter="inspectType2(p.page, null)">
-                    <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" :title="'Click to pin Page ' + p.page + ' (card byte offset ' + (p.page * 4) + '..' + (p.page * 4 + 3) + ') in the Inspector.'" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
+                    <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" :title="pageRowTitle(p)" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
                     <td>
                       <template x-if="editPageNum === p.page">
-                        <input type="text" x-model="editPageHex" class="mono" style="width:125px;padding:2px 6px" title="Enter 4 bytes (8 hex characters) to write to this Type 2 user-memory page.">
+                        <input type="text" x-model="editPageHex" class="mono" :style="lastTag && lastTag.family === 'picopass' ? 'width:185px;padding:2px 6px' : 'width:125px;padding:2px 6px'" :title="inlineEditTooltip(lastTag, p)">
                       </template>
                       <template x-if="editPageNum !== p.page">
                         <span>
@@ -832,12 +951,12 @@
                     <td x-text="p.ascii"></td>
                     <td x-text="type2PageRole(p)" :title="'Memory role for Page ' + p.page + ': ' + type2PageRole(p)"></td>
                     <td>
-                      <template x-if="!memViewPlaintext && p.region === 'user' && editPageNum !== p.page">
-                        <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected" title="Edit and write these 4 user-memory bytes directly to the tag over PN532.">Edit</button>
+                      <template x-if="canInlineEditPage(lastTag, p) && editPageNum !== p.page">
+                        <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected || multiTargets.length > 1" :title="inlineEditTooltip(lastTag, p)">Edit</button>
                       </template>
                       <template x-if="editPageNum === p.page">
                         <span class="row">
-                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)" :disabled="!connected || busy" title="Write this 4-byte page to the tag and re-read to verify.">Save</button>
+                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)" :disabled="!connected || busy" title="Write this page or block to the tag and re-read to verify.">Save</button>
                           <button class="btn-sm" @click="editPageNum = null" title="Cancel single-page edit.">Cancel</button>
                         </span>
                       </template>
@@ -988,10 +1107,10 @@
       <h3>
         <span>Add an NDEF Record</span>
         <div class="row">
-          <button class="btn-sm" @click="saveTemplate()" :disabled="!writeRecords.length">Save JSON</button>
-          <button class="btn-sm" @click="exportRawNdef()" :disabled="!writeRecords.length">Raw .ndef</button>
+          <button class="btn-sm" @click="saveTemplate()" :disabled="!writeRecords.length" title="Export the current Write tab NDEF record layout as a reusable Field532 JSON template.">Save JSON</button>
+          <button class="btn-sm" @click="exportRawNdef()" :disabled="!writeRecords.length" title="Download the encoded raw NDEF message bytes (.ndef) without chip-specific page/block framing.">Raw .ndef</button>
           <label class="btn btn-sm" style="margin:0" title="Load a previously exported Field532 NDEF record layout (.json) into the Write editor.">Load JSON<input type="file" accept=".json" @change="loadTemplate($event)" style="display:none"></label>
-          <button class="btn-sm" @click="clearWriteRecords()" x-show="writeRecords.length">Clear All</button>
+          <button class="btn-sm" @click="clearWriteRecords()" x-show="writeRecords.length" title="Remove all NDEF records from the current Write tab layout.">Clear All</button>
         </div>
       </h3>
       <div class="picker-grid">
@@ -1011,9 +1130,11 @@
         <div class="row">
           <span class="mono muted" style="font-size:12px" x-text="ndefSize.ndef_bytes + 'B NDEF (' + ndefSize.tlv_bytes + 'B on tag' + (ndefSize.lock_tlv_bytes ? (' · +' + ndefSize.lock_tlv_bytes + 'B Lock TLV 0x01') : '') + ')'"></span>
           <select x-model.number="targetCapacity" @change="updateNdefSize()" style="font-size:12px;padding:4px 8px" title="Select target tag user-memory capacity (bytes) to preview how much space the current NDEF layout consumes.">
-            <option value="144">NTAG213 / 223 DNA (144B)</option>
+            <option value="144">NTAG213 / 223 DNA / UL-AES (144B)</option>
+            <option value="160">NTAG 413 DNA / ST25TN01K (160B)</option>
             <option value="208">NTAG 224 DNA (208B)</option>
             <option value="256">NTAG 424 DNA (256B File 02)</option>
+            <option value="484">ST25TB04K / SRIX4K (484B)</option>
             <option value="504">NTAG215 (504B)</option>
             <option value="888">NTAG216 (888B)</option>
             <option value="48">Ultralight (48B)</option>
@@ -1105,11 +1226,11 @@
           <label class="row" style="font-size:12.5px" title="Read back written pages after programming and verify every byte matches the intended NDEF payload."><input type="checkbox" x-model="writeVerify"> Verify read-back</label>
         </div>
         <div class="row">
-          <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length">Emulate</button>
-          <button :class="batchWriteRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchWrite()" :disabled="!connected || !writeRecords.length">
+          <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length" title="Emulate the current Write tab NDEF layout immediately as a phone-scannable ISO 14443-4 Type 4 Tag.">Emulate</button>
+          <button :class="batchWriteRunning ? 'btn-danger' : 'btn-blue'" @click="toggleBatchWrite()" :disabled="!connected || !writeRecords.length" title="Continuously program this NDEF layout onto a stack of tags one after another as each new UID is tapped.">
             <span x-text="batchWriteRunning ? ('■ Stop Batch (' + batchWriteCount + ' written)') : 'Batch Write'"></span>
           </button>
-          <button class="btn-primary" @click="writeToTag()" :disabled="!connected || busy || !writeRecords.length">
+          <button class="btn-primary" @click="writeToTag()" :disabled="!connected || busy || !writeRecords.length || (multiTargets && multiTargets.length > 1)" title="Write the encoded NDEF message to the tag on the reader (supports Type 1, Type 2 incl. NTAG 224 DNA &amp; Ultralight AES, Type 3 FeliCa, Type 4A/4B incl. NTAG 424 DNA EV2, MIFARE Classic MAD1, and ST25TB) with optional read-back verification.">
             <span x-text="busy ? 'Writing…' : 'Write to Tag (' + ndefSize.tlv_bytes + 'B)'"></span>
           </button>
         </div>
@@ -1142,10 +1263,10 @@
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
     <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('clone-other-tab')" @keydown.enter="openReadmeTab('clone-other-tab')" title="Open Clone &amp; Other Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, write 3D printer filament spools, configure NTAG21x passwords/mirroring/OTP locks, provision NTAG 223/224 DNA (StatusDetect) &amp; NTAG 424 DNA cryptographic SUN anti-cloning tags, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, and test offline ePassport BAC.</div>
+      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, write 3D printer filament spools, configure NTAG21x passwords/mirroring/OTP locks, provision NTAG 223/224 DNA (StatusDetect) &amp; NTAG 424 DNA (TagTamper) SUN anti-cloning tags, authenticate Ultralight C (3DES) &amp; Ultralight AES (<code>CMAC_PROT</code>), manage MIFARE Classic dictionaries/MAD1/Value Blocks/Sega Aime/Gen1a-Gen4 Magic Cards, run DESFire &amp; OSPT CIPURSE file ops, test offline ePassport BAC, drive raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio tags, and push/receive NFCIP-1 LLCP/SNEP NDEF beams.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 14 Clone &amp; Other tool cards.">Expand All</button>
-        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 14 Clone &amp; Other tool cards.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 16 Clone &amp; Other tool cards.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 16 Clone &amp; Other tool cards.">Collapse All</button>
       </div>
     </div>
 
@@ -1605,35 +1726,57 @@
       </div>
     </div>
 
-    <!-- 8. MIFARE Ultralight C (3DES Auth 0x1A) -->
+    <!-- 8. MIFARE Ultralight C (3DES) & Ultralight AES (AES-128 + CMAC_PROT 0x1A) -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_ulc')" :aria-expanded="Boolean(cloneCardsOpen['clone_ulc'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">8. MIFARE Ultralight C (3DES Auth <code>0x1A</code>)</span>
-          <span class="lab-head-sub">Authenticate Ultralight C with 2-key 3DES-CBC and update pages 44-47 key and AUTH0/AUTH1 settings</span>
+          <span class="lab-head-title">8. MIFARE Ultralight C (3DES) &amp; Ultralight AES (<code>0x1A</code> Auth)</span>
+          <span class="lab-head-sub">Authenticate Ultralight C (2-key 3DES) or Ultralight AES (AES-128 + CMAC_PROT) and provision keys &amp; AUTH0</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_ulc'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="cloneCardsOpen['clone_ulc']">
-        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
-          <b>Safety Warning:</b> Writing a new 16-byte 3DES key to pages 44-47 with <code>AUTH0 &lt; 48</code> will permanently lock out protected pages if the key is lost.
+        <div class="field" style="margin-bottom:10px">
+          <label class="tip-label" title="Choose MIFARE Ultralight C (MF0ICU2, 48 pages, 2-key 3DES at pages 44-47) or MIFARE Ultralight AES (MF0AES20, 60 pages, AES-128 DataProtKey at pages 48-51 + optional CMAC_PROT secure messaging).">Target Chip &amp; Cipher</label>
+          <select x-model="ulcForm.mode" @change="ulcForm.auth0 = ulcForm.mode === 'ulaes' ? 60 : 48" title="Select MIFARE Ultralight C (2-key 3DES-CBC) or MIFARE Ultralight AES (AES-128-CBC + CMAC_PROT).">
+            <option value="ulc">MIFARE Ultralight C (MF0ICU2 · 2-Key 3DES-CBC · Pages 44-47)</option>
+            <option value="ulaes">MIFARE Ultralight AES (MF0AES20 · AES-128-CBC + CMAC_PROT · Pages 48-51)</option>
+          </select>
         </div>
-        <div class="grid2" style="gap:10px">
+        <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:12px">
+          <b>Safety Warning:</b>
+          <span x-show="ulcForm.mode !== 'ulaes'">Writing a new 16-byte 3DES key to pages 44-47 with <code>AUTH0 &lt; 48</code> will permanently lock out protected pages if the key is lost.</span>
+          <span x-show="ulcForm.mode === 'ulaes'">Writing a new 16-byte AES-128 <code>DataProtKey</code> to pages 48-51 with <code>AUTH0 &lt; 60</code> will permanently lock out protected pages if the key is lost. Field532 verifies mutual authentication with the new key before committing <code>AUTH0</code>.</span>
+        </div>
+        <div class="grid2" style="gap:10px" x-show="ulcForm.mode !== 'ulaes'">
           <div class="field">
             <label class="tip-label" title="16-byte (32 hex char) 2-key 3DES key used for Ultralight C 0x1A mutual authentication. Default NXP key is 49454D4B41455242214E4143554F5946.">Current 3DES Key (32 hex)</label>
-            <input type="text" x-model="ulcForm.keyHex" class="mono">
+            <input type="text" x-model="ulcForm.keyHex" class="mono" title="Current 16-byte (32 hex char) 2-key 3DES key on the Ultralight C tag.">
           </div>
           <div class="field">
             <label class="tip-label" title="New 16-byte 3DES key written to Ultralight C pages 44-47.">New 3DES Key (32 hex)</label>
-            <input type="text" x-model="ulcForm.newKeyHex" class="mono">
+            <input type="text" x-model="ulcForm.newKeyHex" class="mono" title="New 16-byte (32 hex char) 2-key 3DES key to program into pages 44-47.">
           </div>
         </div>
-        <label class="row" style="margin-bottom:10px;font-size:12.5px" title="When checked, Read and Write automatically perform 3DES 0x1A authentication with the key above."><input type="checkbox" x-model="ulcForm.activeForReadWrite"> Use 3DES key automatically on Read &amp; Write</label>
-        <div class="row" style="margin-bottom:10px">
-          <div class="field" style="flex:1"><label class="tip-label" title="First page requiring 3DES auth (4-47; 48 disables auth).">AUTH0 Page</label><input type="number" x-model.number="ulcForm.auth0" min="3" max="48"></div>
-          <div class="field" style="flex:1"><label class="tip-label" title="0 = Read & Write require auth; 1 = Write-only requires auth.">AUTH1 Mode</label><select x-model.number="ulcForm.auth1"><option value="0">0 - Read &amp; Write</option><option value="1">1 - Write-Only</option></select></div>
+        <div class="grid2" style="gap:10px" x-show="ulcForm.mode === 'ulaes'">
+          <div class="field">
+            <label class="tip-label" title="16-byte (32 hex char) AES-128 DataProtKey (keyNo=0x00) used for Ultralight AES 0x1A 0x00 mutual authentication. Factory default is 32 zeros.">Current DataProtKey (32 hex)</label>
+            <input type="text" x-model="ulcForm.aesKeyHex" class="mono" title="Current 16-byte (32 hex char) Ultralight AES DataProtKey (keyNo 0x00).">
+          </div>
+          <div class="field">
+            <label class="tip-label" title="New 16-byte AES-128 DataProtKey written in reversed byte order (K15..K00) to pages 48-51.">New DataProtKey (32 hex)</label>
+            <input type="text" x-model="ulcForm.newAesKeyHex" class="mono" title="New 16-byte (32 hex char) Ultralight AES DataProtKey (written reversed K15..K00 across pages 48-51).">
+          </div>
         </div>
-        <button class="btn-primary" @click="setUltralightCKey()" :disabled="!connected || busy" title="Authenticate with the current 3DES key and write the new 16-byte key + AUTH0/AUTH1 pages.">Update Ultralight C Key &amp; AUTH</button>
+        <div class="row" style="gap:14px;margin-bottom:10px;font-size:12.5px;flex-wrap:wrap">
+          <label class="row" title="When checked, Read and Write automatically perform 0x1A mutual authentication with the key above."><input type="checkbox" x-model="ulcForm.activeForReadWrite"> <span x-text="ulcForm.mode === 'ulaes' ? 'Use Ultralight AES key automatically on Read & Write' : 'Use 3DES key automatically on Read & Write'"></span></label>
+          <label class="row" x-show="ulcForm.mode === 'ulaes'" title="Sets CFG1 byte 0 bit 5 (CMAC_PROT=1): requires an 8-byte odd-truncated AES-128-CMAC on every authenticated command and verifies the tag's 8-byte response CMAC."><input type="checkbox" x-model="ulcForm.cmacProt"> Enable <code>CMAC_PROT</code> Secure Messaging (CFG1 bit 5)</label>
+        </div>
+        <div class="row" style="margin-bottom:10px">
+          <div class="field" style="flex:1"><label class="tip-label" :title="ulcForm.mode === 'ulaes' ? 'First page requiring AES-128 auth (4-59; 60 / 0x3C disables auth).' : 'First page requiring 3DES auth (4-47; 48 disables auth).'">AUTH0 Page</label><input type="number" x-model.number="ulcForm.auth0" min="3" :max="ulcForm.mode === 'ulaes' ? 60 : 48" :title="ulcForm.mode === 'ulaes' ? 'First page protected by AES-128 auth (4-59; 60 disables protection).' : 'First page protected by 3DES auth (4-47; 48 disables protection).'"></div>
+          <div class="field" style="flex:1"><label class="tip-label" title="0 = Read & Write require auth (PROT=1 on UL-AES); 1 = Write-only requires auth (PROT=0 on UL-AES).">Protection Mode</label><select x-model.number="ulcForm.auth1" title="Choose whether both Reads &amp; Writes require authentication, or Writes only."><option value="0">0 - Read &amp; Write</option><option value="1">1 - Write-Only</option></select></div>
+        </div>
+        <button class="btn-primary" @click="setUltralightCKey()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" :title="ulcForm.mode === 'ulaes' ? 'Authenticate with current DataProtKey, write new reversed 16-byte AES key (pages 48-51), re-verify auth, and update CFG0/CFG1.' : 'Authenticate with current 3DES key and write new 16-byte key + AUTH0/AUTH1 pages.'" x-text="ulcForm.mode === 'ulaes' ? 'Update Ultralight AES Key & CFG' : 'Update Ultralight C Key & AUTH'"></button>
       </div>
     </div>
 
@@ -1641,9 +1784,9 @@
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_mfc')" :aria-expanded="Boolean(cloneCardsOpen['clone_mfc'])">
         <div class="lab-head-main">
-          <span class="lab-head-title"><span>9. MIFARE Classic Custom Keys, MAD1 &amp; Value Blocks</span>
+          <span class="lab-head-title"><span>9. MIFARE Classic Custom Keys, MAD1, Value Blocks &amp; Arcade IC</span>
           <span class="pill pill-blue" x-show="customKeys.length" x-text="customKeys.length + ' pinned'"></span></span>
-          <span class="lab-head-sub">Pin custom 6-byte keys for Read/Write, import .dic key lists, format MAD1 NDEF, and modify Value Blocks</span>
+          <span class="lab-head-sub">Pin custom 6-byte keys, import .dic/.keys/.farebotkeys lists, format MAD1 NDEF, modify Value Blocks, and provision Sega Aime / Banapassport BCD Access Codes</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_mfc'] ? '−' : '+'"></span>
       </div>
@@ -1651,7 +1794,7 @@
         <div class="row" style="margin-bottom:10px">
           <input type="text" x-model="newCustomKey" placeholder="Add 6-byte key (12 hex)" class="mono" style="flex:1" title="Custom 6-byte MIFARE Classic Key A/B (12 hex chars) tried automatically during Read and Write.">
           <button class="btn-sm btn-primary" @click="addCustomKey()" title="Pin this 6-byte key into localStorage for automatic Read/Write authentication.">Add Key</button>
-          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, or Flipper mf_classic_dict.nfc key dictionary file. Lists >32 keys route automatically to Lab #1.">Import .dic<input type="file" accept=".dic,.keys,.nfc,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
+          <label class="btn btn-sm" style="margin:0" title="Import a .dic, .keys, Metrodroid/FareBot .farebotkeys (JSON or binary), or Flipper mf_classic_dict.nfc key dictionary file. Lists >32 keys route automatically to Lab #1.">Import .dic / .keys<input type="file" accept=".dic,.keys,.nfc,.farebotkeys,.json,.txt" @change="importKeyDictFile($event)" style="display:none"></label>
           <button class="btn-sm btn-blue" @click="formatMifareMadNdef()" :disabled="!connected || busy" title="Format a blank MIFARE Classic 1K card as a phone-readable NFC Forum MAD1 NDEF tag (Sector 0 MAD1 + Key A D3F7D3F7D3F7).">Format MAD1 NDEF</button>
         </div>
         <div class="row" style="margin-bottom:12px" x-show="customKeys.length">
@@ -1675,15 +1818,33 @@
           <button class="btn-sm btn-blue" @click="modifyValueBlock('decrement')" :disabled="!connected || busy" title="Send Decrement (0xC0) + Transfer (0xB0) to subtract Delta from the Value Block.">- Dec</button>
           <button class="btn-sm" @click="modifyValueBlock('restore')" :disabled="!connected || busy" title="Send Restore (0xC2) + Transfer (0xB0) to copy the Value Block via the internal transfer buffer.">Restore</button>
         </div>
+
+        <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">Sega Aime / Bandai Namco Banapassport 20-Digit BCD Access Code Provisioner</div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div class="field" style="flex:2;min-width:220px;margin:0">
+              <label class="tip-label" title="20-digit decimal arcade Access Code packed into Sector 0 Block 2 bytes 6..15 as 10-byte BCD (bytes 0..5 = 0x00). Hyphens and spaces are optional.">20-Digit Access Code (BCD Block 2)</label>
+              <input type="text" x-model="aimeForm.accessCode" class="mono" placeholder="1234-5678-9012-3456-7890" title="Enter 20 decimal digits (0-9) for Sega Aime / Bandai Namco Banapassport Sector 0 Block 2.">
+            </div>
+            <div class="field" style="width:155px;margin:0">
+              <label class="tip-label" title="Current Sector 0 Key A on the target MIFARE Classic 1K card (FFFFFFFFFFFF for blank cards, or 574343467632 'WCCFv2' when updating an existing Sega Aime card). Both are tried automatically.">Current Key A (12 hex)</label>
+              <input type="text" x-model="aimeForm.currentKeyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte current Sector 0 Key A (12 hex chars). Provisioning writes Sega Aime Key A 574343467632 ('WCCFv2') to Sector 0 Trailer.">
+            </div>
+            <button class="btn-sm" style="margin-top:16px" @click="randomizeAimeAccessCode()" title="Generate a fresh random 20-digit decimal Amusement IC / Sega Aime Access Code.">Random 20-Digit</button>
+            <button class="btn-sm" style="margin-top:16px" x-show="lastTag && lastTag.proprietary_tag && lastTag.proprietary_tag.sega_aime && lastTag.proprietary_tag.sega_aime.access_code_formatted" @click="loadAimeFromReadTab()" title="Copy the 20-digit Access Code from the active Sega Aime card on the Read tab.">From Read Tab</button>
+            <button class="btn-sm btn-primary" style="margin-top:16px" @click="provisionSegaAimeAction()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Write the 10-byte BCD Access Code to Sector 0 Block 2 and provision Sector 0 Trailer Key A = 574343467632 ('WCCFv2') with read-back verification.">Provision Sega Aime Card</button>
+          </div>
+          <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="aimeResult" x-text="aimeResult"></div>
+        </div>
       </div>
     </div>
 
-    <!-- 10. Magic Card (Gen1a / Gen2 CUID) Block 0 UID Writer & Raw Block Editor -->
+    <!-- 10. Magic Card (Gen1a / Gen2 CUID / Gen3 APDU / Gen4 GTU) Block 0 Writer & Raw Block Editor -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_magic')" :aria-expanded="Boolean(cloneCardsOpen['clone_magic'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">10. Magic Card (Gen1a / Gen2 CUID) Block 0 Writer &amp; Raw Block Editor</span>
-          <span class="lab-head-sub">Probe/dump Gen1a backdoor, write Block 0 with auto-BCC, 1-click full 1K clone, or write any MIFARE Classic block</span>
+          <span class="lab-head-title">10. Magic Card (Gen1a / Gen2 CUID / Gen3 APDU / Gen4 GTU) Block 0 &amp; Clone Workbench</span>
+          <span class="lab-head-sub">Auto-detect Gen1a/Gen3/Gen4 silicon, write 4B/7B Block 0 with auto-BCC, full Mini/1K/2K/4K clone, or edit raw blocks</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_magic'] ? '−' : '+'"></span>
       </div>
@@ -1693,46 +1854,67 @@
         </div>
         <div class="grid2" style="gap:10px">
           <div class="field">
-            <label class="tip-label" title="Gen2 (CUID/FUID) accepts standard MIFARE Auth + Write to Block 0. Gen1a (Chinese Magic) uses raw 7-bit 0x40 + 8-bit 0x43 CIU backdoor commands with CRC disabled.">Magic Card Type</label>
-            <select x-model="magicForm.mode">
+            <label class="tip-label" title="Gen2 (CUID) uses standard MIFARE Auth + Write to Block 0; Gen1a uses 7-bit 0x40 + 0x43 CIU backdoor; Gen3 writes Block 0 via unauthenticated ISO14443-A APDU 90 F0 CC CC 10; Gen4 GTU / Ultimate Magic uses password-authenticated CF <pwd4> commands (supports 4B & 7B UIDs).">Magic Card Type</label>
+            <select x-model="magicForm.mode" title="Select Magic Card generation: Gen2 CUID, Gen1a 7-bit CIU Backdoor, Gen3 APDU (90 F0 CC CC 10), or Gen4 GTU / Ultimate Magic (CF <pwd4>).">
               <option value="gen2">Gen2 (CUID) - Standard Key A Auth + Block 0 Write</option>
               <option value="gen1a">Gen1a (Backdoor) - 7-bit 0x40 + 0x43 CIU Unlock</option>
+              <option value="gen3">Gen3 (APDU) - Direct 90 F0 CC CC 10 Block 0 Write</option>
+              <option value="gen4">Gen4 GTU / Ultimate - Password CF &lt;pwd4&gt; (4B / 7B UID)</option>
             </select>
           </div>
           <div class="field">
-            <label class="tip-label" title="New 4-byte UID (8 hex chars). The 5th byte (BCC = UID0 XOR UID1 XOR UID2 XOR UID3) is calculated automatically to prevent bricking the card.">New 4-Byte UID (8 hex)</label>
-            <input type="text" x-model="magicForm.uidHex" class="mono" placeholder="01020304">
+            <label class="tip-label" title="New 4-byte UID (8 hex chars, auto-BCC) for Gen1a/Gen2/Gen3/Gen4, or 7-byte UID (14 hex chars) on Gen4 GTU.">New UID (8 hex for 4B, or 14 hex on Gen4 7B)</label>
+            <input type="text" x-model="magicForm.uidHex" class="mono" placeholder="01020304" title="Enter 8 hex chars for a 4-byte UID (BCC auto-computed) or 14 hex chars for a 7-byte Gen4 GTU UID.">
           </div>
           <div class="row" style="gap:10px">
             <div class="field" style="flex:1">
-              <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K.">SAK (2 hex)</label>
-              <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08">
+              <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K, 09 = Mini.">SAK (2 hex)</label>
+              <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08" title="1-byte SAK in hex (08 = Classic 1K, 18 = Classic 4K, 09 = Classic Mini).">
             </div>
             <div class="field" style="flex:1">
-              <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = MIFARE Classic 1K, 0200 = MIFARE Classic 4K.">ATQA (4 hex)</label>
-              <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400">
+              <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = 4B 1K, 4400 = 7B Double-UID, 0200 = 4K.">ATQA (4 hex)</label>
+              <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400" title="2-byte ATQA in hex as stored in Block 0 bytes 6..7 (0400 = 4B 1K, 4400 = 7B UID, 0200 = 4K).">
             </div>
           </div>
-          <div class="field" x-show="magicForm.mode === 'gen2'">
-            <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 (CUID) cards. Default is FFFFFFFFFFFF.">Sector 0 Key A (12 hex)</label>
-            <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF">
+          <div class="field" x-show="magicForm.mode === 'gen2' || magicForm.mode === 'gen3'">
+            <label class="tip-label" title="6-byte Sector Key A (12 hex chars) used to authenticate sectors on Gen2 CUID (and Sectors 0..N data blocks on Gen3). Default is FFFFFFFFFFFF.">Sector Key A (12 hex)</label>
+            <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte (12 hex char) Sector Key A currently on the target Gen2/Gen3 card.">
+          </div>
+          <div class="row" style="gap:8px" x-show="magicForm.mode === 'gen4'">
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="4-byte (8 hex char) Gen4 GTU configuration & direct-access password (factory default 00000000). Sent in CF <pwd4> <cmd> frames.">Gen4 Password (8 hex)</label>
+              <input type="text" x-model="magicForm.gen4PasswordHex" class="mono" placeholder="00000000" title="4-byte (8 hex char) Gen4 GTU password used in CF <pwd4> commands.">
+            </div>
+            <div class="field" style="width:92px">
+              <label class="tip-label" title="Configure Gen4 GTU anti-collision UID length via CF <pwd4> 6A (00 = 4B Single, 01 = 7B Double).">UID Size</label>
+              <select x-model.number="magicForm.gen4UidLen" title="Select 4-Byte single-size UID or 7-Byte double-size UID for Gen4 GTU anti-collision."><option :value="4">4-Byte</option><option :value="7">7-Byte</option></select>
+            </div>
+            <div class="field" style="width:118px">
+              <label class="tip-label" title="Configure Gen4 GTU Shadow / Pre-Read mode via CF <pwd4> FE (0 = Normal R/W, 1 = High-Speed Shadow, 2 = Single-Use Restore).">Shadow Mode</label>
+              <select x-model.number="magicForm.gen4ShadowMode" title="Select Gen4 GTU Shadow Mode (0 = Normal R/W, 1 = High-Speed Shadow, 2 = Single-Use Restore)."><option :value="0">0 Normal</option><option :value="1">1 Shadow</option><option :value="2">2 Restore</option></select>
+            </div>
           </div>
         </div>
-        <div class="row" style="margin-top:8px;margin-bottom:14px">
-          <button class="btn-blue" @click="probeGen1a()" :disabled="!connected || busy" title="Send the 7-bit 0x40 + 0x43 CIU backdoor sequence to test whether the card on the reader is a Gen1a Magic Card.">Probe Gen1a Backdoor</button>
-          <button class="btn-sm" @click="dumpGen1aBackdoor()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) of a Gen1a Magic Card without needing sector keys and open it in the Read tab.">Dump 1K via Gen1a Backdoor</button>
-          <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy" title="Build Block 0 with auto-calculated BCC and write it to the magic card.">Write Block 0 (Auto-BCC)</button>
-          <button class="btn-danger" @click="cloneFullMagic1k()" :disabled="!connected || busy || !lastTag" title="Clone the entire loaded MIFARE Classic 1K dump (Block 0 UID + all 64 blocks) onto a Gen1a or Gen2 Magic Card in one click.">Clone Full 1K to Magic Card</button>
+        <div class="row" style="margin-top:8px;margin-bottom:10px;flex-wrap:wrap;gap:6px">
+          <button class="btn-blue" @click="autoDetectMagicCard()" :disabled="!connected || busy" title="Non-destructively probe Gen4 GTU (CF <pwd4> 33), Gen3 APDU (90 FB CC CC), and Gen1a CIU backdoor (7-bit 0x40 + 0x43) to auto-select the card generation.">Auto-Detect Magic Gen</button>
+          <button class="btn-sm" @click="probeGen1a()" :disabled="!connected || busy" title="Test only the 7-bit 0x40 + 0x43 Gen1a CIU backdoor unlock.">Probe Gen1a</button>
+          <button class="btn-sm" @click="dumpGen1aBackdoor()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) of a Gen1a Magic Card without sector keys and load into Read tab.">Dump via Gen1a</button>
+          <button class="btn-sm" x-show="magicForm.mode === 'gen4'" @click="dumpGen4MagicAction()" :disabled="!connected || busy" title="Read all 64 blocks (1024B) via Gen4 GTU CF <pwd4> CE <blk> without needing MIFARE sector keys.">Dump via Gen4</button>
+          <button class="btn-sm" x-show="magicForm.mode === 'gen4'" @click="configureGen4GtuAction()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Apply UID length (CF <pwd4> 6A) and Shadow Mode (CF <pwd4> FE) on a Gen4 GTU card.">Apply Gen4 Config</button>
+          <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Build Block 0 with auto-calculated BCC and write it using the selected Gen1a / Gen2 / Gen3 / Gen4 protocol.">Write Block 0 (Auto-BCC)</button>
+          <button class="btn-danger" @click="cloneFullMagic1k()" :disabled="!connected || busy || !lastTag || (multiTargets && multiTargets.length > 1)" title="Clone the entire loaded MIFARE Classic Mini/1K/2K/4K dump (Block 0 UID + all sectors) onto a Gen1a, Gen2, Gen3, or Gen4 Magic Card.">Clone Full Dump to Magic Card</button>
         </div>
+        <div class="kv mono" style="margin-bottom:10px;font-size:11.5px" x-show="magicProbeResult" x-text="magicProbeResult ? ('Probe: ' + magicProbeResult.detected.toUpperCase() + ' — ' + magicProbeResult.detail) : ''"></div>
         <div style="border-top:1px solid var(--border);padding-top:12px">
-          <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B or Gen1a Backdoor)</div>
+          <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B, Gen1a Backdoor, or Gen4 GTU)</div>
           <div class="row" style="gap:8px;flex-wrap:wrap">
-            <input type="number" x-model.number="mfcBlockForm.block" min="1" max="255" style="width:78px" title="Target block number (1-63 for 1K, 1-255 for 4K). Sector trailers require extra confirmation.">
+            <input type="number" x-model.number="mfcBlockForm.block" min="0" max="255" style="width:78px" title="Target block number (0-63 for 1K, 0-255 for 4K). Valid C1/C2/C3 access bits are enforced on sector trailers.">
             <input type="text" x-model="mfcBlockForm.hex" class="mono" style="flex:1;min-width:240px" placeholder="16-byte block data (32 hex chars)" title="Exact 16 bytes (32 hex chars) to write to the target block.">
-            <input type="text" x-model="mfcBlockForm.keyHex" x-show="!mfcBlockForm.useGen1a" class="mono" style="width:130px" placeholder="Key (12 hex)" title="6-byte authentication key (12 hex chars).">
-            <select x-model="mfcBlockForm.keyType" x-show="!mfcBlockForm.useGen1a" style="width:80px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
-            <label class="row" style="font-size:12px" title="Bypass sector authentication using the Gen1a 7-bit 0x40/0x43 CIU backdoor."><input type="checkbox" x-model="mfcBlockForm.useGen1a"> Gen1a Backdoor</label>
-            <button class="btn-sm btn-primary" @click="writeMifareBlockAction()" :disabled="!connected || busy" title="Write these 16 bytes to the target MIFARE Classic block.">Write Block</button>
+            <input type="text" x-model="mfcBlockForm.keyHex" x-show="!mfcBlockForm.useGen1a && !mfcBlockForm.useGen4" class="mono" style="width:130px" placeholder="Key (12 hex)" title="6-byte authentication key (12 hex chars).">
+            <select x-model="mfcBlockForm.keyType" x-show="!mfcBlockForm.useGen1a && !mfcBlockForm.useGen4" style="width:80px" title="Authenticate with Key A (0x60) or Key B (0x61)."><option value="A">Key A</option><option value="B">Key B</option></select>
+            <label class="row" style="font-size:12px" title="Bypass sector authentication using the Gen1a 7-bit 0x40/0x43 CIU backdoor."><input type="checkbox" x-model="mfcBlockForm.useGen1a" @change="if(mfcBlockForm.useGen1a) mfcBlockForm.useGen4=false"> Gen1a</label>
+            <label class="row" style="font-size:12px" title="Bypass sector authentication using Gen4 GTU password write (CF <pwd4> CD <blk> <16B>)."><input type="checkbox" x-model="mfcBlockForm.useGen4" @change="if(mfcBlockForm.useGen4) mfcBlockForm.useGen1a=false"> Gen4 GTU</label>
+            <button class="btn-sm btn-primary" @click="writeMifareBlockAction()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Write these 16 bytes to the target MIFARE Classic block.">Write Block</button>
           </div>
         </div>
       </div>
@@ -1768,33 +1950,52 @@
       </div>
     </div>
 
-    <!-- 12. MIFARE DESFire Auth (AES / 3DES / DES) & File / Value R/W -->
+    <!-- 12. MIFARE DESFire (MF3ICD40 / Light / EV1-3) & OSPT CIPURSE Auth / File Workbench -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_desfire')" :aria-expanded="Boolean(cloneCardsOpen['clone_desfire'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">12. MIFARE DESFire Auth (AES / 3DES / DES) &amp; File / Value R/W</span>
-          <span class="lab-head-sub">Authenticate DESFire EV1/2/3 applications (0xAA/0x1A/0x0A) and read/write files (0xBD/0x3D) or Value Files (0x6C)</span>
+          <span class="lab-head-title">12. MIFARE DESFire (EV0 / Light / EV1-3) &amp; OSPT CIPURSE Auth / File Workbench</span>
+          <span class="lab-head-sub">Authenticate DESFire (0x71/0xAA/0x1A/0x0A) or OSPT CIPURSE AES-128 (00 84 / 00 82) and read/write smartcard files</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_desfire'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="cloneCardsOpen['clone_desfire']">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px">1. MIFARE DESFire (MF3ICD40 Legacy / DESFire Light / EV1 / EV2 / EV3)</div>
         <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="3-byte (6 hex char) DESFire Application ID to select via 0x5A (000000 = PICC Master Application).">AID (3B / 6 hex)</label><input type="text" x-model="dfForm.aidHex" class="mono"></div>
-          <div class="field"><label class="tip-label" title="Key Number (0-13) for Authenticate (0xAA/0x1A/0x0A), and File ID (0-31) for ReadData (0xBD) / WriteData (0x3D) / GetValue (0x6C).">Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="DESFire Key Number (0-13)."><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="DESFire File ID (0-31)."></div></div>
+          <div class="field"><label class="tip-label" title="3-byte (6 hex char) DESFire Application ID to select via 0x5A (000000 = PICC Master Application).">AID (3B / 6 hex)</label><input type="text" x-model="dfForm.aidHex" class="mono" title="3-byte DESFire AID in hex (000000 = PICC Master Application)."></div>
+          <div class="field"><label class="tip-label" title="Key Number (0-13) for Authenticate (0x71/0xAA/0x1A/0x0A), and File ID (0-31; fixed 0-4 on DESFire Light) for ReadData (0xBD) / WriteData (0x3D) / GetValue (0x6C).">Key # / File ID</label><div class="row"><input type="number" x-model.number="dfForm.keyNo" min="0" max="13" style="width:65px" title="DESFire Key Number (0-13)."><input type="number" x-model.number="dfForm.fileId" min="0" max="31" style="width:65px" title="DESFire File ID (0-31; fixed 0-4 on DESFire Light)."></div></div>
         </div>
         <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="16-byte (32 hex char) AES-128 or 2K3DES key (or 8-byte / 16 hex Legacy DES key). Factory default is all zeros.">Key Hex (16B AES/3DES or 8B DES)</label><input type="text" x-model="dfForm.keyHex" class="mono"></div>
-          <div class="field"><label class="tip-label" title="Raw hex payload to write into the selected DESFire Standard/Backup file at offset 0 via WriteData (0x3D).">Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload"></div>
+          <div class="field"><label class="tip-label" title="16-byte (32 hex char) AES-128 or 2K3DES key (or 8-byte / 16 hex Legacy MF3ICD40 DES key). Factory default is all zeros.">Key Hex (16B AES/3DES or 8B DES)</label><input type="text" x-model="dfForm.keyHex" class="mono" title="16-byte (32 hex) AES-128 / 2K3DES key or 8-byte (16 hex) Legacy DES key."></div>
+          <div class="field"><label class="tip-label" title="Raw hex payload to write into the selected DESFire Standard/Backup file at offset 0 via WriteData (0x3D).">Write Data Hex (for WriteData 0x3D)</label><input type="text" x-model="dfForm.dataHex" class="mono" placeholder="Optional hex payload" title="Hex bytes written to the selected DESFire Standard/Backup file at offset 0."></div>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:6px">
+          <button class="btn-sm btn-blue" @click="runDesfireOp('auth_ev2')" :disabled="!connected || busy" title="Perform EV2 AuthenticateEV2First (0x71 + 0xAF) for DESFire Light, EV2, EV3, and NTAG 424 DNA.">Auth EV2 (0x71)</button>
           <button class="btn-sm btn-blue" @click="runDesfireOp('auth')" :disabled="!connected || busy" title="Perform DESFire AES-128 mutual authentication (0xAA + 0xAF) and derive the 16-byte session key.">Auth AES (0xAA)</button>
           <button class="btn-sm" @click="runDesfireOp('auth_3des')" :disabled="!connected || busy" title="Perform DESFire ISO 2K3DES mutual authentication (0x1A + 0xAF) for legacy EV1 systems.">Auth 3DES (0x1A)</button>
-          <button class="btn-sm" @click="runDesfireOp('auth_des')" :disabled="!connected || busy" title="Perform DESFire Legacy DES mutual authentication (0x0A + 0xAF) for legacy EV0/EV1 systems.">Auth DES (0x0A)</button>
+          <button class="btn-sm" @click="runDesfireOp('auth_des')" :disabled="!connected || busy" title="Perform DESFire Legacy DES/2TDEA mutual authentication (0x0A + 0xAF) for MF3ICD40 / EV0 systems.">Auth DES (0x0A)</button>
           <button class="btn-sm btn-primary" @click="runDesfireOp('read')" :disabled="!connected || busy" title="Read up to 32 bytes from the selected DESFire file via ReadData (0xBD).">Read File (0xBD)</button>
           <button class="btn-sm btn-blue" @click="runDesfireOp('get_value')" :disabled="!connected || busy" title="Read the signed 32-bit balance from a DESFire Value File via GetValue (0x6C).">Get Value (0x6C)</button>
-          <button class="btn-sm btn-danger" @click="runDesfireOp('write')" :disabled="!connected || busy" title="Write the hex payload into the selected DESFire file via WriteData (0x3D).">Write File (0x3D)</button>
+          <button class="btn-sm btn-danger" @click="runDesfireOp('write')" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Write the hex payload into the selected DESFire file via WriteData (0x3D).">Write File (0x3D)</button>
         </div>
         <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="dfResult" x-text="dfResult"></div>
+
+        <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">2. OSPT CIPURSE Rev2 (CIPURSE-T / S / L) AES-128 Mutual Auth &amp; Elementary File R/W</div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div class="field" style="width:155px;margin:0"><label class="tip-label" title="OSPT CIPURSE ADF Application Identifier (default 4144204631 = 'AD F1').">CIPURSE AID (hex)</label><input type="text" x-model="cipurseForm.aidHex" class="mono" title="OSPT CIPURSE ADF AID in hex (e.g. 4144204631 = 'AD F1')."></div>
+            <div class="field" style="width:74px;margin:0"><label class="tip-label" title="CIPURSE Key Number (1-8) passed in MUTUAL AUTHENTICATE P2 = 0x40 | keyNo.">Key #</label><input type="number" x-model="cipurseForm.keyNo" min="1" max="15" title="CIPURSE key slot number (1-15) for MUTUAL AUTHENTICATE (00 82)."></div>
+            <div class="field" style="width:92px;margin:0"><label class="tip-label" title="2-byte Elementary File ID to select via 00 A4 02 00 (e.g. 2FF7 = EF.ID_INFO, 0001 = User Binary EF).">EF ID (4 hex)</label><input type="text" x-model="cipurseForm.fileIdHex" class="mono" title="2-byte CIPURSE Elementary File ID in hex (e.g. 2FF7 or 0001)."></div>
+            <div class="field" style="flex:1;min-width:210px;margin:0"><label class="tip-label" title="16-byte (32 hex char) CIPURSE AES-128 key used in 3-pass challenge-response mutual auth (00 84 00 00 16 -> 00 82 00 4x 26).">CIPURSE AES-128 Key (32 hex)</label><input type="text" x-model="cipurseForm.keyHex" class="mono" title="16-byte (32 hex char) OSPT CIPURSE AES-128 key."></div>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <input type="text" x-model="cipurseForm.dataHex" class="mono" style="flex:1;min-width:190px" placeholder="Hex data for UPDATE BINARY (00 D6)" title="Hex bytes to write to the selected CIPURSE binary EF at offset 0.">
+            <button class="btn-sm btn-blue" @click="runCipurseAction('auth')" :disabled="!connected || busy" title="Run OSPT CIPURSE 22B GET CHALLENGE (00 84) + 38B AES-128 MUTUAL AUTHENTICATE (00 82) and verify card cryptogram Cp.">Auth CIPURSE AES (00 82)</button>
+            <button class="btn-sm btn-primary" @click="runCipurseAction('read')" :disabled="!connected || busy" title="Select CIPURSE EF (00 A4 02 00) and read bytes via READ BINARY (00 B0).">Read EF (00 B0)</button>
+            <button class="btn-sm btn-danger" @click="runCipurseAction('write')" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Select CIPURSE EF and write hex payload via UPDATE BINARY (00 D6).">Write EF (00 D6)</button>
+          </div>
+          <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="cipurseResult" x-text="cipurseResult"></div>
+        </div>
       </div>
     </div>
 
@@ -1815,7 +2016,7 @@
         <div style="font-size:12px;font-weight:700;margin-bottom:6px">1. Zero-Math SUN URL Template, Auto-Offset Provisioner &amp; Test URL Generator</div>
         <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:flex-end">
           <div class="field" style="flex:2;min-width:240px;margin:0">
-            <label class="tip-label" title="Enter your Universal Link or App Link with {PICC} (32-hex AES-128 encrypted UID + 24-bit tap counter) and {CMAC} (16-hex truncated AES-CMAC), or {UID} (14-hex) + {CTR} (6-hex) + {CMAC} in plain-mirror mode. Exact File 02 byte offsets are computed automatically after NDEF URI prefix compression.">SUN URL Template (<code>{PICC}</code> + <code>{CMAC}</code> or <code>{UID}</code>/<code>{CTR}</code>)</label>
+            <label class="tip-label" title="Enter your Universal Link or App Link with {PICC} (32-hex AES-128 encrypted UID + 24-bit tap counter) and {CMAC} (16-hex truncated AES-CMAC), or {UID} (14-hex) + {CTR} (6-hex) + optional {TT} (2-char Perm||Curr TagTamper loop status CC/CO/OO on NTAG 424 DNA TagTamper) + {CMAC}. Exact File 02 byte offsets are computed automatically.">SUN URL Template (<code>{PICC}</code> + <code>{CMAC}</code>, or <code>{UID}</code>/<code>{CTR}</code>/<code>{TT}</code>)</label>
             <input type="text" x-model="ntag424Form.urlTemplate" class="mono" placeholder="https://example.com/tap?p={PICC}&c={CMAC}">
           </div>
           <div class="field" style="width:255px;margin:0">
@@ -1870,8 +2071,10 @@
           <button class="btn-sm btn-blue" @click="generateNtag424TestUrl()" :disabled="!ntag424ComputedTemplate().ok" title="Generate a real AES-128 encrypted + CMAC'd test SUN URL for this template using the simulated 7B UID and an incrementing tap counter (no hardware required).">Generate Test SUN URL (+1)</button>
           <button class="btn-sm" @click="ntag424KeyRotOpen = !ntag424KeyRotOpen" title="Toggle EV2 CommMode.Full ChangeKey (0xC4) panel to rotate Application Keys 0..4 with mandatory JSON key-backup receipt download." x-text="ntag424KeyRotOpen ? 'Hide Key Rotation' : 'Rotate Key (0xC4)'"></button>
           <button class="btn-sm" @click="readNtag424RealUidAction()" :disabled="!connected || busy" title="Authenticate with App Key #0 via AuthenticateEV2First (0x71) and execute CommMode.Full GetCardUID (0x51) to decrypt the real 7-byte factory UID (even on Random-ID 08xxxxxx privacy cards) and load it into the simulator.">Read Real UID (0x51)</button>
+          <button class="btn-sm" @click="readNtag424TtAction()" :disabled="!connected || busy" title="Query NTAG 424 DNA TagTamper GetTTStatus (0x90 0xF7) for the 2-byte Permanent Latch and Live Conductive Loop seal state (CC / CO / OO).">Read TagTamper (0xF7)</button>
         </div>
         <div class="kv mono" style="margin-top:6px;font-size:11.5px;border-left:3px solid var(--blue)" x-show="ntag424RealUidResult" title="Decrypted 7-byte factory UID returned by EV2 CommMode.Full GetCardUID (0x51)." x-text="ntag424RealUidResult ? ('GetCardUID (0x51) Real 7B UID: ' + ntag424RealUidResult.uid + '  (ISO Anti-Collision UID: ' + ntag424RealUidResult.isoUid + ')') : ''"></div>
+        <div class="kv mono" style="margin-top:6px;font-size:11.5px" :style="ntag424TtResult && ntag424TtResult.tampered ? 'border-left:3px solid var(--red)' : 'border-left:3px solid var(--green)'" x-show="ntag424TtResult" title="Decoded 2-byte response from NTAG 424 DNA TagTamper GetTTStatus (0xF7)." x-text="ntag424TtResult ? ('GetTTStatus (0xF7): ' + ntag424TtResult.summary + '  [Raw: ' + ntag424TtResult.rawHex + ']') : ''"></div>
 
         <div class="kv" style="margin-top:8px" x-show="ntag424TestTap">
           <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -1933,6 +2136,15 @@
               <label class="tip-label" title="24-bit monotonic SDMReadCtr value served on the current/next simulated tap; increments automatically after each phone tap.">Next Counter</label>
               <input type="number" x-model.number="ntag424SimForm.counter" min="0" max="16777215" class="mono">
             </div>
+            <div class="field" style="width:125px;margin:0">
+              <label class="tip-label" title="Simulated 2-character NTAG 424 DNA TagTamper state mirrored into {TT} templates: CC = Closed/Intact, CO = Currently Open, OC = Reclosed after Tamper, OO = Latched & Open.">Sim TagTamper</label>
+              <select x-model="ntag424SimForm.ttStatus" class="mono" title="Select 2-byte PermStatus||CurrStatus TagTamper loop state mirrored into {TT} URLs (CC, OO, OC, CO).">
+                <option value="CC">CC (Intact)</option>
+                <option value="OO">OO (Open)</option>
+                <option value="OC">OC (Reclosed)</option>
+                <option value="CO">CO (Live Open)</option>
+              </select>
+            </div>
             <button class="btn-sm" :class="ntag424SimActive ? 'btn-danger' : 'btn-green'" @click="toggleNtag424TapSimulator()" :disabled="(!connected && !ntag424SimActive) || !ntag424ComputedTemplate().ok" title="Emulate an NTAG 424 DNA Type 4 tag over the PN532, automatically incrementing SDMReadCtr and re-encrypting PICCData + CMAC after each phone tap." x-text="ntag424SimActive ? ('Stop SUN Simulator (Taps: ' + (emulation.tapCount || 0) + ')') : 'Start SUN Tap Simulator'"></button>
             <button class="btn-sm" @click="stepNtag424SimTap()" :disabled="!ntag424ComputedTemplate().ok" title="Advance the simulated tap counter by +1 and compute the live encrypted SUN URL (works both during PN532 emulation and offline without hardware).">Step Tap (+1)</button>
             <button class="btn-sm btn-blue" x-show="ntag424SimLastTap" @click="ntag424VerifyUrl = ntag424SimLastTap.url; verifyNtag424UrlAction()" title="Verify the current simulated tap URL in the SUN Verifier above.">Verify Sim Tap</button>
@@ -1967,6 +2179,126 @@
           <div x-text="bacDerived ? ('K_enc: ' + bacDerived.kEncHex + '  |  K_mac: ' + bacDerived.kMacHex) : ''"></div>
         </div>
         <div class="kv mono" style="margin-top:8px;font-size:11.5px;border-left:3px solid var(--green)" x-show="bacAuthResult" x-text="bacAuthResult ? ('BAC AUTHENTICATED · RND.IC: ' + bacAuthResult.rndIcHex + ' · Session KS_enc: ' + bacAuthResult.ksEncHex.slice(0,16) + '…') : ''"></div>
+      </div>
+    </div>
+
+    <!-- 15. Raw Type-B / B-Prime / PicoPass & Kovio Barcode Transceiver (InCommunicateThru) -->
+    <div class="lab-card" id="clone-thru-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_thru')" :aria-expanded="Boolean(cloneCardsOpen['clone_thru'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">15. Raw Type-B / B-Prime / PicoPass &amp; Kovio Barcode Transceiver (<code>InCommunicateThru</code>)</span>
+          <span class="lab-head-sub">Live CIU register framing (<code>0x6302</code>/<code>0x6303</code>) for ST25TB/SRx, SR176, ASK CTS, HID PicoPass 14B, CryptoRF, Innovatron B', and Kovio NFC Barcodes</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_thru'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_thru']">
+        <p class="muted" style="margin-top:0;font-size:12px">Drives non-ISO-DEP Layer-2/3 tags that bypass standard <code>InListPassiveTarget</code> by configuring PN532 <code>CIU_TxMode</code> / <code>CIU_RxMode</code> directly (106 kbps Type-B 10% ASK / BPSK or unframed Type-A bitstreams) and restoring CIU registers automatically. Scanned tags open directly in the <b>Read</b> tab &amp; <b>Memory Explorer</b>.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
+          <div class="field" style="flex:1;min-width:240px;margin:0">
+            <label class="tip-label" title="Choose Auto-Probe to sweep ST25TB/SRx, SR176, PicoPass 14B, ASK CTS, CryptoRF, Innovatron B', and Kovio NFC Barcodes in order, or target a single protocol.">RF Protocol / Silicon Family</label>
+            <select x-model="thruForm.mode" title="Select Auto-Probe across all non-ISO-DEP Layer-2/3 protocols or target a specific Type-B, B-Prime, PicoPass, or Kovio family.">
+              <option value="auto">Auto-Probe All Raw Thru Protocols (Type-B + B' + PicoPass + Kovio)</option>
+              <option value="st25tb">STMicro ST25TB / SRI512 / SRIX4K (ISO 14443-2B 4B Blocks)</option>
+              <option value="sr176">STMicro SR176 (ISO 14443-2B 16 x 2B Blocks)</option>
+              <option value="cts">ASK CTS256B / CTS512B C-Ticket (0x40 Wakeup + 0x62 MultiRead)</option>
+              <option value="picopass">HID PicoPass / iCLASS (ISO 14443B-2 BPSK 8B Blocks)</option>
+              <option value="cryptorf">Atmel / Microchip CryptoRF AT88RF04C (4 x 64B User Zones + 0xB6 Sys)</option>
+              <option value="b_prime">Innovatron ISO 14443-B' (B-Prime Legacy Calypso APGEN)</option>
+              <option value="kovio">Kovio / Thinfilm NFC Barcode (128b / 256b Type-A Power-Pulse ROM)</option>
+            </select>
+          </div>
+          <div class="field" style="width:185px;margin:0" x-show="thruForm.mode === 'picopass' || thruForm.mode === 'auto'">
+            <label class="tip-label" title="Optional 8-byte (16 hex char) diversified PicoPass Debit Key (Kd) for authenticated READCHECK (0x88) + CHECK (0x05). Leave empty for open/anonymous reads.">PicoPass Kd (16 hex, opt.)</label>
+            <input type="text" x-model="thruForm.picopassKeyHex" class="mono" placeholder="Optional 8B Kd" title="Optional 8-byte (16 hex char) diversified PicoPass Debit Key (Kd).">
+          </div>
+          <button class="btn-sm btn-primary" @click="readThruAction()" :disabled="!connected || busy" title="Configure PN532 CIU framing, read the tag via InCommunicateThru (0x42), and open its decoded memory map in the Read tab &amp; Memory Explorer.">Scan via InCommunicateThru</button>
+          <button class="btn-sm btn-danger" @click="cloneThruAction()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1) || !lastTag || !['st25tb','sr176','cts','picopass','cryptorf'].includes(lastTag.family)" title="Clone all writable user blocks from the currently loaded ST25TB, SR176, ASK CTS, PicoPass, or CryptoRF dump onto a blank target tag with readback verification.">Clone Loaded Dump to Target</button>
+        </div>
+
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">Direct Layer-2/3 Block / Word / Zone Writer (with Read-After-Write Verification)</div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="width:185px;margin:0">
+              <label class="tip-label" title="Target writable InCommunicateThru tag family. OTP/UID/Counter/Lock blocks are protected by safety guards.">Target Family</label>
+              <select x-model="thruForm.writeMode" @change="onThruWriteModeChange()" title="Select target writable Type-B / PicoPass tag family.">
+                <option value="st25tb">ST25TB / SRx (4B Block)</option>
+                <option value="sr176">ST SR176 (2B Block 4..14)</option>
+                <option value="cts">ASK CTS (4B Row / 2 Words)</option>
+                <option value="picopass">PicoPass 14B (8B Block 6+)</option>
+                <option value="cryptorf">CryptoRF (4B Page 0..63)</option>
+              </select>
+            </div>
+            <div class="field" style="width:92px;margin:0">
+              <label class="tip-label" title="Block, row, or page index (ST25TB: 7..127; SR176: 4..14; ASK CTS: 1..15; PicoPass: 6..255; CryptoRF: 0..63 across User Zones 0..3).">Block / Row</label>
+              <input type="number" x-model.number="thruForm.blockAddr" min="0" max="255" title="Target user block, row, or page index (system/OTP/UID/counter blocks are guarded against accidental writes).">
+            </div>
+            <div class="field" style="flex:1;min-width:210px;margin:0">
+              <label class="tip-label" title="Exact hex payload matching target block width: 2 bytes (4 hex) for SR176, 8 bytes (16 hex) for PicoPass, or 4 bytes (8 hex) for ST25TB, ASK CTS, and CryptoRF.">Block Data Hex</label>
+              <input type="text" x-model="thruForm.dataHex" class="mono" title="Enter 4 hex chars (2B SR176), 16 hex chars (8B PicoPass), or 8 hex chars (4B ST25TB / ASK CTS / CryptoRF).">
+            </div>
+            <div class="field" style="width:140px;margin:0" x-show="thruForm.writeMode === 'picopass'">
+              <label class="tip-label" title="Optional 4-byte (8 hex char) PicoPass UPDATE (0x87) MAC for secured application blocks (leave empty for unauthenticated personalization writes).">4B MAC (opt.)</label>
+              <input type="text" x-model="thruForm.picopassMacHex" class="mono" placeholder="8 hex opt." title="Optional 4-byte (8 hex char) PicoPass UPDATE (0x87) cryptographic MAC.">
+            </div>
+            <button class="btn-sm btn-danger" @click="writeThruBlockAction()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Write this block/row over PN532 InCommunicateThru, wait t_W programming time, and read back to verify.">Write &amp; Verify Block</button>
+          </div>
+        </div>
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="thruResult" x-text="thruResult"></div>
+      </div>
+    </div>
+
+    <!-- 16. NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam & Receiver -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_snep')" :aria-expanded="Boolean(cloneCardsOpen['clone_snep'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">
+            <span>16. NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam &amp; Receiver</span>
+            <span class="pill pill-green" x-show="snepListening" title="PN532 is listening as an ISO 18092 NFC-DEP LLCP 1.1 + SNEP v1.0 target (ATR_RES magic 46 66 6D).">Listening</span>
+          </span>
+          <span class="lab-head-sub">Push or receive NDEF messages over ISO 18092 NFC-DEP (<code>InJumpForDEP 0x56</code> / <code>TgInitAsTarget 0x8C</code>) using NFC Forum LLCP 1.1 (<code>urn:nfc:sn:snep</code>, SAP <code>0x04</code>) &amp; SNEP v1.0 <code>PUT</code></span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_snep'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_snep']">
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div class="field" style="width:195px;margin:0">
+            <label class="tip-label" title="Select which NDEF payload to push over SNEP PUT (or export as an offline LLCP+SNEP .bin wire capture).">NDEF Beam Source</label>
+            <select x-model="snepForm.source" title="Choose Write Tab records, Last Read Tag NDEF bytes, or a quick URL/text string.">
+              <option value="write_tab">Write Tab Record Layout</option>
+              <option value="last_tag">Last Read Tag NDEF</option>
+              <option value="quick">Quick URL / Plain Text</option>
+            </select>
+          </div>
+          <div class="field" style="flex:1;min-width:220px;margin:0" x-show="snepForm.source === 'quick'">
+            <label class="tip-label" title="URL (http:// or https:// -> RTD 'U') or plain text (RTD 'T') encoded automatically into an NDEF message.">Quick URL or Text</label>
+            <input type="text" x-model="snepForm.quickInput" class="mono" placeholder="https://example.com" title="Enter a URL or short text message to beam via SNEP v1.0 PUT.">
+          </div>
+          <div class="field" style="width:140px;margin:0">
+            <label class="tip-label" title="ISO 18092 NFC-DEP RF bit rate passed to InJumpForDEP (424 kbps and 212 kbps use FeliCa coding; 106 kbps uses NFC-A coding).">DEP Baud Rate</label>
+            <select x-model.number="snepForm.baudCode" title="Select 424 kbps (default Android Beam speed), 212 kbps, or 106 kbps.">
+              <option :value="2">424 kbps</option>
+              <option :value="1">212 kbps</option>
+              <option :value="0">106 kbps</option>
+            </select>
+          </div>
+          <div class="field" style="width:150px;margin:0">
+            <label class="tip-label" title="Active DEP toggles both peers' 13.56 MHz carriers alternately; Passive DEP lets the initiator power the target continuously.">NFC-DEP Mode</label>
+            <select x-model="snepForm.activeMode" title="Choose Active DEP (ActPass=0x01) or Passive DEP (ActPass=0x00).">
+              <option :value="true">Active DEP</option>
+              <option :value="false">Passive DEP</option>
+            </select>
+          </div>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <label class="row" style="font-size:12px;margin-right:6px" title="Connect via LLCP SDP SAP 0x01 with Service Name TLV 'urn:nfc:sn:snep' instead of direct well-known SAP 0x04.">
+            <input type="checkbox" x-model="snepForm.useServiceName"> Connect via SN <code>urn:nfc:sn:snep</code>
+          </label>
+          <button class="btn-sm btn-primary" @click="beamSnepAction()" :disabled="!connected || busy" title="Initiate NFC-DEP (0x56), open an LLCP 1.1 data-link connection to SAP 0x04, push the NDEF payload via SNEP v1.0 PUT (with automatic MIU fragmentation & Continue 0x80 handling), and verify SNEP Success (0x81).">Beam NDEF (SNEP PUT)</button>
+          <button class="btn-sm" :class="snepListening ? 'btn-danger' : 'btn-green'" @click="receiveSnepAction()" :disabled="!connected || (busy && !snepListening)" title="Advertise LLCP 1.1 ATR_RES general bytes (46 66 6D) via TgInitAsTarget (0x8C), reassemble incoming SNEP v1.0 PUT fragments, reply Success (0x81), and load the beamed NDEF into the Read tab & Memory Explorer." x-text="snepListening ? 'Stop Receiver' : 'Receive NDEF Beam (Target)'"></button>
+          <button class="btn-sm btn-blue" @click="inspectOrExportSnepBin(false)" title="Build a wire-exact LLCP I-PDU + SNEP v1.0 PUT frame offline and open it in the Read tab Memory Explorer to inspect DSAP/PTYPE/SSAP, N(S)/N(R), SNEP, and NDEF bits.">Inspect Frame in Memory Explorer</button>
+          <button class="btn-sm" @click="inspectOrExportSnepBin(true)" title="Export a wire-exact LLCP 1.1 I-PDU + SNEP v1.0 PUT binary capture (.bin).">Export LLCP+SNEP .bin</button>
+        </div>
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px;word-break:break-all" x-show="snepResult" x-text="snepResult"></div>
       </div>
     </div>
 
@@ -2348,18 +2680,22 @@
       </div>
 
       <div class="card">
-        <h3>GPIO Pins (P3 &amp; P7)</h3>
+        <h3>GPIO Pins (P3 &amp; P7) &amp; Live DIP Switch</h3>
         <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red);font-size:11.5px">
           <b>Electrical &amp; Board Safety Warning:</b> PN532 GPIO pins are <b>3.3V CMOS logic only (max ~10 mA)</b>. Never connect relays, motors, or 5V loads directly without a transistor driver, and avoid toggling pins wired to IRQ/Reset on your breakout board.
         </div>
-        <div class="row" style="margin-bottom:10px">
+        <div class="kv" x-show="boardProfile && boardProfile.gpioNote" style="margin-bottom:10px;border-left:3px solid var(--amber);font-size:11.5px" x-text="boardProfile ? boardProfile.gpioNote : ''"></div>
+        <div class="row" style="margin-bottom:10px;flex-wrap:wrap">
           <button @click="readGpio()" :disabled="!connected || busy" title="Safely read current logic levels of P3, P7, and I0/I1 without changing any pin state.">Read GPIO</button>
-          <label class="row" style="font-size:12px;font-weight:600;color:var(--red)" title="You must explicitly arm GPIO outputs before toggling any P3 pin."><input type="checkbox" x-model="hwGpioArmed"> Arm GPIO Outputs</label>
-          <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0')) : ''"></span>
+          <label class="row" style="font-size:12px;font-weight:600;color:var(--red)" title="You must explicitly arm GPIO outputs before toggling any P3 or P7 pin."><input type="checkbox" x-model="hwGpioArmed"> Arm GPIO Outputs</label>
+          <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0') + ' (SW1=' + dipSwitchInfo().mode + ')') : ''"></span>
         </div>
-        <div class="row" x-show="gpio">
+        <div class="kv" x-show="gpio && dipSwitchInfo() && dipSwitchInfo().warning" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px" x-text="gpio && dipSwitchInfo() ? dipSwitchInfo().warning : ''"></div>
+        <div class="row" x-show="gpio" style="flex-wrap:wrap;gap:6px">
+          <button class="btn-sm" :class="(gpio && (gpio.p7 & (1 << 1))) ? 'btn-green' : ''" @click="toggleGpioP7(1)" :disabled="!connected || busy || !hwGpioArmed" title="Toggle Port 7 pin P71 (exposed on NULLLAB J1-4 MISO in HSU mode).">P71 (J1 MISO)</button>
+          <button class="btn-sm" :class="(gpio && (gpio.p7 & (1 << 2))) ? 'btn-green' : ''" @click="toggleGpioP7(2)" :disabled="!connected || busy || !hwGpioArmed" title="Toggle Port 7 pin P72 (exposed on NULLLAB J1-3 SCK in HSU mode).">P72 (J1 SCK)</button>
           <template x-for="bit in [0,1,2,3,4,5]" :key="bit">
-            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" @click="toggleGpioP3(bit)" :disabled="!connected || busy || !hwGpioArmed" x-text="'P3' + bit" :title="'Toggle 3.3V CMOS pin P3' + bit + ' (requires Arm GPIO Outputs).'"></button>
+            <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" :style="(boardProfile && !boardProfile.p3Routed) ? 'opacity:0.55' : ''" @click="toggleGpioP3(bit)" :disabled="!connected || busy || !hwGpioArmed" x-text="'P3' + bit" :title="'Toggle 3.3V CMOS pin P3' + bit + ((boardProfile && !boardProfile.p3Routed) ? ' (unrouted NC on NULLLAB PCB)' : '') + ' (requires Arm GPIO Outputs).'"></button>
           </template>
         </div>
       </div>
@@ -2380,19 +2716,25 @@
           <div class="muted mono" style="font-size:11.5px;margin-top:4px" x-show="rfGainLabel" x-text="'Current: ' + rfGainLabel"></div>
         </div>
         <div class="field" style="margin-top:12px">
-          <label class="tip-label" title="Sends PN532 SetSerialBaudRate (0x10) to speed up HSU serial dumps (4K MIFARE, NTAG216, DESFire). After switching, reconnect the serial transport at the matching baud rate.">High-Speed HSU Baud Rate (SetSerialBaudRate 0x10)</label>
-          <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
-            <b>Device Warning:</b> Switching baud rate takes effect immediately on the PN532. If your USB-UART bridge does not match, unplug and replug the PN532 to reset back to 115,200 bps.
+          <label class="tip-label" title="Sends PN532 SetSerialBaudRate (0x10, up to 1,288,000 bps code 0x08 on WCH CH343P / NULLLAB) and verifies link margin with 3x 16-byte Diagnose (0x00) loopback bursts.">High-Speed &amp; Turbo HSU Baud Rate (SetSerialBaudRate 0x10)</label>
+          <div class="kv" x-show="boardProfile && boardProfile.isNulllab" style="margin-bottom:8px;border-left:3px solid var(--green);font-size:11.5px">
+            <b>NULLLAB Hardware Profile Detected (<span class="mono" x-text="(boardProfile && boardProfile.vid) ? (boardProfile.vid + ':' + boardProfile.pid) : '1a86:55d3'"></span> · WCH CH343P 6 Mbps):</b> Supports native <b>1,288,000 bps (11.2x Turbo HSU)</b>. Click <b>Auto-Turbo</b> to negotiate and loopback-verify the fastest zero-error rate against any cable loading on <code>J2</code>.
           </div>
-          <div class="row">
-            <select x-model.number="hsBaud" style="flex:1">
-              <option value="115200">115,200 bps (Default)</option>
+          <div class="kv" x-show="!boardProfile || !boardProfile.isNulllab" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+            <b>Device Warning:</b> Switching baud rate takes effect immediately on the PN532. Use <b>Auto-Turbo</b> to step down safely with loopback verification; unplug and replug USB to reset to 115,200 bps if needed.
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            <select x-model.number="hsBaud" style="flex:1;min-width:200px" title="Target PN532 High-Speed UART baud rate for manual switching (115,200 bps default up to 1,288,000 bps code 0x08 Turbo HSU).">
+              <option value="115200">115,200 bps (1x Default)</option>
               <option value="230400">230,400 bps (2x)</option>
               <option value="460800">460,800 bps (4x)</option>
-              <option value="921600">921,600 bps (8x Max)</option>
+              <option value="921600">921,600 bps (8x Standard Max)</option>
+              <option value="1288000">1,288,000 bps (11.2x CH343P / NULLLAB Turbo)</option>
             </select>
-            <button class="btn-sm btn-danger" @click="applyHighSpeedBaud()" :disabled="!connected || busy">Switch Baud</button>
+            <button class="btn-sm btn-primary" @click="autoNegotiateTurboBaud()" :disabled="!connected || busy" title="Automatically test from highest supported Turbo baud (1.288 Mbps on NULLLAB CH343P) downward with 3x 16-byte Diagnose (0x00) loopback bursts.">Auto-Turbo</button>
+            <button class="btn-sm btn-danger" @click="applyHighSpeedBaud()" :disabled="!connected || busy" title="Switch PN532 and host serial transport directly to the selected baud rate and verify link integrity with 3x 16-byte Diagnose (0x00) loopback bursts.">Switch Baud</button>
           </div>
+          <div class="muted mono" style="font-size:11.5px;margin-top:4px" x-show="lastBaudCheck" x-text="lastBaudCheck ? ('Active Link: ' + lastBaudCheck.baud.toLocaleString() + ' bps (' + lastBaudCheck.speedup + 'x) · Loopback ' + lastBaudCheck.burstsPassed + '/' + lastBaudCheck.burstsTotal + ' OK · avg ' + lastBaudCheck.avgRttMs + ' ms RTT') : ''"></div>
         </div>
       </div>
 
@@ -2597,7 +2939,7 @@
 
         <!-- Local File Upload & Paste Area (Air-Gapped) -->
         <div class="row" style="flex-wrap:wrap;gap:8px;margin-bottom:8px;align-items:center">
-          <label class="btn btn-sm" style="margin:0" title="Load a local .dic, .keys, Flipper mf_classic_dict.nfc, or .txt key list completely offline (comments starting with # are stripped automatically).">Upload Key List (.dic/.keys/.nfc)<input type="file" accept=".dic,.keys,.nfc,.txt" @change="uploadKeyScanDict($event)" style="display:none" :disabled="keyScanRunning"></label>
+          <label class="btn btn-sm" style="margin:0" title="Load a local .dic, .keys, Metrodroid/FareBot .farebotkeys (JSON or binary), Flipper mf_classic_dict.nfc, or .txt key list completely offline (6B Classic, 8B DES/PicoPass, and 16B AES/UL-C keys classified automatically).">Upload Key List (.dic/.keys/.farebotkeys/.nfc)<input type="file" accept=".dic,.keys,.nfc,.farebotkeys,.json,.txt" @change="uploadKeyScanDict($event)" style="display:none" :disabled="keyScanRunning"></label>
           <button class="btn-sm" @click="downloadKeyScanDic(activeKeyScanList(), 'field532-' + keyScanPreset + '.dic', 'Field532 Key Preset: ' + keyScanPreset)" :disabled="!activeKeyScanList().length" title="Export the currently selected key list as a local plain-text .dic file.">Export Active List (.dic)</button>
           <label class="row" style="font-size:12px" title="Test every dictionary key using MIFARE Classic Key A authentication (0x60)."><input type="checkbox" x-model="keyScanTryA" :disabled="keyScanRunning"> Key A (0x60)</label>
           <label class="row" style="font-size:12px" title="Test every dictionary key using MIFARE Classic Key B authentication (0x61)."><input type="checkbox" x-model="keyScanTryB" :disabled="keyScanRunning"> Key B (0x61)</label>
@@ -3413,15 +3755,15 @@
         <span class="lab-toggle" x-text="labsOpen['lab6'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab6']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive <code>P30-P35</code> automatically when the Presence Watchdog (Lab #18) or Dual-Card Verification (Lab #19) sees a matching UID, allowing a USB PN532 to trigger external LEDs, buzzers, or transistor-driven relays with no external microcontroller.</p>
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Uses PN532 <code>WriteGPIO (0x0E)</code> to drive Port 3 (<code>P30-P35</code>) or Port 7 (<code>P71</code>/<code>P72</code>, exposed on NULLLAB <code>J1-4 MISO</code> / <code>J1-3 SCK</code>) automatically when the Presence Watchdog (Lab #18) or Dual-Card Verification (Lab #19) sees a matching UID, allowing a USB PN532 to trigger external LEDs, buzzers, or transistor-driven relays with no external microcontroller.</p>
         <div class="kv" style="margin-bottom:8px;border-left:3px solid var(--red);font-size:11.5px">
-          <b>Electrical Warning:</b> PN532 <code>P30–P35</code> pins are <b>3.3V CMOS logic only</b> (low current). Never drive relays or motors directly without a transistor/MOSFET driver.
+          <b>Electrical Warning:</b> PN532 <code>P30-P35</code> and <code>P71-P72</code> pins are <b>3.3V CMOS logic only</b> (low current, ~10 mA max). Never drive relays or motors directly without a transistor/MOSFET driver.
         </div>
         <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="Optional tag UID (hex) that triggers this GPIO rule (leave blank to fire on any tag).">Trigger UID (opt.)</label><input type="text" x-model="gpioRule.uid" class="mono" placeholder="Any UID"></div>
-          <div class="field"><label class="tip-label" title="Target PN532 Port 3 GPIO pin (P30 through P35).">GPIO Pin</label><select x-model.number="gpioRule.pinBit"><option value="0">P30</option><option value="1">P31</option><option value="2">P32</option><option value="3">P33</option><option value="4">P34</option><option value="5">P35</option></select></div>
-          <div class="field"><label class="tip-label" title="Action to execute on the GPIO pin when triggered (Pulse HIGH, Latch HIGH, Latch LOW, or Toggle).">Action</label><select x-model="gpioRule.action"><option value="pulse">Pulse HIGH</option><option value="high">Set HIGH</option><option value="low">Set LOW</option><option value="toggle">Toggle</option></select></div>
-          <div class="field"><label class="tip-label" title="Pulse duration in milliseconds when Action is Pulse HIGH.">Pulse ms</label><input type="number" x-model.number="gpioRule.pulseMs" min="20" max="5000"></div>
+          <div class="field"><label class="tip-label" title="Optional tag UID (hex) that triggers this GPIO rule (leave blank to fire on any tag).">Trigger UID (opt.)</label><input type="text" x-model="gpioRule.uid" class="mono" placeholder="Any UID" title="Optional compact or spaced hex UID filter (leave empty to fire on any scanned tag)."></div>
+          <div class="field"><label class="tip-label" title="Target PN532 3.3V GPIO pin. On the NULLLAB PCB, P30-P35 are unrouted (NC); select P71 (J1-4 MISO) or P72 (J1-3 SCK).">GPIO Pin</label><select x-model="gpioRule.pin" title="Select target Port 7 (P71/P72 on NULLLAB J1 header) or Port 3 (P30-P35) GPIO output pin."><option value="P71">P71 (NULLLAB J1-4 MISO)</option><option value="P72">P72 (NULLLAB J1-3 SCK)</option><option value="P30">P30</option><option value="P31">P31</option><option value="P32">P32</option><option value="P33">P33</option><option value="P34">P34</option><option value="P35">P35</option></select></div>
+          <div class="field"><label class="tip-label" title="Action to execute on the GPIO pin when triggered (Pulse HIGH, Latch HIGH, Latch LOW, or Toggle).">Action</label><select x-model="gpioRule.action" title="Choose Pulse HIGH, Set HIGH, Set LOW, or Toggle when the rule fires."><option value="pulse">Pulse HIGH</option><option value="high">Set HIGH</option><option value="low">Set LOW</option><option value="toggle">Toggle</option></select></div>
+          <div class="field"><label class="tip-label" title="Pulse duration in milliseconds when Action is Pulse HIGH.">Pulse ms</label><input type="number" x-model.number="gpioRule.pulseMs" min="20" max="5000" title="HIGH pulse width in milliseconds (20-5000 ms)."></div>
         </div>
         <div class="row" style="margin-top:6px">
           <label class="row" style="font-size:12px" title="Arm this rule so the Presence Watchdog fires the GPIO pin automatically on tag entry."><input type="checkbox" x-model="gpioRule.armed"> Arm Rule for Watchdog</label>
@@ -4271,9 +4613,9 @@
 
     <div x-show="helpModalTab==='guide'" style="font-size:13px;line-height:1.55">
       <ul class="md-list" style="margin-top:0">
-        <li><b>Read:</b> Auto-Scan is on by default - tap any tag. Click any NDEF record card to expand full URLs, vCards, and raw bytes. Hover over any hex byte in the Memory Explorer to see its live bit-by-bit spec meaning (click to pin).</li>
-        <li><b>Write:</b> Pick from 32 NDEF record types, drag-reorder them, check capacity, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification (or use Batch Write for stacks of tags).</li>
-        <li><b>Clone &amp; Other:</b> Clone NDEF or full user memory, erase/format, write 3D printer filament spools, set/remove NTAG21x passwords, manage MIFARE/DESFire/NTAG 424/BAC keys, or use the double-guarded Permanent Write Lock.</li>
+        <li><b>Read:</b> Auto-Scan is on by default - tap any tag (or import <code>.json</code>, <code>.nfc</code>, <code>.picopass</code>, <code>.dfc</code>, <code>.trace</code>, <code>.mct</code>/<code>.eml</code>, <code>.bin</code>/<code>.mfd</code>, <code>.ndef</code>). Click any NDEF record card to expand full fields, or hover/click any byte in the Memory Explorer for live bit-by-bit spec meanings.</li>
+        <li><b>Write:</b> Pick from 32 NDEF record types, drag-reorder them, meter capacity across NTAG / DNA / Ultralight AES / ST25TB sizes, optionally append post-<code>0xFE</code> hidden data, and write with automatic verification.</li>
+        <li><b>Clone &amp; Other:</b> 16 tools covering Clone/Batch Clone, Erase, double-guarded OTP Lock, 3D Filament Spools, NTAG21x &amp; NTAG 223/224/424 DNA SUN Provisioning, Ultralight C/AES, MIFARE Classic Keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, ePassport BAC, raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio, and NFCIP-1 LLCP/SNEP Beam.</li>
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
         <li><b>Hooks:</b> Map Tag UIDs (or <code>*</code>) to HTTP <code>GET</code> (<code>{tag_data}</code>) or <code>POST</code> (complete tag JSON) webhooks with Enable/Disable, per-hook ON/OFF, sorting, and Save/Load config.</li>

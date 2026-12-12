@@ -80,14 +80,18 @@ def send_cmd(ser: serial.Serial, cmd: int, params: bytes = b"", timeout: float =
 
 
 def auto_detect_port() -> str | None:
-    for p in list_ports.comports():
+    ports = list(list_ports.comports())
+    for p in ports:
+        if p.vid == 0x1A86 and p.pid == 0x55D3:
+            return p.device
+    for p in ports:
         dev = p.device
         dl = dev.lower()
         if "bluetooth" in dl or "debug-console" in dl:
             continue
         desc = f"{p.description} {p.manufacturer}".lower()
         if dl.startswith("com") or any(k in dl for k in ("usbmodem", "usbserial", "ttyacm", "ttyusb")) or any(
-            k in desc for k in ("ch34", "cp210", "ftdi", "pl2303", "pn532", "wch")
+            k in desc for k in ("ch34", "cp210", "ftdi", "pl2303", "pn532", "nulllab", "wch")
         ):
             return dev
     return None
@@ -112,9 +116,33 @@ def run_device_check(port: str, baudrate: int = 115200) -> dict:
             ms = round((time.perf_counter() - t0) * 1000, 1)
             checks.append({"id": cid, "name": name, "category": cat, "status": status, "detail": detail, "ms": ms})
 
-        # 1. SAMConfiguration
-        run_one("sam_config", "SAMConfiguration (0x14)", "Serial & Core",
-                lambda: (send_cmd(ser, 0x14, bytes([0x01, 0x14, 0x01])), ("pass", "Normal mode configured (IRQ enabled)"))[1])
+        # 1. SAMConfiguration (with automatic recovery if PN532 is already active at 230.4k-1.288M Turbo HSU)
+        def chk_sam():
+            try:
+                send_cmd(ser, 0x14, bytes([0x01, 0x14, 0x01]))
+                return "pass", f"Normal mode configured at {ser.baudrate:,} bps (IRQ enabled)"
+            except Exception as first_exc:
+                for cand in (1288000, 921600, 460800, 230400, 115200):
+                    if cand == ser.baudrate:
+                        continue
+                    try:
+                        ser.baudrate = cand
+                        time.sleep(0.02)
+                        ser.reset_input_buffer()
+                        ser.write(ACK)
+                        ser.flush()
+                        time.sleep(0.015)
+                        ser.write(WAKEUP)
+                        ser.flush()
+                        time.sleep(0.025)
+                        ser.reset_input_buffer()
+                        send_cmd(ser, 0x14, bytes([0x01, 0x14, 0x01]), timeout=0.45)
+                        return "pass", f"Auto-recovered active HSU session at {cand:,} bps (Normal mode configured)"
+                    except Exception:
+                        continue
+                ser.baudrate = baudrate
+                raise first_exc
+        run_one("sam_config", "SAMConfiguration (0x14)", "Serial & Core", chk_sam)
 
         # 2. GetFirmwareVersion
         def chk_fw():

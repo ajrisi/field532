@@ -139,16 +139,143 @@ export function buildMad1NdefLayout({ keyBHex = 'FFFFFFFFFFFF', ndefSectors = 15
  * Strips # comments and blank lines; returns deduplicated uppercase 12-hex-char keys.
  */
 export function parseKeyDictionary(text) {
-  const seen = new Set();
-  const keys = [];
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.split('#')[0].trim().replace(/\s+/g, '').toUpperCase();
-    if (/^[0-9A-F]{12}$/.test(line) && !seen.has(line)) {
-      seen.add(line);
-      keys.push(line);
+  return parseMultiKeyDictionary(text).keys6;
+}
+
+/**
+ * Parse multi-width NFC key dictionaries (.dic, .keys, Flipper *_dict.nfc,
+ * Metrodroid/Proxmark3 JSON key bundles, and binary .farebotkeys).
+ * Categorizes deduplicated uppercase hex keys by width:
+ * - passwords4: 4B / 8-hex  (NTAG21x, NTAG 223 DNA, ST25TN PWD)
+ * - keys6:      6B / 12-hex (MIFARE Classic Key A/B)
+ * - keys8:      8B / 16-hex (DES, PicoPass / iCLASS Kd/Kc)
+ * - keys16:    16B / 32-hex (AES-128 & 2-Key 3DES: UL-C, UL-AES, NTAG 224/424, MIFARE Plus, DESFire)
+ * - keys24:    24B / 48-hex (3-Key 3DES: DESFire, PIV)
+ */
+export function parseMultiKeyDictionary(input) {
+  const buckets = {
+    passwords4: [],
+    keys6: [],
+    keys8: [],
+    keys16: [],
+    keys24: [],
+  };
+  const seen = {
+    8: new Set(),
+    12: new Set(),
+    16: new Set(),
+    32: new Set(),
+    48: new Set(),
+  };
+  const pushHex = (rawCand) => {
+    const cleaned = String(rawCand || '').trim().replace(/^0x/i, '').replace(/[\s:\-]+/g, '').toUpperCase();
+    if (!/^[0-9A-F]+$/.test(cleaned)) return;
+    if (!seen[cleaned.length] || seen[cleaned.length].has(cleaned)) return;
+    seen[cleaned.length].add(cleaned);
+    if (cleaned.length === 8) buckets.passwords4.push(cleaned);
+    else if (cleaned.length === 12) buckets.keys6.push(cleaned);
+    else if (cleaned.length === 16) buckets.keys8.push(cleaned);
+    else if (cleaned.length === 32) buckets.keys16.push(cleaned);
+    else if (cleaned.length === 48) buckets.keys24.push(cleaned);
+  };
+
+  let rawBytes = null;
+  let text = '';
+  if (input instanceof Uint8Array) {
+    rawBytes = input;
+  } else if (input instanceof ArrayBuffer) {
+    rawBytes = new Uint8Array(input);
+  } else if (ArrayBuffer.isView(input) && input.buffer) {
+    rawBytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  } else {
+    text = String(input || '');
+  }
+
+  if (rawBytes) {
+    let mostlyPrintable = rawBytes.length > 0;
+    for (let i = 0; i < rawBytes.length; i++) {
+      const b = rawBytes[i];
+      if (!(b === 0x09 || b === 0x0A || b === 0x0D || (b >= 0x20 && b <= 0x7E))) {
+        mostlyPrintable = false;
+        break;
+      }
+    }
+    if (mostlyPrintable) {
+      text = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes);
+    } else if (rawBytes.length >= 6 && rawBytes.length % 6 === 0) {
+      for (let off = 0; off < rawBytes.length; off += 6) {
+        pushHex(fmtHexCompact(rawBytes.subarray(off, off + 6)));
+      }
+      return {
+        ...buckets,
+        total: buckets.keys6.length,
+        format: 'farebot_binary_keys',
+      };
+    } else {
+      return { ...buckets, total: 0, format: 'binary_unknown' };
     }
   }
-  return keys;
+
+  let format = 'text_lines';
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      const walkKeys = (node) => {
+        if (!node) return;
+        if (typeof node === 'string') {
+          pushHex(node);
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node) walkKeys(item);
+          return;
+        }
+        if (typeof node === 'object') {
+          for (const [k, v] of Object.entries(node)) {
+            if (/^(key|keya|keyb|keys|sectorkeys|aes|des|2tdea|3tdea)$/i.test(k) || /^\d+$/.test(k)) {
+              walkKeys(v);
+            } else if (k === 'Applications' && v && typeof v === 'object') {
+              for (const appVal of Object.values(v)) walkKeys(appVal);
+            }
+          }
+        }
+      };
+      walkKeys(obj);
+      format = 'json_keys';
+    } catch {
+      // If non-JSON (e.g. 6-byte binary farebotkeys starting with '{' read as UTF-8 text), check 6-byte ASCII length
+      if (rawBytes && rawBytes.length >= 6 && rawBytes.length % 6 === 0) {
+        for (let off = 0; off < rawBytes.length; off += 6) {
+          pushHex(fmtHexCompact(rawBytes.subarray(off, off + 6)));
+        }
+        format = 'farebot_binary_keys';
+      }
+    }
+  }
+
+  if (format === 'text_lines') {
+    for (const rawLine of text.split(/\r?\n/)) {
+      const noHash = rawLine.split('#')[0].split('//')[0].trim();
+      if (!noHash) continue;
+      pushHex(noHash);
+    }
+    const prelimTotal = buckets.passwords4.length + buckets.keys6.length + buckets.keys8.length + buckets.keys16.length + buckets.keys24.length;
+    if (prelimTotal === 0 && rawBytes && rawBytes.length >= 6 && rawBytes.length % 6 === 0 && !text.includes('\n')) {
+      for (let off = 0; off < rawBytes.length; off += 6) {
+        pushHex(fmtHexCompact(rawBytes.subarray(off, off + 6)));
+      }
+      format = 'farebot_binary_keys';
+    }
+  }
+
+  const total = buckets.passwords4.length
+    + buckets.keys6.length
+    + buckets.keys8.length
+    + buckets.keys16.length
+    + buckets.keys24.length;
+
+  return { ...buckets, total, format };
 }
 
 // Curated, MIT-clean, 100% offline MIFARE Classic public/default key presets (Tiers 1-3)
@@ -239,6 +366,7 @@ export function getBuiltInMifareKeyList(presetId = 'all_public') {
 export { MIFARE_TIER4_KEY_COUNT };
 
 export const OTHER_CHIP_FACTORY_DEFAULTS = [
+  { family: 'MIFARE Ultralight AES', keyType: '16B AES-128 (DataProt / UIDRetr)', defaults: '00000000000000000000000000000000', notes: '3-pass AES-128-CBC (IV=0) 0x1A <keyNo 0..2> + optional CMAC_PROT (CFG1 bit 5)' },
   { family: 'MIFARE Ultralight C', keyType: '16B 2-key 3DES', defaults: '49454D4B41455242214E4143554F5946', notes: 'ASCII BREAKMEIFYOUCAN! (NXP AN1303 byte order)' },
   { family: 'DESFire EV1/2/3 & NTAG 424 DNA', keyType: '16B AES / 8B DES', defaults: '00000000000000000000000000000000, 0000000000000000, FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF', notes: 'Factory PICC Master Key 0x00 is all zeros' },
   { family: 'NTAG 213 / 215 / 216', keyType: '4B PWD + 2B PACK', defaults: 'FFFFFFFF (factory), 00000000, 12345678, AABBCCDD, 50415353 (PASS)', notes: 'Common PACK: 0000 or 8080' },
@@ -523,8 +651,9 @@ export function parseMadDirectory(sectors, is4k = false) {
  */
 export function analyzeMifareClassic(tag) {
   if (!tag || !Array.isArray(tag.sectors) || !tag.sectors.length) return null;
-  const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
-  const mad = parseMadDirectory(tag.sectors, is4k);
+  const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 32;
+  const is2k = !is4k && ((tag.chip || '').includes('2K') || tag.sectors.length === 32);
+  const mad = parseMadDirectory(tag.sectors, is4k || is2k);
   const madBySector = new Map((mad?.entries || []).map((e) => [e.sector, e]));
 
   let block0 = null;
@@ -616,6 +745,7 @@ export function analyzeMifareClassic(tag) {
 
   return {
     is4k,
+    is2k,
     total_sectors: totalSectors,
     unlocked_sectors: unlockedCount,
     locked_sectors: lockedCount,

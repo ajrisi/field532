@@ -53,6 +53,10 @@ class SerialBridge:
     @classmethod
     def auto_detect(cls) -> str | None:
         ports = cls.list_ports()
+        # Prioritize NULLLAB WCH CH343P (1a86:55d3) first when multiple serial devices are attached
+        for p in ports:
+            if p["vid"] == "1a86" and p["pid"] == "55d3":
+                return p["device"]
         preferred = {"1a86", "10c4", "0403", "067b"}
         for p in ports:
             if p["vid"] in preferred:
@@ -228,7 +232,14 @@ def make_handler(bridge: SerialBridge, web_dir: str):
                 body = self._read_json()
                 if self.path == "/bridge/open":
                     port = bridge.open(port=body.get("port") or None, baudrate=int(body.get("baudrate", 115200)))
-                    self._send_json({"ok": True, "port": port})
+                    meta = next((p for p in SerialBridge.list_ports() if p["device"] == port), {})
+                    self._send_json({
+                        "ok": True,
+                        "port": port,
+                        "vid": meta.get("vid", ""),
+                        "pid": meta.get("pid", ""),
+                        "description": meta.get("description", ""),
+                    })
                     return
                 if self.path == "/bridge/write":
                     bridge.write(bytes.fromhex(body.get("hex", "")))

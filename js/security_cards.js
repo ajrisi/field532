@@ -5,7 +5,7 @@
 
 import { fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes } from './constants.js';
 import { parseBerTlv } from './iso7816.js';
-import { sha256Hex, sha1Bytes } from './crypto_extra.js';
+import { sha256Hex, sha1Bytes, aes128CbcEncrypt, aes128Cmac } from './crypto_extra.js';
 import { des3CbcEncrypt, des3CbcDecrypt, desRetailMac } from './des3.js';
 
 function isSw9000(r) {
@@ -140,24 +140,34 @@ function formatAaguid(b16) {
 export async function inspectFido2Card(drv, tg) {
   const sel = await drv.inDataExchange(tg, selectAidApdu('A0000006472F0001'), 1200);
   if (!isSw9000(sel)) return null;
-  const selectAscii = new TextDecoder('utf-8', { fatal: false }).decode(sel.data.slice(0, -2)).trim();
+  const selBody = sel.data.slice(0, -2);
+  const selectAscii = new TextDecoder('utf-8', { fatal: false }).decode(selBody).trim();
   const out = {
     protocol: selectAscii || 'FIDO2/U2F',
+    selectHex: fmtHex(selBody),
     versions: [],
     extensions: [],
     aaguid: '',
     hardwareModel: '',
     options: null,
     maxMsgSize: null,
+    pinUvAuthProtocols: null,
+    maxCredentialCountInList: null,
+    maxCredentialIdLength: null,
+    transports: null,
+    algorithms: null,
     firmwareVersion: null,
     rawInfoHex: '',
+    cborHex: '',
   };
 
   try {
     const info = await sendApduChained(drv, tg, parseHex('80100000010400'), 1500);
     if (info.ok && info.data.length > 1 && info.data[0] === 0x00) {
       const cbor = info.data.slice(1);
-      out.rawInfoHex = fmtHex(cbor.slice(0, 48));
+      const fullCborHex = fmtHex(cbor);
+      out.rawInfoHex = fullCborHex;
+      out.cborHex = fullCborHex;
       try {
         const map = decodeCbor(cbor);
         if (map && typeof map === 'object') {
@@ -169,6 +179,11 @@ export async function inspectFido2Card(drv, tg) {
           }
           if (map['4'] && typeof map['4'] === 'object') out.options = map['4'];
           if (typeof map['5'] === 'number') out.maxMsgSize = map['5'];
+          if (Array.isArray(map['6'])) out.pinUvAuthProtocols = map['6'].filter((x) => typeof x === 'number');
+          if (typeof map['7'] === 'number') out.maxCredentialCountInList = map['7'];
+          if (typeof map['8'] === 'number') out.maxCredentialIdLength = map['8'];
+          if (Array.isArray(map['9'])) out.transports = map['9'].map(String);
+          if (Array.isArray(map['10'])) out.algorithms = map['10'];
           if (typeof map['14'] === 'number') out.firmwareVersion = map['14'];
         }
       } catch {}
@@ -320,6 +335,7 @@ export function parseX509CertificateDer(derBytes) {
     keyAlgo: keyOids.join(' / ') || 'Unknown',
     sha256Thumbprint: sha256Hex(derBytes).toUpperCase(),
     derBytesLen: derBytes.length,
+    derHex: fmtHex(derBytes),
   };
 }
 
@@ -329,7 +345,17 @@ export function parseX509CertificateDer(derBytes) {
 export async function inspectOpenPgpCard(drv, tg) {
   const sel = await drv.inDataExchange(tg, selectAidApdu('D27600012401'), 1200);
   if (!isSw9000(sel)) return null;
-  const out = { present: true, cardholder: '', language: '', signFp: '', decFp: '', authFp: '' };
+  const out = {
+    present: true,
+    fciHex: fmtHex(sel.data.slice(0, -2)),
+    cardholder: '',
+    language: '',
+    signFp: '',
+    decFp: '',
+    authFp: '',
+    do0065Hex: '',
+    do006EHex: '',
+  };
 
   const walk = (nodes, fn) => {
     for (const n of nodes) {
@@ -341,6 +367,7 @@ export async function inspectOpenPgpCard(drv, tg) {
   try {
     const r65 = await sendApduChained(drv, tg, parseHex('00CA006500'), 1200);
     if (r65.ok) {
+      out.do0065Hex = fmtHex(r65.data);
       walk(parseBerTlv(r65.data), (n) => {
         if (n.tag === '5B') out.cardholder = new TextDecoder('utf-8', { fatal: false }).decode(n.value).replace(/<</g, ', ').replace(/</g, ' ').trim();
         if (n.tag === '5F2D') out.language = new TextDecoder('utf-8', { fatal: false }).decode(n.value).trim();
@@ -351,6 +378,7 @@ export async function inspectOpenPgpCard(drv, tg) {
   try {
     const r6e = await sendApduChained(drv, tg, parseHex('00CA006E00'), 1500);
     if (r6e.ok) {
+      out.do006EHex = fmtHex(r6e.data);
       walk(parseBerTlv(r6e.data), (n) => {
         if (n.tag === 'C5' && n.value.length >= 60) {
           out.signFp = fmtHexCompact(n.value.slice(0, 20));
@@ -370,7 +398,7 @@ export async function inspectOpenPgpCard(drv, tg) {
 export async function inspectPivCard(drv, tg) {
   const sel = await drv.inDataExchange(tg, selectAidApdu('A000000308'), 1200);
   if (!isSw9000(sel)) return null;
-  const out = { present: true, guid: '', expiry: '', label: '', cert: null };
+  const out = { present: true, fciHex: fmtHex(sel.data.slice(0, -2)), guid: '', expiry: '', label: '', chuidHex: '', certContainerHex: '', cert: null };
 
   try {
     const tlvSel = parseBerTlv(sel.data.slice(0, -2));
@@ -390,6 +418,7 @@ export async function inspectPivCard(drv, tg) {
   try {
     const chuid = await sendApduChained(drv, tg, parseHex('00CB3FFF055C035FC10200'), 1500);
     if (chuid.ok) {
+      out.chuidHex = fmtHex(chuid.data);
       const nodes = parseBerTlv(chuid.data);
       const scan = (list) => {
         for (const n of list) {
@@ -409,6 +438,7 @@ export async function inspectPivCard(drv, tg) {
   try {
     const certResp = await sendApduChained(drv, tg, parseHex('00CB3FFF055C035FC10500'), 1500, 24);
     if (certResp.ok && certResp.data.length > 32) {
+      out.certContainerHex = fmtHex(certResp.data);
       let certBytes = null;
       let compressed = false;
       const walkCert = (list) => {
@@ -425,7 +455,12 @@ export async function inspectPivCard(drv, tg) {
       if (certBytes && !compressed) {
         out.cert = parseX509CertificateDer(certBytes);
       } else if (certBytes && compressed) {
-        out.cert = { compressed: true, derBytesLen: certBytes.length, sha256Thumbprint: sha256Hex(certBytes).toUpperCase() };
+        out.cert = {
+          compressed: true,
+          derBytesLen: certBytes.length,
+          derHex: fmtHex(certBytes),
+          sha256Thumbprint: sha256Hex(certBytes).toUpperCase(),
+        };
       }
     }
   } catch {}
@@ -472,7 +507,7 @@ export function decodePaceCardAccess(bytes) {
  * Read-only ICAO 9303 ePassport / eMRTD probe (AID A0000002471001 + EF.CardAccess 011C).
  */
 export async function inspectEPassportCard(drv, tg) {
-  const out = { present: false, paceSupported: false, paceProtocols: [], cardAccessHex: '' };
+  const out = { present: false, lds1FciHex: '', paceSupported: false, paceProtocols: [], cardAccessHex: '' };
   const readCardAccess = async () => {
     const sCa = await drv.inDataExchange(tg, parseHex('00A4020C02011C'), 1000);
     if (!isSw9000(sCa)) return false;
@@ -481,12 +516,27 @@ export async function inspectEPassportCard(drv, tg) {
     if (rd.status === 0 && rd.data.length === 2 && rd.data[0] === 0x6C) {
       rd = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, 0x00, 0x00, rd.data[1]]), 1000);
     }
-    const okRead = rd.status === 0 && rd.data.length > 2 && (
-      (rd.data[rd.data.length - 2] === 0x90 && rd.data[rd.data.length - 1] === 0x00) ||
-      (rd.data[rd.data.length - 2] === 0x62 && rd.data[rd.data.length - 1] === 0x82)
+    const isOkOrEof = (r) => r.status === 0 && r.data.length > 2 && (
+      (r.data[r.data.length - 2] === 0x90 && r.data[r.data.length - 1] === 0x00) ||
+      (r.data[r.data.length - 2] === 0x62 && r.data[r.data.length - 1] === 0x82)
     );
-    if (okRead) {
-      const raw = rd.data.slice(0, -2);
+    if (isOkOrEof(rd)) {
+      const chunks = [rd.data.slice(0, -2)];
+      let reachedEof = rd.data[rd.data.length - 2] === 0x62 || chunks[0].length < 0x40;
+      let off = chunks[0].length;
+      while (!reachedEof && off < 512) {
+        let more = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, (off >>> 8) & 0xFF, off & 0xFF, 0x40]), 1000);
+        if (more.status === 0 && more.data.length === 2 && more.data[0] === 0x6C && more.data[1] > 0) {
+          more = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, (off >>> 8) & 0xFF, off & 0xFF, more.data[1]]), 1000);
+        }
+        if (!isOkOrEof(more)) break;
+        const piece = more.data.slice(0, -2);
+        if (!piece.length) break;
+        chunks.push(piece);
+        off += piece.length;
+        if (more.data[more.data.length - 2] === 0x62 || piece.length < 0x40) reachedEof = true;
+      }
+      const raw = concatBytes(...chunks);
       out.paceSupported = true;
       out.cardAccessHex = fmtHex(raw);
       out.paceProtocols = decodePaceCardAccess(raw);
@@ -502,6 +552,7 @@ export async function inspectEPassportCard(drv, tg) {
   const sel = await drv.inDataExchange(tg, selectAidApdu('A0000002471001'), 1200);
   if (!isSw9000(sel)) return gotCa ? { ...out, present: true } : null;
   out.present = true;
+  out.lds1FciHex = fmtHex(sel.data.slice(0, -2));
 
   // Fallback: some cards also expose 011C after selecting LDS1
   if (!gotCa) {
@@ -514,10 +565,340 @@ export async function inspectEPassportCard(drv, tg) {
  * Read-only HID iCLASS SEOS Access Control applet probe (AID A000000440000101).
  */
 export async function inspectSeosCard(drv, tg) {
-  const sel = await drv.inDataExchange(tg, selectAidApdu('A000000440000101'), 1200);
+  for (const aid of ['A0000004400001010001', 'A000000440000101']) {
+    const sel = await drv.inDataExchange(tg, selectAidApdu(aid), 1200);
+    if (!isSw9000(sel)) continue;
+    const body = sel.data.slice(0, -2);
+    const oids = [];
+    try {
+      const walkOids = (nodes) => {
+        for (const n of (nodes || [])) {
+          if (n.tag === 0x06) oids.push(decodeAsn1Oid(n.value));
+          if (n.children && n.children.length) walkOids(n.children);
+        }
+      };
+      walkOids(parseAsn1Der(body));
+    } catch {}
+    return {
+      present: true,
+      aid,
+      oids,
+      diversification: 'CMAC-AES-128 / Seos ADF',
+      fciHex: fmtHex(body),
+    };
+  }
+  return null;
+}
+
+// ============================================================================
+// Transit & Mobile Wallet Smartcards: OSPT CIPURSE, Apple VAS, Google Smart Tap, CEPAS, T-money
+// ============================================================================
+
+/**
+ * Inspect an OSPT CIPURSE V2 (CIPURSE-L / S / T) transit/access smartcard.
+ */
+export async function inspectCipurseCard(drv, tg) {
+  for (const [aid, profileHint] of [
+    ['4144204631', 'CIPURSE ADF (AD F1)'],
+    ['A0000005070100', 'OSPT CIPURSE Manager'],
+    ['D276000060', 'CIPURSE Transit ADF'],
+  ]) {
+    const sel = await drv.inDataExchange(tg, selectAidApdu(aid), 1000);
+    if (!isSw9000(sel)) continue;
+    const fci = sel.data.slice(0, -2);
+    let infoHex = '';
+    try {
+      // Probe EF.IDInfo (2FF7) in MF/ADF
+      const sInfo = await drv.inDataExchange(tg, parseHex('00A40000022FF7'), 800);
+      if (isSw9000(sInfo)) {
+        const rd = await drv.inDataExchange(tg, parseHex('00B0000010'), 800);
+        if (isSw9000(rd) && rd.data.length > 2) infoHex = fmtHex(rd.data.slice(0, -2));
+      }
+    } catch {}
+    return {
+      present: true,
+      aid,
+      profile: profileHint,
+      cipher: 'AES-128 (OSPT CIPURSE Rev2)',
+      fciHex: fmtHex(fci),
+      infoHex,
+    };
+  }
+  return null;
+}
+
+/**
+ * Derive OSPT CIPURSE V2 3-pass AES-128 session key k0 and cryptograms cP (terminal->PICC) & cT (PICC->terminal).
+ */
+export function deriveCipurseSessionAndCryptograms({ keyBytes, rp16, rP6, rT16, rT6 }) {
+  if (keyBytes.length !== 16 || rp16.length !== 16 || rP6.length !== 6 || rT16.length !== 16 || rT6.length !== 6) {
+    throw new Error('CIPURSE auth requires 16B key, 16B Rp, 6B rP, 16B RT, and 6B rT');
+  }
+  // Pad 6B nonces into 16B derivation block: [0x00*4, rP(6), rT(6)] -> AES-128(K, pad) XOR pad -> k0
+  const padBlock = concatBytes(new Uint8Array(4), rP6, rT6);
+  const encPad = aes128CbcEncrypt(padBlock, keyBytes, new Uint8Array(16));
+  const k0 = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) k0[i] = encPad[i] ^ padBlock[i];
+  const xoredChallenges = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) xoredChallenges[i] = rp16[i] ^ rT16[i];
+  const cP = aes128CbcEncrypt(xoredChallenges, k0, new Uint8Array(16));
+  const cT = aes128CbcEncrypt(rT16, k0, new Uint8Array(16));
+  return { k0, cP, cT };
+}
+
+/**
+ * Execute OSPT CIPURSE V2 3-pass AES-128 Mutual Authentication (00 84 GET CHALLENGE + 00 82 MUTUAL AUTH),
+ * plus optional authenticated READ BINARY / UPDATE BINARY helpers.
+ */
+export async function authenticateCipurseAes(drv, tg, {
+  aidHex = '4144204631',
+  keyNo = 1,
+  keyHex = '00000000000000000000000000000000',
+  rT16Override = null,
+  rT6Override = null,
+} = {}) {
+  const keyBytes = parseHex(keyHex);
+  if (keyBytes.length !== 16) throw new Error('CIPURSE AES-128 key must be 16 bytes (32 hex chars)');
+  if (aidHex) {
+    const sel = await drv.inDataExchange(tg, selectAidApdu(aidHex), 1200);
+    if (!isSw9000(sel)) throw new Error(`CIPURSE ADF SELECT (${aidHex}) failed`);
+  }
+  // GET CHALLENGE: 00 84 00 00 16 -> 22 bytes: Rp(16B) || rP(6B)
+  const ch = await drv.inDataExchange(tg, parseHex('0084000016'), 1200);
+  if (!isSw9000(ch) || ch.data.length < 24) {
+    throw new Error('CIPURSE GET CHALLENGE (00 84 00 00 16) failed');
+  }
+  const rp16 = ch.data.slice(0, 16);
+  const rP6 = ch.data.slice(16, 22);
+
+  const rand = (n) => {
+    const a = new Uint8Array(n);
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(a);
+    else for (let i = 0; i < n; i++) a[i] = (Math.random() * 256) | 0;
+    return a;
+  };
+  const rT16 = rT16Override ? new Uint8Array(rT16Override) : rand(16);
+  const rT6 = rT6Override ? new Uint8Array(rT6Override) : rand(6);
+  const { k0, cP, cT } = deriveCipurseSessionAndCryptograms({ keyBytes, rp16, rP6, rT16, rT6 });
+
+  // MUTUAL AUTHENTICATE: 00 82 00 <keyNo> 26 <cP(16) || RT(16) || rT(6)> 10 -> returns 16B cT + 9000
+  const authPayload = concatBytes(cP, rT16, rT6);
+  const authApdu = concatBytes(new Uint8Array([0x00, 0x82, 0x00, keyNo & 0xFF, 0x26]), authPayload, new Uint8Array([0x10]));
+  const resp = await drv.inDataExchange(tg, authApdu, 1500);
+  if (!isSw9000(resp) || resp.data.length < 18) {
+    throw new Error('CIPURSE MUTUAL AUTHENTICATE (00 82) rejected (check AES key & keyNo)');
+  }
+  const gotCt = resp.data.slice(0, 16);
+  if (!equalBytes(gotCt, cT)) {
+    throw new Error('CIPURSE mutual authentication terminal cryptogram (cT) mismatch');
+  }
+  drv.log.add(`OSPT CIPURSE AES-128 mutual auth succeeded (AID ${aidHex}, Key #${keyNo})`, { level: 'tag', category: 'tag' });
+  return {
+    authenticated: true,
+    aid: aidHex,
+    keyNo,
+    sessionKey: k0,
+    sessionKeyHex: fmtHexCompact(k0),
+    cPHex: fmtHexCompact(cP),
+    cTHex: fmtHexCompact(cT),
+  };
+}
+
+export async function cipurseReadFile(drv, tg, fileIdHex = '2FF7', length = 32) {
+  const fid = parseHex(fileIdHex);
+  if (fid.length === 2) {
+    const s = await drv.inDataExchange(tg, concatBytes(new Uint8Array([0x00, 0xA4, 0x00, 0x00, 0x02]), fid), 1000);
+    if (!isSw9000(s)) throw new Error(`CIPURSE SELECT EF ${fileIdHex} failed`);
+  }
+  const rd = await drv.inDataExchange(tg, new Uint8Array([0x00, 0xB0, 0x00, 0x00, length & 0xFF]), 1000);
+  if (!isSw9000(rd)) throw new Error(`CIPURSE READ BINARY on EF ${fileIdHex} failed`);
+  const data = rd.data.slice(0, -2);
+  return { fileIdHex, length: data.length, data, hex: fmtHex(data) };
+}
+
+export async function cipurseWriteFile(drv, tg, fileIdHex = '0001', offset = 0, dataHex = '') {
+  const payload = parseHex(dataHex);
+  if (!payload.length) throw new Error('CIPURSE write payload cannot be empty');
+  const fid = parseHex(fileIdHex);
+  if (fid.length === 2) {
+    const s = await drv.inDataExchange(tg, concatBytes(new Uint8Array([0x00, 0xA4, 0x00, 0x00, 0x02]), fid), 1000);
+    if (!isSw9000(s)) throw new Error(`CIPURSE SELECT EF ${fileIdHex} failed`);
+  }
+  const apdu = concatBytes(
+    new Uint8Array([0x00, 0xD6, (offset >>> 8) & 0xFF, offset & 0xFF, payload.length & 0xFF]),
+    payload,
+  );
+  const wr = await drv.inDataExchange(tg, apdu, 1000);
+  if (!isSw9000(wr)) throw new Error(`CIPURSE UPDATE BINARY on EF ${fileIdHex} failed`);
+  return { fileIdHex, offset, bytesWritten: payload.length };
+}
+
+/**
+ * Build Apple Wallet VAS GET VAS DATA (80 CA 01 01) APDU with SHA-256 Merchant ID hash (TLV 9F25).
+ */
+export function buildAppleVasGetDataApdu(merchantId = 'pass.com.field532.demo') {
+  const mHash = parseHex(sha256Hex(String(merchantId || '')));
+  // 9F22 (2B version 0100) + 9F25 (32B SHA-256 merchantId) + 9F28 (4B terminal nonce) + 9F26 (2B terminal capabilities 0000)
+  const tlv = concatBytes(
+    parseHex('9F22020100'),
+    new Uint8Array([0x9F, 0x25, 0x20]), mHash,
+    parseHex('9F280411223344'),
+    parseHex('9F26020000'),
+  );
+  return concatBytes(new Uint8Array([0x80, 0xCA, 0x01, 0x01, tlv.length]), tlv, new Uint8Array([0x00]));
+}
+
+/**
+ * Probe Apple Wallet VAS (SELECT OSE.VAS.01 = 4F53452E5641532E3031).
+ */
+export async function inspectAppleVasCard(drv, tg) {
+  const sel = await drv.inDataExchange(tg, selectAidApdu('4F53452E5641532E3031'), 900);
   if (!isSw9000(sel)) return null;
-  const body = sel.data.slice(0, -2);
-  return { present: true, aid: 'A000000440000101', fciHex: fmtHex(body) };
+  const fci = sel.data.slice(0, -2);
+  let label = 'OSE.VAS.01';
+  let version = '';
+  let nonceHex = '';
+  let capabilitiesHex = '';
+  try {
+    const walk = (nodes) => {
+      for (const n of (nodes || [])) {
+        if (n.tag === '50') label = new TextDecoder('utf-8', { fatal: false }).decode(n.value).trim() || label;
+        if (n.tag === '9F21') version = fmtHexCompact(n.value);
+        if (n.tag === '9F24') nonceHex = fmtHexCompact(n.value);
+        if (n.tag === '9F23') capabilitiesHex = fmtHexCompact(n.value);
+        if (n.children && n.children.length) walk(n.children);
+      }
+    };
+    walk(parseBerTlv(fci));
+  } catch {}
+  // Only classify as Apple VAS if label/tags indicate VAS (Google Smart Tap OSE uses distinct tags if sharing OSE)
+  if (label.toUpperCase().includes('SMARTTAP')) return null;
+  return {
+    present: true,
+    protocol: 'Apple Wallet VAS',
+    aid: '4F53452E5641532E3031',
+    label,
+    version: version || '0100',
+    nonceHex,
+    capabilitiesHex,
+    fciHex: fmtHex(fci),
+  };
+}
+
+/**
+ * Probe Google Wallet Smart Tap 2.1 (AID A000000476D0000111).
+ */
+export async function inspectGoogleSmartTapCard(drv, tg) {
+  const sel = await drv.inDataExchange(tg, selectAidApdu('A000000476D0000111'), 900);
+  if (!isSw9000(sel)) return null;
+  const fci = sel.data.slice(0, -2);
+  let minVer = '';
+  let maxVer = '';
+  try {
+    const walk = (nodes) => {
+      for (const n of (nodes || [])) {
+        if (n.tag === 'DF62' || n.tag === '9F21') minVer = fmtHexCompact(n.value);
+        if (n.tag === 'DF6D') maxVer = fmtHexCompact(n.value);
+        if (n.children && n.children.length) walk(n.children);
+      }
+    };
+    walk(parseBerTlv(fci));
+  } catch {}
+  return {
+    present: true,
+    protocol: 'Google Wallet Smart Tap 2.1',
+    aid: 'A000000476D0000111',
+    minVersion: minVer || '0200',
+    maxVersion: maxVer || '0201',
+    fciHex: fmtHex(fci),
+  };
+}
+
+function cepasDaysToIsoDate(daysSince1995) {
+  const baseMs = Date.UTC(1995, 0, 1);
+  const d = new Date(baseMs + daysSince1995 * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+export function parseCepasPurseRecord(bytes) {
+  if (!bytes || bytes.length < 40) return null;
+  const cepVer = bytes[0];
+  const purseStatus = bytes[1];
+  // 24-bit signed big-endian Purse Balance in SGD cents (bytes 2..4)
+  let bal = (bytes[2] << 16) | (bytes[3] << 8) | bytes[4];
+  if (bal & 0x800000) bal -= 0x1000000;
+  let autoLoad = (bytes[5] << 16) | (bytes[6] << 8) | bytes[7];
+  if (autoLoad & 0x800000) autoLoad -= 0x1000000;
+  const can = fmtHexCompact(bytes.slice(8, 16));
+  const csnHex = fmtHexCompact(bytes.slice(16, 24));
+  const expDays = (bytes[24] << 8) | bytes[25];
+  const creDays = (bytes[26] << 8) | bytes[27];
+  return {
+    cepVersion: cepVer,
+    purseStatus,
+    balanceCents: bal,
+    balanceSgd: `SGD ${(bal / 100).toFixed(2)}`,
+    balanceFormatted: `SGD ${(bal / 100).toFixed(2)}`,
+    autoLoadCents: autoLoad,
+    can,
+    csnHex,
+    expiryDate: expDays > 0 ? cepasDaysToIsoDate(expDays) : '',
+    creationDate: creDays > 0 ? cepasDaysToIsoDate(creDays) : '',
+    rawHex: fmtHex(bytes),
+    purseHex: fmtHex(bytes),
+  };
+}
+
+/**
+ * Probe Singapore CEPAS 2.0 (EZ-Link / NETS FlashPay, ISO 14443-4B / 4A) via READ PURSE #3 (90 32 03 00 00 00).
+ */
+export async function inspectCepasCard(drv, tg) {
+  let r = await drv.inDataExchange(tg, parseHex('903203000000'), 900);
+  if (!isSw9000(r) || r.data.length < 42) {
+    r = await drv.inDataExchange(tg, parseHex('90320300005F'), 900);
+  }
+  if (!isSw9000(r) || r.data.length < 42) return null;
+  const parsed = parseCepasPurseRecord(r.data.slice(0, -2));
+  if (!parsed) return null;
+  let txLogHex = '';
+  try {
+    const tx = await drv.inDataExchange(tg, parseHex('90320300010010'), 800);
+    if (isSw9000(tx) && tx.data.length > 2) txLogHex = fmtHex(tx.data.slice(0, -2));
+  } catch {}
+  return {
+    present: true,
+    ...parsed,
+    txLogHex,
+  };
+}
+
+/**
+ * Probe Korea T-money / Cashbee (KS X 6924, AID D4100000030001) + READ BALANCE (90 4C 00 00 04).
+ */
+export async function inspectKoreaTmoneyCard(drv, tg) {
+  const sel = await drv.inDataExchange(tg, selectAidApdu('D4100000030001'), 900);
+  if (!isSw9000(sel)) return null;
+  const fci = sel.data.slice(0, -2);
+  let balanceKrw = null;
+  let balanceHex = '';
+  try {
+    const bal = await drv.inDataExchange(tg, parseHex('904C000004'), 800);
+    if (isSw9000(bal) && bal.data.length >= 6) {
+      const b4 = bal.data.slice(0, 4);
+      balanceHex = fmtHex(b4);
+      balanceKrw = ((b4[0] << 24) | (b4[1] << 16) | (b4[2] << 8) | b4[3]) >>> 0;
+    }
+  } catch {}
+  return {
+    present: true,
+    aid: 'D4100000030001',
+    standard: 'KS X 6924 (T-money / Cashbee)',
+    balanceKrw,
+    balanceFormatted: balanceKrw !== null ? `${balanceKrw.toLocaleString('en-US')} KRW` : '',
+    cardNumber: fci.length >= 12 ? fmtHexCompact(fci.slice(4, 12)) : '',
+    balanceHex,
+    fciHex: fmtHex(fci),
+  };
 }
 
 /**
@@ -527,7 +908,15 @@ export async function inspectCalypsoCard(drv, tg) {
   for (const [aid, label] of [['315449432E494341', '1TIC.ICA (Calypso)'], ['A000000291A000000191', 'Intercode Calypso']]) {
     const sel = await drv.inDataExchange(tg, selectAidApdu(aid), 1200);
     if (!isSw9000(sel)) continue;
-    const out = { present: true, aid, label, environmentHex: '', event1Hex: '' };
+    const out = {
+      present: true,
+      aid,
+      label,
+      fciHex: fmtHex(sel.data.slice(0, -2)),
+      environmentHex: '',
+      event1Hex: '',
+      contract1Hex: '',
+    };
     try {
       // READ RECORD #1, SFI 0x07 (P2 = (7 << 3) | 4 = 0x3C)
       const env = await drv.inDataExchange(tg, parseHex('00B2013C00'), 1000);
@@ -537,6 +926,11 @@ export async function inspectCalypsoCard(drv, tg) {
       // READ RECORD #1, SFI 0x08 (P2 = (8 << 3) | 4 = 0x44)
       const ev = await drv.inDataExchange(tg, parseHex('00B2014400'), 1000);
       if (isSw9000(ev) && ev.data.length > 2) out.event1Hex = fmtHex(ev.data.slice(0, -2));
+    } catch {}
+    try {
+      // READ RECORD #1, SFI 0x09 (P2 = (9 << 3) | 4 = 0x4C)
+      const ctr = await drv.inDataExchange(tg, parseHex('00B2014C00'), 1000);
+      if (isSw9000(ctr) && ctr.data.length > 2) out.contract1Hex = fmtHex(ctr.data.slice(0, -2));
     } catch {}
     return out;
   }
@@ -557,6 +951,7 @@ export async function inspectMifarePlusLevel(drv, tg, sak = 0x20) {
         present: true,
         securityLevel: 'SL3',
         aesEnforced: true,
+        probeResponseHex: fmtHex(r.data),
         detail: 'MIFARE Plus SL3 (AES-128 enforced; FirstAuth 0x70 returned 16B encrypted RndB challenge)',
       };
     }
@@ -568,6 +963,7 @@ export async function inspectMifarePlusLevel(drv, tg, sak = 0x20) {
         securityLevel: isClassicCompat ? 'SL1' : 'SL0/SL1',
         aesEnforced: false,
         statusByte: `0x${r.data[0].toString(16).toUpperCase().padStart(2, '0')}`,
+        probeResponseHex: fmtHex(r.data),
         detail: isClassicCompat
           ? 'WEAK: MIFARE Plus running in SL1 (Crypto1 MIFARE Classic compatible mode - upgrade to SL3 recommended)'
           : `MIFARE Plus responded with status 0x${r.data[0].toString(16).toUpperCase().padStart(2, '0')} (non-SL3 / unpersonalized or locked key)`,
@@ -701,7 +1097,14 @@ export async function inspectSecurityCardDeep(drv, tg, sak = 0x20) {
   const epassport = await inspectEPassportCard(drv, tg).catch(() => null);
   const seos = await inspectSeosCard(drv, tg).catch(() => null);
   const calypso = await inspectCalypsoCard(drv, tg).catch(() => null);
+  const cipurse = await inspectCipurseCard(drv, tg).catch(() => null);
+  const apple_vas = await inspectAppleVasCard(drv, tg).catch(() => null);
+  const smart_tap = await inspectGoogleSmartTapCard(drv, tg).catch(() => null);
+  const cepas = await inspectCepasCard(drv, tg).catch(() => null);
+  const tmoney = await inspectKoreaTmoneyCard(drv, tg).catch(() => null);
   const mifare_plus = await inspectMifarePlusLevel(drv, tg, sak).catch(() => null);
-  if (!fido2 && !openpgp && !piv && !epassport && !seos && !calypso && !mifare_plus) return null;
-  return { fido2, openpgp, piv, epassport, seos, calypso, mifare_plus };
+  if (!fido2 && !openpgp && !piv && !epassport && !seos && !calypso && !cipurse && !apple_vas && !smart_tap && !cepas && !tmoney && !mifare_plus) {
+    return null;
+  }
+  return { fido2, openpgp, piv, epassport, seos, calypso, cipurse, apple_vas, smart_tap, cepas, tmoney, mifare_plus };
 }

@@ -4,13 +4,20 @@ import {
   URI_PREFIXES, TERMINAL_PRESETS, COMMAND_NAMES,
   CMD_IN_DATA_EXCHANGE, CMD_IN_COMMUNICATE_THRU, CMD_TG_GET_DATA, CMD_TG_SET_DATA,
   CMD_IN_RELEASE, CMD_IN_DESELECT, CMD_IN_SELECT,
+  BOARD_PROFILES, decodeDipSwitchI0I1,
   fmtHex, parseHex, errorName, sleep,
 } from './constants.js';
 import { InteractionLog } from './logger.js';
 import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
 import { PN532Driver, buildPn532Frame } from './pn532.js';
 import { encodeRecords, wrapNdefTlv, getFactoryLockControlTlv, parseCustomLockControlTlv, decodeControlTlvValue, LOCK_CONTROL_TLV_PRESETS } from './ndef.js';
-import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot } from './tags.js';
+import {
+  TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary,
+  canExportFlipperNfc, exportFlipperNfc, importFlipperNfc, importMctOrEml, importPicopass, exportPicopass,
+  importProxmarkTrace, importDesfireDfc, parseFlipperAuxiliaryResource, buildSnepTagObject,
+  diffTags, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot,
+} from './tags.js';
+import { formatAimeAccessCode } from './gaming_forensics.js';
 import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
 import { FILAMENT_PRESETS, CREALITY_CFS_MATERIALS, detectFilamentTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, encodeBambuTag, normalizeHexColor } from './filament_tags.js';
 
@@ -29,7 +36,7 @@ import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
 import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
 import {
-  DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary,
+  DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary, parseMultiKeyDictionary,
   MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
   MIFARE_TIER4_KEY_COUNT,
 } from './mifare_tools.js';
@@ -59,7 +66,7 @@ import {
 } from './labs_strange.js';
 import { runDeepTagForensics, formatForensicsReport } from './forensics.js';
 import {
-  FIELD532_VERSION, buildPcapFromLogs, buildSealedEvidenceBundle,
+  FIELD532_VERSION, buildPcapFromLogs, buildPcapFromRfTrace, buildSealedEvidenceBundle,
   verifySealedEvidenceBundle, analyzeBadgeFleet, runAirGapAudit,
 } from './forensics_lab.js';
 import { deriveDiversifiedMifareKey } from './crypto_extra.js';
@@ -69,6 +76,7 @@ import {
   benchmarkTwoUnitLink, respondTwoUnitPing,
   dockingPingStep, runDockingBeaconTarget,
   packFileBundle,
+  buildLlcpSnepPutFrame, parseLlcpSnepCapture,
 } from './p2p_link.js';
 import {
   FM_HARMONIC_BANDS, buildRadioPacket, transmitHarmonicPacket, receiveHarmonicData,
@@ -108,6 +116,7 @@ window.pn532App = function () {
     selectedBridgePort: '',
     baudrate: 115200,
     connectionLabel: '',
+    boardProfile: { ...BOARD_PROFILES.generic },
     firmware: null,
     rfFieldOn: true,
     presets: TERMINAL_PRESETS,
@@ -260,9 +269,10 @@ window.pn532App = function () {
     customKeys: [],
     newCustomKey: '',
     vbForm: { block: 4, value: 100, backupAddr: 4, delta: 10, keyHex: 'FFFFFFFFFFFF', keyType: 'A' },
-    ulcForm: { keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, auth0: 48, auth1: 0, activeForReadWrite: false },
-    magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF' },
-    mfcBlockForm: { block: 4, hex: '00000000000000000000000000000000', keyHex: 'FFFFFFFFFFFF', keyType: 'A', useGen1a: false },
+    ulcForm: { mode: 'ulc', keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, aesKeyHex: NTAG22X_ZERO_KEY_HEX, newAesKeyHex: NTAG22X_ZERO_KEY_HEX, auth0: 48, auth1: 0, cmacProt: false, activeForReadWrite: false },
+    magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF', gen4PasswordHex: '00000000', gen4UidLen: 4, gen4ShadowMode: 0 },
+    magicProbeResult: null,
+    mfcBlockForm: { block: 4, hex: '00000000000000000000000000000000', keyHex: 'FFFFFFFFFFFF', keyType: 'A', useGen1a: false, useGen4: false },
     dataAccessPresets: DATA_BLOCK_ACCESS_PRESETS,
     trailerAccessPresets: TRAILER_ACCESS_PRESETS,
     trailerCalc: { keyA: 'FFFFFFFFFFFF', keyB: 'FFFFFFFFFFFF', b0: '000', b1: '000', b2: '000', tr: '001', gpb: '69' },
@@ -272,6 +282,8 @@ window.pn532App = function () {
     i2cSector: 0,
     dfForm: { aidHex: '000000', keyNo: 0, keyHex: '00000000000000000000000000000000', fileId: 0, offset: 0, length: 32, dataHex: '' },
     dfResult: '',
+    cipurseForm: { aidHex: '4144204631', keyNo: 1, keyHex: '00000000000000000000000000000000', fileIdHex: '2FF7', offset: 0, length: 32, dataHex: '' },
+    cipurseResult: '',
     sunForm: { piccDataHex: '', cmacHex: '', sdmEncKeyHex: NTAG424_ZERO_KEY_HEX, sdmMacKeyHex: NTAG424_ZERO_KEY_HEX, macInputAscii: '' },
     sunResult: null,
     ntag424Form: {
@@ -295,15 +307,42 @@ window.pn532App = function () {
     ntag424TestCounter: 1,
     ntag424TestTap: null,
     ntag424RealUidResult: null,
+    ntag424TtResult: null,
     ntag424VerifyUrl: '',
     ntag424RawVerifyOpen: false,
     ntag424ReplayMap: {},
     ntag424SimForm: {
       uidHex: '04112233445566',
       counter: 1,
+      ttStatus: 'CC',
     },
     ntag424SimActive: false,
     ntag424SimLastTap: null,
+    thruForm: {
+      mode: 'auto',
+      writeMode: 'st25tb',
+      blockAddr: 7,
+      dataHex: '11 22 33 44',
+      picopassKeyHex: '',
+      picopassMacHex: '',
+      maxBlocks: 32,
+    },
+    thruResult: '',
+    rfTraceFilter: '',
+    aimeForm: {
+      accessCode: '1234-5678-9012-3456-7890',
+      currentKeyHex: 'FFFFFFFFFFFF',
+    },
+    aimeResult: '',
+    snepForm: {
+      source: 'write_tab',
+      quickInput: 'https://ajrisi.github.io/field532',
+      baudCode: 2,
+      activeMode: true,
+      useServiceName: false,
+    },
+    snepListening: false,
+    snepResult: '',
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
@@ -345,6 +384,7 @@ window.pn532App = function () {
     rfGainCode: 0x40,
     rfGainLabel: '',
     hsBaud: 115200,
+    lastBaudCheck: null,
     samMode: 1,
     analogPreset: 'default',
     selfTestRunning: false,
@@ -436,7 +476,7 @@ window.pn532App = function () {
     sramInput: '',
     sramAsHex: false,
     sramOutput: null,
-    gpioRule: { uid: '', pinBit: 2, action: 'pulse', pulseMs: 500, armed: false },
+    gpioRule: { uid: '', pin: 'P32', pinBit: 2, action: 'pulse', pulseMs: 500, armed: false },
     trngBytes: 32,
     trngResult: null,
     benchSweepGains: true,
@@ -477,7 +517,7 @@ window.pn532App = function () {
       privError: '',
       pubError: '',
       privCardPassword: '',
-      rememberPrivPassword: false, // default OFF per user requirement
+      rememberPrivPassword: false, // default OFF so private-key passphrases are not retained across writes
       sessionPrivPassword: '',
       promptPasswordOpen: false,
       promptPasswordInput: '',
@@ -811,9 +851,17 @@ window.pn532App = function () {
         this.connected = true;
         this.dismissWelcome();
         this.firmware = fw;
+        this.boardProfile = driver.boardProfile || transport.boardProfile || { ...BOARD_PROFILES.generic };
+        this.baudrate = driver.currentBaudRate || this.baudrate;
+        this.hsBaud = this.boardProfile.maxRecommendedBaud || this.baudrate;
+        this.lastBaudCheck = null;
+        if (this.boardProfile.isNulllab && (!this.gpioRule.pin || this.gpioRule.pin === 'P32')) {
+          this.gpioRule.pin = 'P71';
+        }
         this.connectionLabel = transport.label;
         this.rfFieldOn = driver.rfFieldOn;
-        this.notify(`Connected: ${fw.icName} FW ${fw.firmware} (${transport.label})`);
+        const baudNote = this.baudrate > 115200 ? ` @ ${(this.baudrate / 1000000 >= 1 ? (this.baudrate / 1000000).toFixed(3) + ' Mbps' : (this.baudrate / 1000).toFixed(1) + ' kbps')}` : '';
+        this.notify(`Connected: ${fw.icName} FW ${fw.firmware} (${transport.label}${baudNote})`);
         if (this.autoRead) this.toggleAutoRead();
       } catch (e) {
         if (!silentFail) this.notify(e.message, 'err');
@@ -882,6 +930,7 @@ window.pn532App = function () {
       this.ntag22xSimActive = false;
       this.ntag424SimActive = false;
       emulator.onTapComplete = null;
+      this.snepListening = false;
       if (emulator.running) await emulator.stop();
       if (honeypot.running) await honeypot.stop();
     },
@@ -896,6 +945,8 @@ window.pn532App = function () {
       await driver.disconnect();
       this.connected = false;
       this.firmware = null;
+      this.boardProfile = { ...BOARD_PROFILES.generic };
+      this.lastBaudCheck = null;
       this.connectionLabel = '';
       this.notify('Disconnected', 'info');
     },
@@ -975,6 +1026,7 @@ window.pn532App = function () {
       this.editPageNum = null;
       this.editPageHex = '';
       this.tagDiff = null;
+      this.rfTraceFilter = '';
       if (!this.keyScanRunning) {
         this.keyScanProgress = null;
         this.keyScanResult = null;
@@ -1030,7 +1082,7 @@ window.pn532App = function () {
       try {
         const tag = await tags.readTag({
           passwordHex: this.readPassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex(),
           customKeys: this.customKeys,
           timeoutMs: silent ? 1500 : 8000,
@@ -1123,7 +1175,20 @@ window.pn532App = function () {
         ? tag.felica.last_service_result.blocks.length : 0;
       const fsHex = tag.desfire && tag.desfire.ntag424 && tag.desfire.ntag424.ndefFileSettings
         ? (tag.desfire.ntag424.ndefFileSettings.rawHex || '') : '';
-      const key = `${tag.uid_compact || ''}|${tag.family || ''}|${tag.cc_hex || ''}|${tag.ndef_hex || ''}|${fsHex}|${tag.felica?.attribute_block_hex || ''}|${tag.felica?.ndef_blocks?.length || 0}|${svcCount}|${lastSvcLen}`;
+      const dfSig = tag.desfire
+        ? `${tag.desfire.versionHex || ''}:${tag.desfire.ttStatus?.rawHex || ''}:${(tag.desfire.apps || tag.desfire.applications || []).length}`
+        : '';
+      const scSig = tag.security_card
+        ? [
+            tag.security_card.cepas?.purseHex || '',
+            tag.security_card.cipurse?.ef2ff7Hex || tag.security_card.cipurse?.fciHex || '',
+            tag.security_card.tmoney?.fciHex || tag.security_card.tmoney?.balanceHex || '',
+            tag.security_card.apple_vas?.fciHex || '',
+            tag.security_card.smart_tap?.fciHex || '',
+            tag.security_card.seos?.fciHex || '',
+          ].join(':')
+        : '';
+      const key = `${tag.uid_compact || ''}|${tag.family || ''}|${tag.cc_hex || ''}|${tag.ndef_hex || ''}|${fsHex}|${dfSig}|${scSig}|${tag.felica?.attribute_block_hex || ''}|${tag.felica?.ndef_blocks?.length || 0}|${svcCount}|${lastSvcLen}`;
       if (this._structuredCacheKey !== key) {
         this._structuredCacheKey = key;
         this._structuredCacheSections = buildStructuredMemorySections(tag);
@@ -1144,11 +1209,46 @@ window.pn532App = function () {
       if (Array.isArray(tag.sectors) && tag.sectors.length > 0) return 'sectors';
       const secs = this.structuredMemorySections(tag);
       if (!secs.length) return 'none';
-      return secs[0].platform === 'type3' ? 'type3' : 'type4';
+      if (secs[0].platform === 'type3') return 'type3';
+      if (secs[0].platform === 'p2p_snep') return 'p2p_snep';
+      if (secs[0].platform === 'rf_trace') return 'rf_trace';
+      return 'type4';
+    },
+
+    filteredRfTracePackets() {
+      const pkts = this.lastTag?.rf_trace?.packets;
+      if (!Array.isArray(pkts) || !pkts.length) return [];
+      const q = String(this.rfTraceFilter || '').trim().toLowerCase();
+      if (!q) return pkts;
+      return pkts.filter((p) =>
+        String(p.index).includes(q)
+        || (p.direction && p.direction.toLowerCase().includes(q))
+        || (p.layer && p.layer.toLowerCase().includes(q))
+        || (p.hex && p.hex.toLowerCase().includes(q))
+        || (p.annotation && p.annotation.toLowerCase().includes(q))
+      );
+    },
+
+    exportRfTracePcap() {
+      if (!this.lastTag || !this.lastTag.rf_trace) return;
+      const pcapBytes = buildPcapFromRfTrace(this.lastTag.rf_trace);
+      const stem = String(this.lastTag.rf_trace.filename || 'rf-capture').replace(/\.[^.]+$/, '');
+      this.downloadBlob(pcapBytes, `${stem}.pcap`, 'application/vnd.tcpdump.pcap');
+      this.notify(`Exported ${this.lastTag.rf_trace.packetCount} RF frames to ${stem}.pcap (DLT_USER0=147)`);
+    },
+
+    inspectRfTracePacket(pktIdx = 0) {
+      if (!this.lastTag || !this.lastTag.rf_trace) return;
+      const rowIdx = Math.max(0, Math.min(255, Number(pktIdx) || 0));
+      this.inspectStructuredMemory('t_rf_trace', rowIdx, null, true);
+      const el = document.getElementById('memory-explorer-card');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     },
 
     activeType2Mirror(tag) {
-      if (!tag || !Array.isArray(tag.pages) || !tag.pages.length) return null;
+      if (!tag || tag.family !== 'type2' || !Array.isArray(tag.pages) || !tag.pages.length) return null;
       return getActiveType2MirrorLayout(tag);
     },
 
@@ -1164,16 +1264,42 @@ window.pn532App = function () {
       return pinned.trim();
     },
 
+    pageRowWidth(tag, p = null) {
+      if (p && p.hex && !p.hex.includes('--')) {
+        const n = p.hex.trim().split(/\s+/).filter(Boolean).length;
+        if (n > 0) return n;
+      }
+      const fam = String(tag?.family || '');
+      if (fam === 'sr176') return 2;
+      if (fam === 'picopass') return 8;
+      return 4;
+    },
+
+    pageRowUnit(tag) {
+      const fam = String(tag?.family || '');
+      return ['st25tb', 'sr176', 'cts', 'picopass', 'cryptorf', 'type5'].includes(fam) ? 'Block' : 'Page';
+    },
+
+    pageRowTitle(p) {
+      const stride = this.pageRowWidth(this.lastTag, p);
+      const unit = this.pageRowUnit(this.lastTag);
+      const startOff = p.page * stride;
+      const endOff = startOff + stride - 1;
+      return `Click to pin ${unit} ${p.page} (card byte offset ${startOff}..${endOff}) in the Inspector.`;
+    },
+
     type2ByteTooltip(p, bi, bHex) {
-      const absByte = p.page * 4 + bi;
-      if (this.lastTag && p.region === 'user') {
+      const stride = this.pageRowWidth(this.lastTag, p);
+      const unit = this.pageRowUnit(this.lastTag);
+      const absByte = p.page * stride + bi;
+      if (this.lastTag && p.region === 'user' && p.page < 255) {
         const userStart = (this.lastTag.pages.find((x) => x.region === 'user')?.page) ?? 4;
-        const uOff = (p.page - userStart) * 4 + bi;
+        const uOff = (p.page - userStart) * stride + bi;
         const m = this.activeType2Mirror(this.lastTag);
         const mNote = (m && uOff >= m.startUserOff && uOff < m.endUserOff) ? ` · Active CFG0 ${m.modeLabel}` : '';
-        return `Page ${p.page} Byte ${bi} · User +${uOff} (0x${uOff.toString(16).toUpperCase().padStart(2, '0')}) = 0x${bHex}${mNote} (click to pin)`;
+        return `${unit} ${p.page} Byte ${bi} · User +${uOff} (0x${uOff.toString(16).toUpperCase().padStart(2, '0')}) = 0x${bHex}${mNote} (click to pin)`;
       }
-      return `Page ${p.page} Byte ${bi} · Card +${absByte} (0x${absByte.toString(16).toUpperCase().padStart(2, '0')}) = 0x${bHex} (click to pin)`;
+      return `${unit} ${p.page} Byte ${bi} · Card +${absByte} (0x${absByte.toString(16).toUpperCase().padStart(2, '0')}) = 0x${bHex} (click to pin)`;
     },
 
     inspectType2(pageNum, byteIdx = null, forcePin = false) {
@@ -1264,6 +1390,37 @@ window.pn532App = function () {
       }
     },
 
+    inspectDesfireExplorer() {
+      const secs = this.structuredMemorySections(this.lastTag);
+      if (!secs.length) return;
+      this.inspectStructuredMemory(secs[0].id, 0, 0, true);
+      const el = document.getElementById('memory-explorer-card');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+
+    canInlineEditPage(tag, p) {
+      if (!tag || !p || this.memViewPlaintext || p.region !== 'user') return false;
+      const fam = String(tag.family || '');
+      if (fam === 'type2') return p.page >= 4;
+      if (fam === 'st25tb') return p.page >= 7 && p.page < 255;
+      if (fam === 'sr176') return p.page >= 4 && p.page <= 14;
+      if (fam === 'cts') return p.page >= 2;
+      if (fam === 'picopass') return p.page >= 6;
+      if (fam === 'cryptorf') return p.page >= 0 && p.page < 64;
+      return false;
+    },
+
+    inlineEditTooltip(tag, p) {
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        return 'Direct block/page writes are disabled while 2+ tags are co-detected on the reader coil to prevent writing to the wrong target.';
+      }
+      const fam = String(tag?.family || 'type2');
+      const widthMap = { sr176: '2-byte SR176 block', picopass: '8-byte PicoPass block', st25tb: '4-byte ST25TB EEPROM block', cts: '4-byte ASK CTS word-pair', cryptorf: '4-byte CryptoRF user zone row' };
+      return `Edit and write this ${widthMap[fam] || '4-byte user-memory page'} directly to the tag over PN532 with readback verification.`;
+    },
+
     hexBytes(hexStr) {
       if (!hexStr || hexStr.includes('--')) return [];
       return hexStr.trim().split(/\s+/);
@@ -1346,7 +1503,7 @@ window.pn532App = function () {
                   // Displayed tag is no longer on the coil (or nothing read yet) — read the active/remaining tag!
                   const t = await tags.readTag({
                     passwordHex: this.readPassword,
-                    ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+                    ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
                     ntag224KeyHex: this.activeNtag224KeyHex(),
                     customKeys: this.customKeys,
                     preselectedTargets: found,
@@ -1375,24 +1532,40 @@ window.pn532App = function () {
 
     async savePageEdit(page) {
       if (!this.connected || this.busy) return;
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        this.notify('Remove extra tags from the reader coil before writing individual pages/blocks', 'err');
+        return;
+      }
+      const fam = String(this.lastTag?.family || 'type2');
+      const isRawThru = ['st25tb', 'sr176', 'cts', 'picopass', 'cryptorf'].includes(fam);
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
         await tags.writeSinglePage(page, this.editPageHex, {
           passwordHex: this.readPassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+          family: fam,
+          picopassMacHex: this.thruForm.picopassMacHex || '',
         });
         this.editPageNum = null;
-        this.notify(`Updated page ${page}`);
-        await this.readTag(true);
+        this.notify(`Updated ${isRawThru ? (fam.toUpperCase() + ' block') : 'page'} ${page}`);
+        if (isRawThru) {
+          const refreshed = await tags.readThruTag(fam, {
+            debitKeyHex: this.thruForm.picopassKeyHex,
+            maxBlocks: Number(this.thruForm.maxBlocks) || 32,
+          });
+          this._activateReadTag(refreshed, { pauseAutoRead: true });
+        } else {
+          await this.readTag(true);
+        }
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
 
     pinForCompare() {
       if (!this.lastTag) return;
-      this.compareTag = JSON.parse(JSON.stringify(this.lastTag));
+      this.compareTag = importTagJson(exportTagJson(this.lastTag));
       this.tagDiff = null;
       this.notify(`Pinned ${this.compareTag.uid} for comparison - scan another tag and click Diff`, 'info');
     },
@@ -1445,9 +1618,26 @@ window.pn532App = function () {
 
     chipDoc(tag) {
       if (!tag) return '';
-      if (tag.chip && CHIP_DOCS[tag.chip]) return CHIP_DOCS[tag.chip];
+      const c = String(tag.chip || '');
+      if (c && CHIP_DOCS[c]) return CHIP_DOCS[c];
+      if (tag.family === 'rf_trace' || c.startsWith('RF Trace:')) return TAG_FAMILY_DOCS.rf_trace;
+      if (c.startsWith('MIFARE DESFire EV3')) return CHIP_DOCS['MIFARE DESFire EV3'] || TAG_FAMILY_DOCS.desfire;
+      if (c.startsWith('MIFARE DESFire EV2')) return CHIP_DOCS['MIFARE DESFire EV2'] || TAG_FAMILY_DOCS.desfire;
+      if (c.startsWith('MIFARE DESFire EV1')) return CHIP_DOCS['MIFARE DESFire EV1'] || TAG_FAMILY_DOCS.desfire;
+      if (c.startsWith('MIFARE DESFire Light')) return CHIP_DOCS['MIFARE DESFire Light'] || TAG_FAMILY_DOCS.desfire;
+      if (c.includes('MF3ICD40')) return CHIP_DOCS['MIFARE DESFire (MF3ICD40)'] || TAG_FAMILY_DOCS.desfire;
+      if (c.startsWith('MIFARE Plus')) {
+        return 'NXP MIFARE Plus (SL0 / SL1 / SL2 / SL3, ISO 14443-A / ISO 14443-4A, 2KB or 4KB): Drop-in Crypto1-to-AES-128 migration smartcard audited across Security Levels SL0-SL3.';
+      }
+      if (c.startsWith('HID iCLASS') || c.startsWith('HID PicoPass')) return TAG_FAMILY_DOCS.picopass;
+      if (c.startsWith('ST25TB') || c.startsWith('SRI')) return TAG_FAMILY_DOCS.st25tb;
+      if (c.startsWith('Innovatron ISO 14443-B')) return TAG_FAMILY_DOCS.b_prime;
       if (tag.desfire) return TAG_FAMILY_DOCS.desfire;
       return TAG_FAMILY_DOCS[tag.family] || TAG_FAMILY_DOCS.type4;
+    },
+
+    canExportFlipper(tag) {
+      return canExportFlipperNfc(tag);
     },
 
     recordPreview(r) {
@@ -1839,7 +2029,7 @@ window.pn532App = function () {
       try {
         const res = await tags.writeNdef(this.writeRecords, {
           passwordHex: this.writePassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
           ntag424KeyHex: this.ntag424Form.authKeyHex,
           customKeys: this.customKeys,
@@ -1897,7 +2087,7 @@ window.pn532App = function () {
             if (uid === lastUid) { await sleep(300); continue; }
             await tags.writeNdef(this.writeRecords, {
               passwordHex: this.writePassword,
-              ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+              ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
               ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
               ntag424KeyHex: this.ntag424Form.authKeyHex,
               customKeys: this.customKeys,
@@ -1968,7 +2158,7 @@ window.pn532App = function () {
         const res = await tags.cloneTag(this.lastTag, {
           mode: this.cloneMode,
           passwordHex: this.clonePassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
           ntag424KeyHex: this.ntag424Form.authKeyHex,
         });
@@ -1996,7 +2186,7 @@ window.pn532App = function () {
             await tags.cloneTag(this.lastTag, {
               mode: this.cloneMode,
               passwordHex: this.clonePassword,
-              ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+              ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
               ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
               ntag424KeyHex: this.ntag424Form.authKeyHex,
             });
@@ -2020,7 +2210,7 @@ window.pn532App = function () {
       try {
         const res = await tags.eraseTag({
           passwordHex: this.erasePassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
           formatNdef: this.eraseFormat,
         });
@@ -2092,9 +2282,18 @@ window.pn532App = function () {
       if (!f) return;
       const rd = new FileReader();
       rd.onload = () => {
-        const parsed = parseKeyDictionary(rd.result);
-        if (!parsed.length) { this.notify(`No valid 12-hex MIFARE keys found in ${f.name}`, 'err'); return; }
-        // Large dictionaries (>32 keys) would slow down everyday Tap & Read Tag; route them to the cancellable Lab #1 Scanner!
+        const multi = parseMultiKeyDictionary(new Uint8Array(rd.result));
+        const parsed = multi.keys6;
+        if (!parsed.length) {
+          if (multi.total > 0) {
+            if (multi.keys16.length) this.dfForm.keyHex = multi.keys16[0];
+            if (multi.passwords4.length) this.readPassword = multi.passwords4[0];
+            this.notify(`Parsed ${multi.total} non-Classic key(s) from ${f.name} (16B: ${multi.keys16.length}, 8B: ${multi.keys8.length}, 4B: ${multi.passwords4.length})`, 'info');
+            return;
+          }
+          this.notify(`No valid hex keys found in ${f.name}`, 'err');
+          return;
+        }
         if (parsed.length > 32) {
           this.keyScanCustomKeys = parsed;
           this.keyScanCustomName = f.name;
@@ -2109,7 +2308,7 @@ window.pn532App = function () {
         localStorage.setItem(CUSTOM_KEYS_STORAGE, JSON.stringify(this.customKeys));
         this.notify(`Imported ${added} new key(s) from ${f.name} (${this.customKeys.length} pinned for Read)`);
       };
-      rd.readAsText(f);
+      rd.readAsArrayBuffer(f);
       ev.target.value = '';
     },
 
@@ -2131,14 +2330,22 @@ window.pn532App = function () {
       if (!f) return;
       const rd = new FileReader();
       rd.onload = () => {
-        const parsed = parseKeyDictionary(rd.result);
-        if (!parsed.length) { this.notify(`No valid 12-hex keys found in ${f.name}`, 'err'); return; }
+        const multi = parseMultiKeyDictionary(new Uint8Array(rd.result));
+        const parsed = multi.keys6;
+        if (!parsed.length) {
+          if (multi.total > 0) {
+            this.notify(`${f.name} contains ${multi.total} non-6B key(s) (16B: ${multi.keys16.length}, 8B: ${multi.keys8.length}, 4B: ${multi.passwords4.length}); Lab #1 scans 6-byte MIFARE Classic keys`, 'info');
+            return;
+          }
+          this.notify(`No valid 12-hex keys found in ${f.name}`, 'err');
+          return;
+        }
         this.keyScanCustomKeys = parsed;
         this.keyScanCustomName = f.name;
         this.keyScanPreset = 'custom';
         this.notify(`Loaded ${parsed.length} offline key(s) from ${f.name}`, 'info');
       };
-      rd.readAsText(f);
+      rd.readAsArrayBuffer(f);
       ev.target.value = '';
     },
     applyPastedKeyScanDict() {
@@ -2274,13 +2481,18 @@ window.pn532App = function () {
     },
     async cloneFullMagic1k() {
       if (!this.lastTag || !this.lastTag.sectors || !this.lastTag.sectors.length) {
-        this.notify('Load or read a MIFARE Classic 1K tag first', 'err'); return;
+        this.notify('Load or read a MIFARE Classic dump first', 'err'); return;
       }
-      if (!window.confirm(`DANGER: Full 1K Magic Card Clone (${this.magicForm.mode.toUpperCase()})!\n\nThis writes Block 0 (UID ${this.lastTag.uid}) AND all 64 blocks including sector trailers onto the target magic card. Continue?`)) return;
+      const totalBlks = this.lastTag.sectors.length > 32 ? 256 : (this.lastTag.sectors.length === 32 ? 128 : (this.lastTag.sectors.length === 5 ? 20 : 64));
+      if (!window.confirm(`DANGER: Full Magic Card Clone (${this.magicForm.mode.toUpperCase()})!\n\nThis writes Block 0 (UID ${this.lastTag.uid}) AND up to ${totalBlks} blocks including sector trailers onto the target magic card. Continue?`)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const r = await tags.cloneMifareClassicFull(this.lastTag, { mode: this.magicForm.mode, keyHex: this.magicForm.keyHex });
+        const r = await tags.cloneMifareClassicFull(this.lastTag, {
+          mode: this.magicForm.mode,
+          keyHex: this.magicForm.keyHex,
+          gen4PasswordHex: this.magicForm.gen4PasswordHex,
+        });
         this.notify(`Cloned ${r.blocksWritten} blocks onto ${r.mode.toUpperCase()} Magic Card!`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -2315,7 +2527,7 @@ window.pn532App = function () {
         const prevMulti = this.multiTargets.length > 1 ? [...this.multiTargets] : [];
         const tag = await tags.readTag({
           passwordHex: this.readPassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex(),
           customKeys: this.customKeys,
           timeoutMs: 4000,
@@ -2426,6 +2638,7 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
     async runDesfireOp(op) {
+      if (op === 'write' && this.multiTargets && this.multiTargets.length > 1) { this.notify('Multiple tags detected on coil — leave only 1 card on the reader before writing.', 'err'); return; }
       if (op === 'write' && !window.confirm(`WARNING: Write ${this.dfForm.dataHex} to DESFire AID ${this.dfForm.aidHex} File #${this.dfForm.fileId} at offset ${this.dfForm.offset}?`)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
@@ -2433,6 +2646,61 @@ window.pn532App = function () {
         const r = await tags.desfireRunAuthAndFile({ ...this.dfForm, op });
         this.dfResult = JSON.stringify(r);
         this.notify(`DESFire ${op} succeeded`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    openDesfireLab() {
+      const firstApp = this.lastTag?.desfire?.applications?.[0];
+      if (firstApp?.aid && /^[0-9A-Fa-f]{6}$/.test(firstApp.aid)) {
+        this.dfForm.aidHex = firstApp.aid.toUpperCase();
+        if (firstApp.files?.[0] && Number.isFinite(Number(firstApp.files[0].id))) {
+          this.dfForm.fileId = Number(firstApp.files[0].id);
+        }
+        if (firstApp.keys?.[0]?.keyHex && /^[0-9A-Fa-f]{16,32}$/.test(firstApp.keys[0].keyHex)) {
+          this.dfForm.keyNo = Number(firstApp.keys[0].keyNo) || 0;
+          this.dfForm.keyHex = firstApp.keys[0].keyHex.toUpperCase();
+        }
+      }
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_desfire = true;
+      this.notify('Opened MIFARE DESFire Auth / File Workbench in Clone & Other #12', 'info');
+    },
+    openBacLab() {
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_bac = true;
+      this.notify('Opened ICAO 9303 ePassport MRZ BAC Workbench in Clone & Other #14', 'info');
+    },
+    openUlAesLab() {
+      this.ulcForm.mode = 'ulaes';
+      if (this.lastTag?.ultralight_aes) {
+        this.ulcForm.auth0 = this.lastTag.ultralight_aes.auth0 ?? 60;
+        this.ulcForm.auth1 = this.lastTag.ultralight_aes.protReadWrite ? 0 : 1;
+        this.ulcForm.cmacProt = Boolean(this.lastTag.ultralight_aes.cmacProt);
+      }
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_ulc = true;
+      this.notify('Opened MIFARE Ultralight AES Workbench in Clone & Other #8', 'info');
+    },
+    openCipurseLab() {
+      if (this.lastTag?.security_card?.cipurse?.aid) {
+        this.cipurseForm.aidHex = this.lastTag.security_card.cipurse.aid;
+      }
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_desfire = true;
+      this.notify('Opened OSPT CIPURSE Workbench in Clone & Other #12', 'info');
+    },
+    async runCipurseAction(op) {
+      if (op === 'write' && this.multiTargets && this.multiTargets.length > 1) {
+        this.notify('Multiple tags detected on coil — leave only 1 card on the reader before writing.', 'err');
+        return;
+      }
+      if (op === 'write' && !window.confirm(`WARNING: Write ${this.cipurseForm.dataHex} to CIPURSE EF ${this.cipurseForm.fileIdHex} at offset ${this.cipurseForm.offset}?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.runCipurseOp({ ...this.cipurseForm, op });
+        this.cipurseResult = JSON.stringify(r);
+        this.notify(`OSPT CIPURSE ${op} succeeded`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -2459,6 +2727,7 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
     async writeMifareBlockAction() {
+      if (this.multiTargets && this.multiTargets.length > 1) { this.notify('Multiple tags detected on coil — leave only 1 card on the reader before writing.', 'err'); return; }
       const blk = this.mfcBlockForm.block;
       const isTrailer = (blk < 128 && blk % 4 === 3) || (blk >= 128 && (blk - 128) % 16 === 15);
       const warn = isTrailer
@@ -2468,7 +2737,10 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        if (this.mfcBlockForm.useGen1a) {
+        if (this.mfcBlockForm.useGen4) {
+          const r = await tags.writeGen4Block(blk, this.mfcBlockForm.hex, { passwordHex: this.magicForm.gen4PasswordHex });
+          this.notify(`Wrote Block ${r.block} via Gen4 GTU`);
+        } else if (this.mfcBlockForm.useGen1a) {
           const r = await writeGen1aBlock(driver, blk, this.mfcBlockForm.hex);
           this.notify(`Wrote Block ${r.block} via Gen1a Backdoor`);
         } else {
@@ -2492,8 +2764,29 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
 
-    // MIFARE Ultralight C 3DES
+    // MIFARE Ultralight C (3DES) & MIFARE Ultralight AES (AES-128 + CMAC_PROT)
     async setUltralightCKey() {
+      if (this.multiTargets && this.multiTargets.length > 1) { this.notify('Multiple tags detected on coil — leave only 1 tag on the reader before updating keys.', 'err'); return; }
+      if (this.ulcForm.mode === 'ulaes') {
+        const protRead = Number(this.ulcForm.auth1) === 0;
+        const msg = `WARNING: Updating MIFARE Ultralight AES DataProtKey (pages 48-51), AUTH0=${this.ulcForm.auth0}, PROT=${protRead ? 'Read+Write' : 'Write-Only'}, CMAC_PROT=${this.ulcForm.cmacProt ? 'ON' : 'OFF'}.\n\nIf you lose the new 16-byte AES key (${this.ulcForm.newAesKeyHex}), protected pages will be PERMANENTLY INACCESSIBLE. Continue?`;
+        if (!window.confirm(msg)) return;
+        await this._stopEmuIfRunning();
+        this.busy = true;
+        try {
+          const r = await tags.setUltralightAesKey({
+            currentKeyHex: this.ulcForm.aesKeyHex,
+            newDataProtKeyHex: this.ulcForm.newAesKeyHex,
+            auth0: this.ulcForm.auth0,
+            protectRead: protRead,
+            cmacProt: Boolean(this.ulcForm.cmacProt),
+          });
+          this.ulcForm.aesKeyHex = this.ulcForm.newAesKeyHex;
+          this.notify(`Updated Ultralight AES DataProtKey (AUTH0=${r.auth0}, CMAC_PROT=${r.cmacProt ? 'ON' : 'OFF'})`);
+        } catch (e) { this.notify(e.message, 'err'); }
+        finally { this.busy = false; }
+        return;
+      }
       const msg = `WARNING: Updating MIFARE Ultralight C 3DES Key (pages 44-47) and AUTH0=${this.ulcForm.auth0}, AUTH1=${this.ulcForm.auth1}.\n\nIf you lose the new 3DES key (${this.ulcForm.newKeyHex}), protected pages will be PERMANENTLY INACCESSIBLE. Continue?`;
       if (!window.confirm(msg)) return;
       await this._stopEmuIfRunning();
@@ -2530,14 +2823,58 @@ window.pn532App = function () {
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
+    async autoDetectMagicCard() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.probeMagicCard({ gen4PasswordHex: this.magicForm.gen4PasswordHex });
+        this.magicProbeResult = r;
+        if (r.detected === 'gen4' || r.detected === 'gen3' || r.detected === 'gen1a') {
+          this.magicForm.mode = r.detected;
+          this.notify(`Detected ${r.detected.toUpperCase()} Magic Card (${r.detail})`, 'ok');
+        } else {
+          this.notify(r.detail || 'No Gen1a/Gen3/Gen4 backdoor responded (standard or Gen2 CUID card)', 'info');
+        }
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async dumpGen4MagicAction() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const dumped = await tags.dumpGen4Magic({
+          passwordHex: this.magicForm.gen4PasswordHex,
+          totalBlocks: 64,
+        });
+        this._activateReadTag(dumped, { pauseAutoRead: true });
+        this.tab = 'read';
+        this.notify(`Dumped 64 blocks via Gen4 GTU password command (UID=${dumped.uid})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async configureGen4GtuAction() {
+      if (!window.confirm(`Apply Gen4 GTU configuration (UID Length = ${this.magicForm.gen4UidLen}B, Shadow Mode = ${this.magicForm.gen4ShadowMode}) using password ${this.magicForm.gen4PasswordHex}?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        await tags.configureGen4Magic({
+          passwordHex: this.magicForm.gen4PasswordHex,
+          uidLength: Number(this.magicForm.gen4UidLen) || 4,
+          shadowMode: Number(this.magicForm.gen4ShadowMode) || 0,
+        });
+        this.notify(`Updated Gen4 GTU configuration (${this.magicForm.gen4UidLen}B UID, Shadow=${this.magicForm.gen4ShadowMode})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
     async writeMagicBlock0() {
+      if (this.multiTargets && this.multiTargets.length > 1) { this.notify('Multiple tags detected on coil — leave only 1 Magic Card on the reader before writing Block 0.', 'err'); return; }
       const msg = `DANGER: Rewriting Block 0 on a ${this.magicForm.mode.toUpperCase()} Magic Card!\n\nNew UID: ${this.magicForm.uidHex}\nSAK: ${this.magicForm.sakHex}  ATQA: ${this.magicForm.atqaHex}\n(BCC checksum is auto-calculated)\n\nWriting Block 0 to an OTP FUID card or an incompatible card can PERMANENTLY BRICK the card. Continue?`;
       if (!window.confirm(msg)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
         const r = await writeMagicUid(driver, this.magicForm);
-        this.notify(`Wrote ${r.mode.toUpperCase()} Block 0! UID=${r.uid}, BCC=${r.bcc}`);
+        this.notify(`Wrote ${r.mode.toUpperCase()} Block 0! UID=${r.uid}${r.bcc ? (', BCC=' + r.bcc) : ''}`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -2554,7 +2891,7 @@ window.pn532App = function () {
           confirmIrreversible: true,
           confirmPhrase: this.lockPhrase,
           passwordHex: this.pwdForm.currentPassword,
-          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
           ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
         });
         this.notify(`Permanently locked ${res.chip}`, 'info');
@@ -2712,7 +3049,7 @@ window.pn532App = function () {
         id: Date.now() + Math.random(),
         label,
         addedUtc: new Date().toISOString(),
-        tag: JSON.parse(JSON.stringify(this.lastTag)),
+        tag: JSON.parse(exportTagJson(this.lastTag)),
       });
       this.fleetAudit = analyzeBadgeFleet(this.caseFleet);
       this.notify(`Added ${this.lastTag.uid || this.lastTag.chip} to Case Fleet (${this.caseFleet.length} total)`);
@@ -2908,17 +3245,25 @@ window.pn532App = function () {
       const metaPart = b.isPlainMeta
         ? `${b.uidOffset !== null ? ('UIDOffset=' + b.uidOffset) : ''}${b.uidOffset !== null && b.ctrOffset !== null ? ' · ' : ''}${b.ctrOffset !== null ? ('CtrOffset=' + b.ctrOffset) : ''}`
         : `PICCDataOffset=${b.piccDataOffset}`;
+      const ttPart = (b.hasTt && b.ttStatusOffset !== null && b.ttStatusOffset !== undefined)
+        ? ` · TTStatusOff=${b.ttStatusOffset}`
+        : '';
       const macPart = b.hasCmac
         ? ` · MACIn=${b.sdmMacInputOffset}..MAC=${b.sdmMacOffset}`
         : ' · No CMAC';
-      return `File 02h: ${b.fileSize}/256B · Access ${b.accessHex} · ${metaPart}${macPart} · 0x5F Data: ${b.sdmSettings.cmdDataHex}`;
+      return `File 02h: ${b.fileSize}/256B · Access ${b.accessHex} · ${metaPart}${ttPart}${macPart} · 0x5F Data: ${b.sdmSettings.cmdDataHex}`;
     },
 
     activeNtag224KeyHex({ forWrite = false } = {}) {
       const k = String(this.ntag22xForm?.aesKeyHex || '').replace(/\s+/g, '');
       if (this.ntag22xForm?.activeForReadWrite) return k;
-      if (forWrite && (this.writeShow224Key || Number(this.targetCapacity) === 208 || this.lastTag?.ntag22x?.supportsAesAuth)) {
-        return k;
+      if (this.ulcForm?.mode === 'ulaes' && this.ulcForm?.activeForReadWrite) {
+        return String(this.ulcForm.aesKeyHex || '').replace(/\s+/g, '');
+      }
+      if (forWrite && (this.writeShow224Key || Number(this.targetCapacity) === 208 || this.lastTag?.ntag22x?.supportsAesAuth || this.lastTag?.chip === 'MIFARE Ultralight AES')) {
+        return this.lastTag?.chip === 'MIFARE Ultralight AES' && this.ulcForm?.aesKeyHex
+          ? String(this.ulcForm.aesKeyHex).replace(/\s+/g, '')
+          : k;
       }
       return '';
     },
@@ -2930,8 +3275,20 @@ window.pn532App = function () {
         const w = fs.accessDecoded.writeKeyNo <= 4 ? `Key #${fs.accessDecoded.writeKeyNo}` : fs.accessDecoded.readWrite;
         return `EV2 Write Protected (${w} · ${fs.accessCompact})`;
       }
+      if (tag.ultralight_aes) {
+        return `AES-128${tag.ultralight_aes.cmacProt ? '+CMAC' : ''} (${tag.ultralight_aes.protReadWrite ? 'R/W' : 'Write'} · AUTH0=${tag.ultralight_aes.auth0})`;
+      }
       if (tag.ntag22x && tag.ntag22x.supportsAesAuth) {
         return `AES-128 (${tag.ntag22x.protReadWrite ? 'R/W' : 'Write'} · AUTH0=${tag.auth0})`;
+      }
+      if (tag.chip === 'MIFARE Ultralight C') {
+        return `3DES (AUTH0=${tag.auth0 ?? 48})`;
+      }
+      if (tag.desfire?.dfc && tag.desfire.dfc.keyCount > 0) {
+        return `DESFire Keys (${tag.desfire.dfc.keyCount} Key(s))`;
+      }
+      if (tag.mifare) {
+        return 'Crypto1 Sector Keys';
       }
       if (tag.auth0 !== null && tag.auth0 !== undefined) {
         return `Password (AUTH0=${tag.auth0})`;
@@ -2945,11 +3302,23 @@ window.pn532App = function () {
       if (fs && fs.accessDecoded) {
         return `NTAG 424 DNA File 02h (E104) AccessRights = ${fs.accessCompact}: unauthenticated phones can read NDEF freely (Read=${fs.accessDecoded.read}), while modifying NDEF requires AES-128 AuthenticateEV2First (0x71) with ${fs.accessDecoded.write} (Write) or ${fs.accessDecoded.readWrite} (ReadWrite).`;
       }
+      if (tag.ultralight_aes) {
+        return `MIFARE Ultralight AES 3-pass AES-128 mutual authentication (0x1A 0x00) active from Page ${tag.ultralight_aes.auth0} (${tag.ultralight_aes.protReadWrite ? 'PROT=1: reads & writes protected' : 'PROT=0: writes protected, reads open'}; CMAC_PROT=${tag.ultralight_aes.cmacProt ? 'ON (8-byte odd-truncated command/response MAC)' : 'OFF'}; AUTHLIM=${tag.ultralight_aes.authLim || '0 unlimited'}).`;
+      }
       if (tag.ntag22x && tag.ntag22x.supportsAesAuth) {
         return `NTAG 224 DNA 3-pass AES-128 mutual authentication (0x1A 0x00) active from Page ${tag.auth0} (${tag.ntag22x.protReadWrite ? 'PROT=1: reads & writes protected' : 'PROT=0: writes protected, unauthenticated reads open'}; AUTH_LIM=${tag.ntag22x.authLim || '0 unlimited'}).`;
       }
       if (tag.ntag22x) {
         return `NTAG 223 DNA 32-bit PWD_AUTH (0x1B) protection active from Page ${tag.auth0} (${tag.ntag22x.protReadWrite ? 'PROT=1: reads & writes protected' : 'PROT=0: writes protected'}; AUTH_LIM=${tag.ntag22x.authLim || '0 unlimited'}).`;
+      }
+      if (tag.chip === 'MIFARE Ultralight C') {
+        return `MIFARE Ultralight C 2-key 3DES-CBC mutual authentication (0x1A) active from Page ${tag.auth0 ?? '?'}.`;
+      }
+      if (tag.desfire?.dfc) {
+        return `DFC credential contains ${tag.desfire.dfc.keyCount} exported DESFire application key(s) (${tag.desfire.dfc.piccAuthMode || 'AES / 3DES'}).`;
+      }
+      if (tag.mifare) {
+        return 'MIFARE Classic sectors protected by 48-bit Crypto1 Key A / Key B and C1/C2/C3 sector trailer access bits.';
       }
       return `Type 2 PWD_AUTH protection active starting at Page ${tag.auth0 ?? '?'}.`;
     },
@@ -3389,6 +3758,32 @@ window.pn532App = function () {
       }
     },
 
+    async readNtag424TtAction() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const tt = await tags.readNtag424TtStatus({
+          keyNo: 0,
+          keyHex: this.ntag424Form.authKeyHex,
+          useAuth: false,
+        });
+        this.ntag424TtResult = tt;
+        if (tt.permChar && tt.currChar) {
+          this.ntag424SimForm.ttStatus = `${tt.permChar}${tt.currChar}`;
+        }
+        if (this.lastTag && this.lastTag.desfire) {
+          this.lastTag.desfire.ttStatus = tt;
+          this.lastTag.tamper_status = tt;
+          this._structuredCacheKey = '';
+        }
+        this.notify(`TagTamper (0xF7): ${tt.summary}`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
     openTagInNtag424Lab() {
       if (!this.lastTag) return;
       if (this.lastTag.uid_compact && this.lastTag.uid_compact.length === 14) {
@@ -3427,6 +3822,7 @@ window.pn532App = function () {
           sdmFileReadKeyNo: Number(this.ntag424Form.sdmFileReadKeyNo),
           accessHex: this.ntag424Form.accessHex,
           macInputScope: this.ntag424Form.macInputScope,
+          ttStatusAscii: this.ntag424SimForm.ttStatus || 'CC',
         });
         this.ntag424TestTap = tap;
         this.ntag424TestCounter = (tap.counter + 1) & 0xFFFFFF;
@@ -3578,6 +3974,7 @@ window.pn532App = function () {
         sdmFileReadKeyNo: Number(this.ntag424Form.sdmFileReadKeyNo),
         accessHex: this.ntag424Form.accessHex,
         macInputScope: this.ntag424Form.macInputScope,
+        ttStatusAscii: this.ntag424SimForm.ttStatus || 'CC',
       });
     },
 
@@ -3842,11 +4239,25 @@ window.pn532App = function () {
     exportFlipper() {
       if (this.lastTag) this.downloadBlob(exportFlipperNfc(this.lastTag), `tag-${this.lastTag.uid_compact || 'dump'}.nfc`, 'text/plain');
     },
+    exportPicopassFile() {
+      if (!this.lastTag || this.lastTag.family !== 'picopass') return;
+      this.downloadBlob(exportPicopass(this.lastTag), `tag-${this.lastTag.uid_compact || 'picopass'}.picopass`, 'text/plain');
+    },
     exportTagBinary() {
       if (!this.lastTag) return;
       const bytes = exportRawBinary(this.lastTag);
       if (!bytes.length) { this.notify('No binary memory or NDEF payload available to export', 'err'); return; }
-      const ext = (this.lastTag.sectors && this.lastTag.sectors.length) ? 'mfd' : (this.lastTag.pages && this.lastTag.pages.length) ? 'bin' : 'ndef';
+      const ext = this.lastTag.family === 'rf_trace'
+        ? 'trace'
+        : ((this.lastTag.sectors && this.lastTag.sectors.length)
+          ? 'mfd'
+          : ((this.lastTag.pages && this.lastTag.pages.length)
+            || this.lastTag.family === 'p2p_snep'
+            || this.lastTag.family === 'sr176'
+            || this.lastTag.family === 'type5'
+            || Boolean(this.lastTag.raw_trailing_hex)
+            ? 'bin'
+            : 'ndef'));
       this.downloadBlob(bytes, `tag-${this.lastTag.uid_compact || 'dump'}.${ext}`, 'application/octet-stream');
     },
     exportRawNdef() {
@@ -3866,11 +4277,10 @@ window.pn532App = function () {
         const decNote = tag.decrypted_data && tag.decrypted_data.verified === true ? ' · Decrypted' : '';
         this.notify(`Imported ${f.name} (${tag.chip}${propNote}${decNote}, ${tag.records.length} record(s))`);
       };
-      if (name.endsWith('.bin') || name.endsWith('.mfd') || name.endsWith('.dmp') || name.endsWith('.dump') || name.endsWith('.ndef')) {
+      if (name.endsWith('.bin') || name.endsWith('.mfd') || name.endsWith('.mfc') || name.endsWith('.dmp') || name.endsWith('.dump') || name.endsWith('.ndef')) {
         rd.onload = () => {
           try {
             const rawBytes = new Uint8Array(rd.result);
-            // If user selected a key file (e.g. key_retail.bin / unfixed-info.bin / locked-secret.bin) in Import Tag, route directly to Key Vault
             if (detectAmiiboKeyFile(rawBytes)) {
               const entry = keyVault.importKeyFile(rawBytes, f.name);
               this.keyVaultEntries = keyVault.listEntries();
@@ -3900,16 +4310,64 @@ window.pn532App = function () {
           catch (e) { this.notify(e.message, 'err'); }
         };
         rd.readAsArrayBuffer(f);
-      } else if (name.endsWith('.json')) {
+      } else if (name.endsWith('.json') || name.endsWith('.pm3json') || name.endsWith('.mdjson')) {
         rd.onload = () => {
           try { finish(importTagJson(rd.result), { preserveDecrypted: true }); }
           catch (e) { this.notify(e.message, 'err'); }
         };
         rd.readAsText(f);
+      } else if (name.endsWith('.picopass')) {
+        rd.onload = () => {
+          try { finish(importPicopass(rd.result)); }
+          catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsText(f);
+      } else if (name.endsWith('.mct') || name.endsWith('.eml')) {
+        rd.onload = () => {
+          try { finish(importMctOrEml(rd.result, f.name)); }
+          catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsText(f);
+      } else if (name.endsWith('.trace')) {
+        rd.onload = () => {
+          try {
+            const traceTag = importProxmarkTrace(new Uint8Array(rd.result), f.name);
+            this._activateReadTag(traceTag, { pauseAutoRead: true });
+            this.notify(`Imported RF trace ${f.name} (${traceTag.rf_trace.packetCount} frames · ${traceTag.rf_trace.detectedProtocol} · ${traceTag.rf_trace.inferredTarget})`);
+          } catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsArrayBuffer(f);
+      } else if (name.endsWith('.dfc')) {
+        rd.onload = () => {
+          try { finish(importDesfireDfc(rd.result, f.name)); }
+          catch (e) { this.notify(e.message, 'err'); }
+        };
+        rd.readAsText(f);
       } else {
         rd.onload = () => {
-          try { finish(importFlipperNfc(rd.result)); }
-          catch (e) { this.notify(e.message, 'err'); }
+          try {
+            const txt = String(rd.result || '');
+            const trimmed = txt.trim();
+            if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+              finish(importTagJson(txt), { preserveDecrypted: true });
+            } else if (/^Filetype:\s*DFC Credential/im.test(trimmed)) {
+              finish(importDesfireDfc(txt, f.name));
+            } else {
+              try {
+                finish(importFlipperNfc(txt));
+              } catch (flpErr) {
+                if (/Unsupported Flipper file type/i.test(flpErr.message)) {
+                  const aux = parseFlipperAuxiliaryResource(txt);
+                  const detail = aux.kind === 'flipper_nfc_test'
+                    ? `${aux.timingsLength} RF pulse timings, plain=${aux.plainDataHex || 'none'}`
+                    : `${aux.count} lookup entries`;
+                  this.notify(`Parsed Flipper auxiliary resource ${f.name} (${aux.filetype}: ${detail} — non-tag resource file)`, 'info');
+                  return;
+                }
+                throw flpErr;
+              }
+            }
+          } catch (e) { this.notify(e.message, 'err'); }
         };
         rd.readAsText(f);
       }
@@ -4317,14 +4775,40 @@ window.pn532App = function () {
       catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
+    dipSwitchInfo() {
+      if (!this.gpio) return null;
+      return decodeDipSwitchI0I1(this.gpio.i0i1);
+    },
+    formatBaudLabel(b) {
+      const n = Number(b) || 115200;
+      if (n >= 1000000) return `${(n / 1000000).toFixed(3).replace(/0+$/, '').replace(/\.$/, '')} Mbps Turbo`;
+      if (n > 115200) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')} kbps (${(n / 115200).toFixed(0)}x)`;
+      return `${n.toLocaleString()} bps`;
+    },
     async toggleGpioP3(bit) {
       if (!this.connected || this.busy || !this.gpio) return;
       if (!this.hwGpioArmed) { this.notify('Check "Arm GPIO Outputs" first to prevent accidental pin changes', 'err'); return; }
-      if (!window.confirm(`ELECTRICAL WARNING: Toggle PN532 3.3V CMOS pin P3${bit}?\n\nEnsure nothing drawing >10mA or wired to IRQ/Reset is connected directly to P3${bit}. Continue?`)) return;
+      const nulllabWarn = (this.boardProfile && !this.boardProfile.p3Routed)
+        ? `\n\nNOTE: On the NULLLAB PN532 PCB, P3${bit} is unrouted (NC); use P71 (J1 MISO) or P72 (J1 SCK) for physical header output.`
+        : '';
+      if (!window.confirm(`ELECTRICAL WARNING: Toggle PN532 3.3V CMOS pin P3${bit}?\n\nEnsure nothing drawing >10mA or wired to IRQ/Reset is connected directly to P3${bit}.${nulllabWarn} Continue?`)) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
         await driver.writeGPIO(this.gpio.p3 ^ (1 << bit), null);
+        this.gpio = await driver.readGPIO();
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async toggleGpioP7(bit) {
+      if (!this.connected || this.busy || !this.gpio) return;
+      if (!this.hwGpioArmed) { this.notify('Check "Arm GPIO Outputs" first to prevent accidental pin changes', 'err'); return; }
+      const hdrPin = bit === 1 ? 'P71 (J1-4 MISO)' : 'P72 (J1-3 SCK)';
+      if (!window.confirm(`ELECTRICAL WARNING: Toggle PN532 3.3V Port 7 pin ${hdrPin}?\n\nEnsure SPI mode is OFF (HSU mode 0,0) and nothing drawing >10mA is wired directly to ${hdrPin}. Continue?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        await driver.writeGPIO(null, (this.gpio.p7 & 0x06) ^ (1 << bit));
         this.gpio = await driver.readGPIO();
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -4355,16 +4839,41 @@ window.pn532App = function () {
     },
     async applyHighSpeedBaud() {
       if (!this.connected || this.busy) return;
-      const msg = `WARNING: Switching PN532 HSU serial baud rate to ${this.hsBaud} bps.\n\nField532 will automatically re-open the host serial port at ${this.hsBaud} bps. If your USB-to-UART adapter does not support ${this.hsBaud} bps, unplug and replug the PN532 to reset to 115200 bps. Continue?`;
+      const target = Number(this.hsBaud) || 115200;
+      const bridgeWarn = (target === 1288000 && this.boardProfile && !this.boardProfile.supportsTurbo1288k)
+        ? '\n\nNOTE: 1,288,000 bps (0x08) requires a >=1.3 Mbps UART bridge such as WCH CH343P (NULLLAB) or FTDI; legacy CH340/CP2102 bridges typically top out at 921,600 bps.'
+        : '';
+      const msg = `WARNING: Switching PN532 HSU serial baud rate to ${target.toLocaleString()} bps.${bridgeWarn}\n\nField532 will automatically re-open the host serial port and run a 3-burst Diagnose (0x00) loopback check. Continue?`;
       if (!window.confirm(msg)) return;
       this.autoRead = false;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        await driver.setSerialBaudRate(this.hsBaud);
-        this.baudrate = this.hsBaud;
-        this.hwResult = `PN532 + Host Serial switched to ${this.hsBaud} bps`;
-        this.notify(`PN532 & host serial switched to ${this.hsBaud} bps`);
+        await driver.setSerialBaudRate(target);
+        this.baudrate = driver.currentBaudRate;
+        const lb = await driver.verifyCommLoopback({ bursts: 3 });
+        this.lastBaudCheck = { baud: this.baudrate, speedup: +(this.baudrate / 115200).toFixed(1), ...lb };
+        if (!lb.ok) throw new Error(`Switched to ${target} bps, but loopback verification failed: ${lb.error}`);
+        this.hwResult = `PN532 + Host Serial verified at ${this.baudrate.toLocaleString()} bps (${(this.baudrate / 115200).toFixed(1)}x · ${lb.burstsPassed}/${lb.burstsTotal} loopback OK · ${lb.avgRttMs} ms RTT)`;
+        this.notify(`Switched & verified ${this.baudrate.toLocaleString()} bps (${lb.avgRttMs} ms loopback RTT)`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async autoNegotiateTurboBaud() {
+      if (!this.connected || this.busy) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const candidates = (this.boardProfile && this.boardProfile.supportsTurbo1288k)
+          ? [1288000, 921600, 460800, 230400, 115200]
+          : [921600, 460800, 230400, 115200];
+        const res = await driver.negotiateTurboBaud({ candidates, bursts: 3 });
+        this.baudrate = res.baud;
+        this.hsBaud = res.baud;
+        this.lastBaudCheck = { baud: res.baud, speedup: res.speedup, ...res.loopback };
+        this.hwResult = `Auto-Turbo locked at ${res.baud.toLocaleString()} bps (${res.speedup}x · ${res.loopback.burstsPassed}/${res.loopback.burstsTotal} loopback OK · ${res.loopback.avgRttMs} ms RTT)`;
+        this.notify(`Turbo HSU locked at ${res.baud.toLocaleString()} bps (${res.speedup}x, ${res.loopback.avgRttMs} ms RTT)`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -4468,12 +4977,262 @@ window.pn532App = function () {
     toggleCloneCard(id) {
       this.cloneCardsOpen[id] = !this.cloneCardsOpen[id];
     },
+    async readThruAction(modeOverride = '') {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const mode = modeOverride || this.thruForm.mode || 'auto';
+        const tag = await tags.readThruTag(mode, {
+          debitKeyHex: this.thruForm.picopassKeyHex,
+          maxBlocks: Number(this.thruForm.maxBlocks) || 32,
+        });
+        this._activateReadTag(tag, { pauseAutoRead: true });
+        if (['st25tb', 'sr176', 'cts', 'picopass', 'cryptorf'].includes(tag.family)) {
+          this.thruForm.writeMode = tag.family;
+        }
+        this.thruResult = `Read ${tag.chip} (${tag.protocol}) · UID: ${tag.uid || 'N/A'} · ${tag.pages?.length || 0} row(s) loaded into Read Tab & Memory Explorer`;
+        this.tab = 'read';
+        this.notify(`Read ${tag.chip} via InCommunicateThru`);
+      } catch (e) {
+        this.thruResult = `Error: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+    onThruWriteModeChange() {
+      const m = this.thruForm.writeMode;
+      const defaults = {
+        st25tb: { addr: 7, hex: '11 22 33 44' },
+        sr176: { addr: 4, hex: 'BEEF' },
+        cts: { addr: 4, hex: 'C7 60 C7 61' },
+        picopass: { addr: 6, hex: '01 02 03 04 05 06 07 08' },
+        cryptorf: { addr: 0, hex: '41 54 38 38' },
+      };
+      if (defaults[m]) {
+        this.thruForm.blockAddr = defaults[m].addr;
+        this.thruForm.dataHex = defaults[m].hex;
+      }
+    },
+    async writeThruBlockAction() {
+      if (this.multiTargets && this.multiTargets.length > 1) { this.notify('Multiple tags detected on coil — leave only 1 tag on the reader before writing.', 'err'); return; }
+      const m = this.thruForm.writeMode;
+      const addr = Number(this.thruForm.blockAddr);
+      if (!window.confirm(`Write ${this.thruForm.dataHex} to ${m.toUpperCase()} block/row ${addr} via PN532 InCommunicateThru?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.writeThruBlock(m, addr, this.thruForm.dataHex, {
+          picopassMacHex: this.thruForm.picopassMacHex,
+        });
+        this.thruResult = `Wrote & verified ${res.chip} block ${res.page}: ${res.hex}`;
+        this.notify(`Wrote ${res.chip} block ${res.page}`);
+      } catch (e) {
+        this.thruResult = `Write error: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+    async cloneThruAction() {
+      if (this.multiTargets && this.multiTargets.length > 1) { this.notify('Multiple tags detected on coil — leave only 1 target tag on the reader before cloning.', 'err'); return; }
+      if (!this.lastTag || !['st25tb', 'sr176', 'cts', 'picopass', 'cryptorf'].includes(this.lastTag.family)) {
+        this.notify('Read or import an ST25TB, SR176, ASK CTS, PicoPass, or CryptoRF dump in the Read tab first', 'err');
+        return;
+      }
+      if (!window.confirm(`Clone all writable user blocks from ${this.lastTag.chip} (${this.lastTag.uid || 'loaded dump'}) onto a target ${this.lastTag.family.toUpperCase()} tag on the reader?`)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.cloneThruTag(this.lastTag);
+        this.thruResult = `Cloned & verified ${res.blocks_written} ${res.family.toUpperCase()} user block(s)`;
+        this.notify(`Cloned ${res.blocks_written} ${res.family.toUpperCase()} user block(s)!`);
+      } catch (e) {
+        this.thruResult = `Clone error: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+    randomizeAimeAccessCode() {
+      const rnd = new Uint8Array(19);
+      if (typeof crypto !== 'undefined' && crypto.getRandomValues) crypto.getRandomValues(rnd);
+      else for (let i = 0; i < 19; i++) rnd[i] = Math.floor(Math.random() * 256);
+      let digits = '3'; // Standard Sega Aime / Amusement IC leading digit
+      for (let i = 0; i < 19; i++) digits += String(rnd[i] % 10);
+      this.aimeForm.accessCode = formatAimeAccessCode(digits);
+    },
+
+    loadAimeFromReadTab() {
+      const code = this.lastTag?.proprietary_tag?.sega_aime?.access_code_formatted;
+      if (code) {
+        this.aimeForm.accessCode = code;
+        this.notify(`Loaded Access Code ${code} from Read tab`, 'info');
+      }
+    },
+
+    openAimeProvisioner() {
+      const code = this.lastTag?.proprietary_tag?.sega_aime?.access_code_formatted;
+      if (code) this.aimeForm.accessCode = code;
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_mfc = true;
+      this.notify('Opened Sega Aime / Banapassport Provisioner in Clone & Other #9', 'info');
+    },
+
+    async provisionSegaAimeAction() {
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        this.notify('Multiple tags detected on coil — leave only 1 MIFARE Classic 1K card on the reader before provisioning.', 'err');
+        return;
+      }
+      const clean = String(this.aimeForm.accessCode || '').replace(/[\s-]/g, '');
+      if (!/^[0-9]{20}$/.test(clean) || /^0{20}$/.test(clean)) {
+        this.notify('Enter a valid non-zero 20-digit decimal Sega Aime / Banapassport Access Code.', 'err');
+        return;
+      }
+      const fmt = formatAimeAccessCode(clean);
+      if (!window.confirm(`Provision MIFARE Classic 1K Sector 0 as a Sega Aime / Banapassport card?\n\nAccess Code (Block 2): ${fmt}\nSector 0 Key A (Block 3): 574343467632 ("WCCFv2")`)) {
+        return;
+      }
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      this.aimeResult = '';
+      try {
+        const res = await tags.provisionSegaAimeCard({
+          accessCode: clean,
+          currentKeyHex: this.aimeForm.currentKeyHex,
+          customKeys: this.customKeys,
+        });
+        this.aimeForm.accessCode = res.accessCodeFormatted;
+        this.aimeResult = `Provisioned & verified UID ${res.uid} -> Access Code ${res.accessCodeFormatted} (Key A 574343467632 "WCCFv2")`;
+        this.notify(`Provisioned Sega Aime / Banapassport (${res.accessCodeFormatted})`);
+        try {
+          const refreshed = await tags.readTag({ customKeys: this.customKeys });
+          this._activateReadTag(refreshed);
+        } catch {}
+      } catch (e) {
+        this.aimeResult = `Error: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    _resolveSnepNdefBytes() {
+      const src = this.snepForm.source;
+      if (src === 'write_tab') {
+        if (!this.writeRecords.length) {
+          throw new Error('Write tab has no NDEF records — add a record on the Write tab or switch Source to Quick URL / Text.');
+        }
+        return encodeRecords(this.writeRecords);
+      }
+      if (src === 'last_tag') {
+        if (!this.lastTag || !this.lastTag.ndef_hex) {
+          throw new Error('Last Read Tag has no NDEF payload to beam.');
+        }
+        return parseHex(this.lastTag.ndef_hex);
+      }
+      const text = String(this.snepForm.quickInput || '').trim();
+      if (!text) throw new Error('Enter a URL or text message to beam.');
+      if (/^https?:\/\//i.test(text)) {
+        const isHttps = /^https:\/\//i.test(text);
+        return encodeRecords([{
+          kind: 'uri',
+          prefix: isHttps ? 'https://' : 'http://',
+          uri: text.replace(/^https?:\/\//i, ''),
+        }]);
+      }
+      return encodeRecords([{ kind: 'text', lang: 'en', encoding: 'utf-8', text }]);
+    },
+
+    async beamSnepAction() {
+      let ndefBytes;
+      try {
+        ndefBytes = this._resolveSnepNdefBytes();
+      } catch (e) {
+        this.notify(e.message, 'err');
+        return;
+      }
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      this.snepResult = 'Initiating ISO 18092 NFC-DEP + LLCP 1.1 CONNECT (SAP 0x04 urn:nfc:sn:snep)...';
+      try {
+        const res = await tags.beamSnepNdef(ndefBytes, {
+          baudCode: Number(this.snepForm.baudCode) || 2,
+          activeMode: Boolean(this.snepForm.activeMode),
+          useServiceName: Boolean(this.snepForm.useServiceName),
+          shouldStop: () => !this.busy,
+        });
+        this.snepResult = `SNEP PUT Success (0x81): Beamed ${res.sentBytes}B NDEF in ${res.fragments} LLCP I-PDU(s) @ ${res.baud} (${res.mode})`;
+        this.notify(`SNEP Beam delivered (${res.sentBytes}B NDEF -> ${res.responseName})`);
+      } catch (e) {
+        this.snepResult = `Beam error: ${e.message}`;
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async receiveSnepAction() {
+      if (this.snepListening) {
+        this.snepListening = false;
+        return;
+      }
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      this.snepListening = true;
+      this.snepResult = 'Listening as NFCIP-1 LLCP 1.1 + SNEP v1.0 Target (ATR_RES 46 66 6D, SAK 0x40) — hold beaming device or second PN532 to coil...';
+      try {
+        const rx = await tags.receiveSnepNdef({
+          timeoutMs: 10000,
+          shouldStop: () => !this.snepListening,
+        });
+        if (rx.tag) {
+          this._activateReadTag(rx.tag, { pauseAutoRead: true });
+        }
+        this.snepResult = `Received ${rx.ndefBytes.length}B NDEF (${rx.records.length} record(s), ${rx.fragments} LLCP I-PDU(s)) — loaded into Read tab & Memory Explorer.`;
+        this.notify(`Received SNEP Beam (${rx.records.length} NDEF record(s), ${rx.ndefBytes.length}B)`);
+      } catch (e) {
+        if (this.snepListening) {
+          this.snepResult = `Receive ended: ${e.message}`;
+          this.notify(e.message, 'err');
+        } else {
+          this.snepResult = 'SNEP receiver stopped.';
+        }
+      } finally {
+        this.snepListening = false;
+        this.busy = false;
+      }
+    },
+
+    inspectOrExportSnepBin(download = false) {
+      try {
+        const ndefBytes = this._resolveSnepNdefBytes();
+        const wireBytes = buildLlcpSnepPutFrame(ndefBytes);
+        const parsed = parseLlcpSnepCapture(wireBytes);
+        if (parsed) {
+          const snepTag = buildSnepTagObject(parsed, { sourceLabel: 'Generated LLCP 1.1 + SNEP v1.0 PUT Frame' });
+          this._activateReadTag(snepTag, { pauseAutoRead: true });
+        }
+        if (download) {
+          this.downloadBlob(wireBytes, 'llcp-snep-put-beam.bin', 'application/octet-stream');
+          this.snepResult = `Exported ${wireBytes.length}B LLCP I-PDU + SNEP v1.0 PUT capture (${ndefBytes.length}B NDEF) and loaded into Memory Explorer.`;
+          this.notify(`Exported llcp-snep-put-beam.bin (${wireBytes.length}B)`);
+        } else {
+          this.tab = 'read';
+          this.snepResult = `Loaded ${wireBytes.length}B LLCP + SNEP v1.0 frame into Read tab & Memory Explorer.`;
+          this.notify(`Loaded ${wireBytes.length}B LLCP + SNEP v1.0 wire frame in Read tab`);
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
     setAllCloneCards(open) {
       const ids = [
         'clone_dup', 'clone_erase', 'clone_lock', 'clone_filament',
         'clone_pwd', 'clone_mirror', 'clone_ev1_i2c', 'clone_ulc',
         'clone_mfc', 'clone_magic', 'clone_trailer', 'clone_desfire',
-        'clone_ntag424', 'clone_bac',
+        'clone_ntag424', 'clone_bac', 'clone_thru', 'clone_snep',
       ];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);
@@ -4686,10 +5445,11 @@ window.pn532App = function () {
       finally { this.busy = false; }
     },
     async testGpioRuleNow() {
-      if (!window.confirm(`WARNING: Fire GPIO automation rule on pin P3${this.gpioRule.pinBit} (${this.gpioRule.action})? Confirm external wiring is safe.`)) return;
+      const targetPin = this.gpioRule.pin || `P3${this.gpioRule.pinBit}`;
+      if (!window.confirm(`WARNING: Fire GPIO automation rule on pin ${targetPin} (${this.gpioRule.action})? Confirm external wiring is safe.`)) return;
       try {
-        await triggerGpioRule(driver, this.gpioRule);
-        this.notify(`Triggered P3${this.gpioRule.pinBit} (${this.gpioRule.action})`);
+        const res = await triggerGpioRule(driver, this.gpioRule);
+        this.notify(`Triggered ${res.pin || targetPin} (${this.gpioRule.action})`);
       } catch (e) { this.notify(e.message, 'err'); }
     },
     async harvestTrng() {
@@ -5758,7 +6518,7 @@ window.pn532App = function () {
                 // Read complete tag JSON for matching UID!
                 const fullTag = await tags.readTag({
                   passwordHex: this.readPassword,
-                  ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+                  ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
                   customKeys: this.customKeys,
                   preselectedTargets: [t],
                 });

@@ -131,6 +131,148 @@ export const BAUD_RATE_CODES = {
   1288000: 0x08,
 };
 
+export const HSU_TURBO_BAUD_CANDIDATES = [1288000, 921600, 460800, 230400, 115200];
+
+export const BOARD_PROFILES = {
+  nulllab_ch343p: {
+    id: 'nulllab_ch343p',
+    vid: '1a86',
+    pid: '55d3',
+    name: 'NULLLAB PN532 USB-C Module (WCH CH343P)',
+    badge: 'NULLLAB · CH343P',
+    bridgeChip: 'WCH CH343P (6 Mbps)',
+    isNulllab: true,
+    supportsTurbo1288k: true,
+    maxRecommendedBaud: 1288000,
+    turboCandidates: [1288000, 921600, 460800, 230400, 115200],
+    p3Routed: false,
+    defaultGpioPin: 'P71',
+    exposedGpioPins: ['P71', 'P72'],
+    gpioNote: 'NULLLAB PCB (NFC_PN532 V1.0): Port 3 pins P30–P35 are unrouted (NC). Use Port 7 P71 (J1-4 MISO) and P72 (J1-3 SCK) for 3.3V GPIO in HSU mode.',
+  },
+  wch_ch343: {
+    id: 'wch_ch343',
+    vid: '',
+    pid: '',
+    name: 'PN532 USB-UART (WCH CH343 / CH9102)',
+    badge: 'WCH CH343',
+    bridgeChip: 'WCH CH343 / CH9102',
+    isNulllab: false,
+    supportsTurbo1288k: true,
+    maxRecommendedBaud: 1288000,
+    turboCandidates: [1288000, 921600, 460800, 230400, 115200],
+    p3Routed: true,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
+    gpioNote: '',
+  },
+  ftdi_ft232: {
+    id: 'ftdi_ft232',
+    vid: '',
+    pid: '',
+    name: 'PN532 USB-UART (FTDI FT232 / FT231X)',
+    badge: 'FTDI USB',
+    bridgeChip: 'FTDI FT232 / FT231X',
+    isNulllab: false,
+    supportsTurbo1288k: true,
+    maxRecommendedBaud: 1288000,
+    turboCandidates: [1288000, 921600, 460800, 230400, 115200],
+    p3Routed: true,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
+    gpioNote: '',
+  },
+  silabs_cp210x: {
+    id: 'silabs_cp210x',
+    vid: '',
+    pid: '',
+    name: 'PN532 USB-UART (Silicon Labs CP210x)',
+    badge: 'CP210x USB',
+    bridgeChip: 'Silicon Labs CP210x',
+    isNulllab: false,
+    supportsTurbo1288k: false,
+    maxRecommendedBaud: 921600,
+    turboCandidates: [921600, 460800, 230400, 115200],
+    p3Routed: true,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
+    gpioNote: '',
+  },
+  wch_ch340: {
+    id: 'wch_ch340',
+    vid: '',
+    pid: '',
+    name: 'PN532 USB-UART (WCH CH340 / CH341)',
+    badge: 'WCH CH340',
+    bridgeChip: 'WCH CH340 / CH341',
+    isNulllab: false,
+    supportsTurbo1288k: false,
+    maxRecommendedBaud: 921600,
+    turboCandidates: [921600, 460800, 230400, 115200],
+    p3Routed: true,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
+    gpioNote: '',
+  },
+  generic: {
+    id: 'generic',
+    vid: '',
+    pid: '',
+    name: 'Generic PN532 HSU Reader',
+    badge: '',
+    bridgeChip: 'Generic UART',
+    isNulllab: false,
+    supportsTurbo1288k: false,
+    maxRecommendedBaud: 921600,
+    turboCandidates: [921600, 460800, 230400, 115200],
+    p3Routed: true,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
+    gpioNote: '',
+  },
+};
+
+export function detectBoardProfile({ vid = '', pid = '', description = '' } = {}) {
+  const normHex = (val) => {
+    if (typeof val === 'number' && Number.isFinite(val)) return val.toString(16).toLowerCase().padStart(4, '0');
+    const s = String(val || '').trim().toLowerCase().replace(/^0x/, '');
+    return s ? s.padStart(4, '0') : '';
+  };
+  const v = normHex(vid);
+  const p = normHex(pid);
+  const desc = String(description || '').toLowerCase();
+
+  if ((v === '1a86' && p === '55d3') || desc.includes('nulllab') || desc.includes('ch343p')) {
+    return { ...BOARD_PROFILES.nulllab_ch343p, vid: v || '1a86', pid: p || '55d3' };
+  }
+  if (v === '1a86' && (p === '55d4' || p === '55d2')) {
+    return { ...BOARD_PROFILES.wch_ch343, vid: v, pid: p };
+  }
+  if (desc.includes('ch343') || desc.includes('ch9102')) {
+    return { ...BOARD_PROFILES.nulllab_ch343p, vid: v || '1a86', pid: p || '55d3' };
+  }
+  if (v === '1a86' && (p === '7523' || p === '5523')) {
+    return { ...BOARD_PROFILES.wch_ch340, vid: v, pid: p };
+  }
+  if (v === '0403' && (p === '6001' || p === '6015' || p === '6010')) {
+    return { ...BOARD_PROFILES.ftdi_ft232, vid: v, pid: p };
+  }
+  if (v === '10c4' && (p === 'ea60' || p === 'ea70')) {
+    return { ...BOARD_PROFILES.silabs_cp210x, vid: v, pid: p };
+  }
+  return { ...BOARD_PROFILES.generic, vid: v, pid: p };
+}
+
+export function decodeDipSwitchI0I1(i0i1) {
+  const sel0 = i0i1 & 0x01;
+  const sel1 = (i0i1 >> 1) & 0x01;
+  const key = `${sel0},${sel1}`;
+  if (key === '0,0') return { sel0, sel1, mode: 'HSU', warning: '' };
+  if (key === '1,0') return { sel0, sel1, mode: 'I2C', warning: 'SW1 is set to I2C [1, 0]; return both switches to OFF [0, 0] before power-cycling or USB HSU will not enumerate.' };
+  if (key === '0,1') return { sel0, sel1, mode: 'SPI', warning: 'SW1 is set to SPI [0, 1]; return both switches to OFF [0, 0] before power-cycling or USB HSU will not enumerate.' };
+  return { sel0, sel1, mode: 'RSVD [1,1]', warning: 'SW1 has both switches ON [1, 1]; return both to OFF [0, 0] before power-cycling.' };
+}
+
 // MIFARE / NTAG commands
 export const MIFARE_CMD_AUTH_A = 0x60;
 export const MIFARE_CMD_AUTH_B = 0x61;
@@ -152,6 +294,7 @@ export const DEFAULT_MIFARE_KEYS = [
   '4D3A99C351DD',
   '1A982C7E459A',
   'AABBCCDDEEFF',
+  '574343467632', // Sega Aime / Bandai Namco Banapassport ("WCCFv2")
 ];
 
 export const NTAG_PROFILES = {
@@ -250,6 +393,69 @@ export const NTAG_PROFILES = {
     aesKeyPage: 64, sunKeyPage: 68, cttCfg0Page: 72, cttCfg1Page: 73,
     ccSize: 0x1A, supportsPwd: false, supportsAesAuth: true,
     isNtag22x: true, hasStatusDetect: true, sigBytes: 48,
+  },
+  'MIFARE Ultralight Nano': {
+    totalPages: 14, userStart: 4, userEnd: 13, userBytes: 40,
+    dynLockPage: null, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,
+    ccSize: 0x05, supportsPwd: false, hasReadSig: true, sigBytes: 32,
+  },
+  'MIFARE Ultralight AES': {
+    totalPages: 60, readablePages: 48, userStart: 4, userEnd: 39, userBytes: 144,
+    dynLockPage: 40, dynLockGranularity: 2,
+    cfg0Page: 41, cfg1Page: 42, pwdPage: null, packPage: null,
+    dataProtKeyPage: 48, uidRetrKeyPage: 52, origKeyPage: 56,
+    ccSize: 0x12, supportsPwd: false, supportsAesAuth: true,
+    isUltralightAes: true, hasReadSig: true, sigBytes: 48,
+  },
+  NTAG210u: {
+    totalPages: 20, userStart: 4, userEnd: 15, userBytes: 48,
+    dynLockPage: null, cfg0Page: 16, cfg1Page: 17, pwdPage: 18, packPage: 19,
+    ccSize: 0x06, supportsPwd: true,
+  },
+  'NTAG213 TT': {
+    totalPages: 45, userStart: 4, userEnd: 39, userBytes: 144,
+    dynLockPage: 40, cfg0Page: 41, cfg1Page: 42, pwdPage: 43, packPage: 44, ttMsgPage: 45,
+    ccSize: 0x12, supportsPwd: true, hasTagTamper213: true,
+  },
+  NTAG213F: {
+    totalPages: 45, userStart: 4, userEnd: 39, userBytes: 144,
+    dynLockPage: 40, cfg0Page: 41, cfg1Page: 42, pwdPage: 43, packPage: 44,
+    ccSize: 0x12, supportsPwd: true, hasFieldDetect: true,
+  },
+  NTAG216F: {
+    totalPages: 231, userStart: 4, userEnd: 225, userBytes: 888,
+    dynLockPage: 226, cfg0Page: 227, cfg1Page: 228, pwdPage: 229, packPage: 230,
+    ccSize: 0x6D, supportsPwd: true, hasFieldDetect: true,
+  },
+  'NTAG I2C 1K': {
+    totalPages: 256, userStart: 4, userEnd: 225, userBytes: 888,
+    dynLockPage: 226, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,
+    ccSize: 0x6D, supportsPwd: false, isI2c: true, isI2cLegacy: true,
+  },
+  'NTAG I2C 2K': {
+    totalPages: 512, userStart: 4, userEnd: 225, userBytes: 1904,
+    dynLockPage: 226, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,
+    ccSize: 0xEA, supportsPwd: false, isI2c: true, isI2cLegacy: true,
+  },
+  'Infineon my-d move': {
+    totalPages: 38, userStart: 4, userEnd: 35, userBytes: 128,
+    dynLockPage: 36, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,
+    ccSize: 0x10, supportsPwd: false, vendor: 'Infineon',
+  },
+  'Infineon my-d NFC': {
+    totalPages: 256, userStart: 4, userEnd: 253, userBytes: 1000,
+    dynLockPage: 254, cfg0Page: null, cfg1Page: null, pwdPage: null, packPage: null,
+    ccSize: 0x7D, supportsPwd: false, vendor: 'Infineon',
+  },
+  ST25TN512: {
+    totalPages: 32, userStart: 4, userEnd: 19, userBytes: 64,
+    dynLockPage: null, cfg0Page: 26, cfg1Page: 27, pwdPage: null, packPage: null,
+    ccSize: 0x08, supportsPwd: false, vendor: 'STMicroelectronics',
+  },
+  ST25TN01K: {
+    totalPages: 52, userStart: 4, userEnd: 43, userBytes: 160,
+    dynLockPage: 44, cfg0Page: 46, cfg1Page: 47, pwdPage: null, packPage: null,
+    ccSize: 0x14, supportsPwd: false, vendor: 'STMicroelectronics',
   },
 };
 

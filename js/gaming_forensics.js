@@ -63,6 +63,99 @@ export const KIRBY_AIR_RIDERS_MACHINES = {
   '020093AD': 'Winged Star',
 };
 
+export const SEGA_AIME_KEY_A = '574343467632'; // ASCII "WCCFv2"
+
+export const POKEMON_RUMBLE_U_SPECIES = {
+  0x0001: 'Bulbasaur (#001)',
+  0x0004: 'Charmander (#004)',
+  0x0006: 'Charizard (#006)',
+  0x0007: 'Squirtle (#007)',
+  0x0019: 'Pikachu (#025)',
+  0x0085: 'Eevee (#133)',
+  0x0096: 'Mewtwo (#150)',
+  0x00FB: 'Celebi (#251)',
+  0x0101: 'Torchic (#255)',
+  0x0181: 'Jirachi (#385)',
+  0x0182: 'Deoxys (#386)',
+  0x0189: 'Piplup (#393)',
+  0x01C0: 'Lucario (#448)',
+  0x01C5: 'Croagunk (#453)',
+  0x01EB: 'Darkrai (#491)',
+  0x01EC: 'Shaymin (#492)',
+  0x01EE: 'Victini (#494)',
+  0x025F: 'Litwick (#607)',
+  0x0286: 'Kyurem (#646)',
+  0x0289: 'Genesect (#649)',
+};
+
+export function formatAimeAccessCode(digits) {
+  const clean = String(digits || '').replace(/[^0-9]/g, '');
+  if (clean.length !== 20) return clean;
+  return `${clean.slice(0, 4)}-${clean.slice(4, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}-${clean.slice(16, 20)}`;
+}
+
+export function decodeSegaAimeBlock2(block16) {
+  if (!block16 || block16.length !== 16) return null;
+  for (let i = 0; i < 6; i++) {
+    if (block16[i] !== 0x00) return null;
+  }
+  let digits = '';
+  let nonZero = false;
+  for (let i = 6; i < 16; i++) {
+    const hi = (block16[i] >>> 4) & 0x0F;
+    const lo = block16[i] & 0x0F;
+    if (hi > 9 || lo > 9) return null;
+    if (hi !== 0 || lo !== 0) nonZero = true;
+    digits += String(hi) + String(lo);
+  }
+  if (!nonZero) return null;
+  return {
+    digits,
+    formatted: formatAimeAccessCode(digits),
+  };
+}
+
+export function encodeSegaAimeBlock2(accessCode) {
+  const clean = String(accessCode || '').replace(/[\s-]/g, '');
+  if (!/^[0-9]{20}$/.test(clean)) {
+    throw new Error('Sega Aime / Banapassport Access Code must be exactly 20 decimal digits (0-9)');
+  }
+  if (/^0{20}$/.test(clean)) {
+    throw new Error('Sega Aime / Banapassport Access Code cannot be all zeros');
+  }
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 10; i++) {
+    const hi = clean.charCodeAt(i * 2) - 48;
+    const lo = clean.charCodeAt(i * 2 + 1) - 48;
+    out[6 + i] = ((hi & 0x0F) << 4) | (lo & 0x0F);
+  }
+  return out;
+}
+
+export function encodePokemonRumbleUPages({
+  speciesId = 0x0019,
+  variant = 0x0001,
+  power = 100,
+  trait = 0,
+} = {}) {
+  const sp = Number(speciesId) & 0xFFFF;
+  const vr = Number(variant) & 0xFFFF;
+  const pw = Number(power) & 0xFFFF;
+  const tr = Number(trait) & 0xFFFF;
+  const hdr16 = new Uint8Array(16);
+  const magic = new TextEncoder().encode('PKMN-RUMBLE-U');
+  hdr16.set(magic.subarray(0, 16), 0);
+  const p8 = new Uint8Array([(sp >>> 8) & 0xFF, sp & 0xFF, (vr >>> 8) & 0xFF, vr & 0xFF]);
+  const p9 = new Uint8Array([(pw >>> 8) & 0xFF, pw & 0xFF, (tr >>> 8) & 0xFF, tr & 0xFF]);
+  const raw24 = concatBytes(hdr16, p8, p9);
+  const pages = [];
+  for (let idx = 0; idx < 6; idx++) {
+    const b4 = raw24.slice(idx * 4, (idx + 1) * 4);
+    pages.push({ page: 4 + idx, bytes: b4, hex: fmtHex(b4) });
+  }
+  return { pages, rawBytes: raw24 };
+}
+
 export function computeBinaryForensics(bytes, { suppressHighEntropyAscii = false } = {}) {
   if (!bytes || !bytes.length) {
     return {
@@ -169,7 +262,7 @@ function getAllUserBytes(tag) {
   return new Uint8Array(0);
 }
 
-function isAllZero(b) {
+function _gfIsAllZero(b) {
   if (!b || !b.length) return true;
   for (let i = 0; i < b.length; i++) if (b[i] !== 0) return false;
   return true;
@@ -244,7 +337,7 @@ export function classifyProprietaryTag(tag) {
 
     const ccMatch = ccCompact === 'F110FFEE';
     const lockMatch = staticLockCompact === '0FE0' && (AMIIBO_VALID_DYN_LOCKS.has(dynLockCompact) || !dynLockPage);
-    const tailConstMatch = Boolean(p22 && p22.length === 4 && (p22[3] === 0x02 || p22[3] === 0x03) && (!isAllZero(p21) || !isAllZero(p22.slice(0, 3))));
+    const tailConstMatch = Boolean(p22 && p22.length === 4 && (p22[3] === 0x02 || p22[3] === 0x03) && (!_gfIsAllZero(p21) || !_gfIsAllZero(p22.slice(0, 3))));
 
     if (ccMatch || ((tag.chip === 'NTAG215' || isI2c2k) && lockMatch && tailConstMatch)) {
       const head = p21 || new Uint8Array(4);
@@ -265,7 +358,7 @@ export function classifyProprietaryTag(tag) {
         : (isTruncatedV3
           ? `${tag.chip || 'NTAG215'} container (truncated Amiibo v3 / 0x03, ${tag.pages.length} pages)`
           : `${tag.chip || 'NTAG215'} (${tag.pages.length} pages)`);
-      const machineHex = p240 && !isAllZero(p240) ? fmtHexCompact(p240) : '';
+      const machineHex = p240 && !_gfIsAllZero(p240) ? fmtHexCompact(p240) : '';
       const machineName = machineHex ? (KIRBY_AIR_RIDERS_MACHINES[machineHex] || `Unknown Machine (${machineHex})`) : '';
 
       // Compute payload entropy over active Amiibo pages (avoiding 1KB all-zero Sector 1 dilution on I2C 2K)
@@ -275,7 +368,7 @@ export function classifyProprietaryTag(tag) {
         let sector1NonZero = false;
         for (const p of tag.pages) {
           if (p.page >= 256 && p.hex) {
-            try { if (!isAllZero(parseHex(p.hex))) sector1NonZero = true; } catch {}
+            try { if (!_gfIsAllZero(parseHex(p.hex))) sector1NonZero = true; } catch {}
           }
         }
         for (const p of tag.pages) {
@@ -362,7 +455,7 @@ export function classifyProprietaryTag(tag) {
       const p41 = pm.get(41);
       const p38Compact = p38 ? fmtHexCompact(p38) : '';
       const auth0 = p41 && p41.length >= 4 ? p41[3] : tag.auth0;
-      const hasIdBlock = Boolean(p36 && p37 && (!isAllZero(p36) || !isAllZero(p37)));
+      const hasIdBlock = Boolean(p36 && p37 && (!_gfIsAllZero(p36) || !_gfIsAllZero(p37)));
       const isVehicle = p38Compact === '00010000';
       const isDimAuth0 = auth0 === 0x2B;
 
@@ -394,6 +487,58 @@ export function classifyProprietaryTag(tag) {
             ['Payload Entropy', `${bin.shannonEntropy} bits/B (${bin.fillPct}% non-zero)`],
           ],
         };
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 2b. NINTENDO POKEMON RUMBLE U (MIFARE ULTRALIGHT C - 48 PAGES / 192B)
+    // -----------------------------------------------------------------------
+    if (!hasNdef && (tag.chip === 'MIFARE Ultralight C' || tag.pages.length === 48)) {
+      const p4 = pm.get(4);
+      const p5 = pm.get(5);
+      const p6 = pm.get(6);
+      const p7 = pm.get(7);
+      const p8 = pm.get(8);
+      const p9 = pm.get(9);
+      const p42 = pm.get(42);
+      if (p4 && p5 && p6 && p7) {
+        const hdr16 = concatBytes(p4, p5, p6, p7);
+        const hdrAscii = Array.from(hdr16.subarray(0, 13), (c) => (c >= 32 && c < 127 ? String.fromCharCode(c) : '')).join('');
+        if (hdrAscii === 'PKMN-RUMBLE-U') {
+          const speciesId = p8 && p8.length === 4 ? (((p8[0] << 8) | p8[1]) >>> 0) : 0;
+          const variantId = p8 && p8.length === 4 ? (((p8[2] << 8) | p8[3]) >>> 0) : 0;
+          const powerVal = p9 && p9.length === 4 ? (((p9[0] << 8) | p9[1]) >>> 0) : 0;
+          const traitVal = p9 && p9.length === 4 ? (((p9[2] << 8) | p9[3]) >>> 0) : 0;
+          const speciesName = POKEMON_RUMBLE_U_SPECIES[speciesId] || `Pokemon Dex #${String(speciesId).padStart(3, '0')}`;
+          const ulcAuth0 = p42 && p42.length >= 1 ? p42[0] : tag.auth0;
+          return {
+            kind: 'gaming_pokemon_rumble_u',
+            is_gaming: true,
+            platform: 'Nintendo Pokemon Rumble U',
+            publisher: 'Nintendo / Ambrella',
+            confidence: 'High',
+            summary: `Pokemon Rumble U Figure (${speciesName} · Power ${powerVal} · MIFARE Ultralight C 192B)`,
+            pokemon_rumble_u: {
+              magic: 'PKMN-RUMBLE-U',
+              species_id: speciesId,
+              species_name: speciesName,
+              variant: variantId,
+              power: powerVal,
+              trait: traitVal,
+              auth0: ulcAuth0,
+            },
+            binary: bin,
+            details: [
+              ['Platform / Publisher', 'Pokemon Rumble U (Nintendo / Ambrella - Wii U)'],
+              ['Silicon', `${tag.chip || 'MIFARE Ultralight C'} (${tag.pages.length} pages / ${tag.pages.length * 4}B, 2K3DES)`],
+              ['Figure Signature (P4-P7)', 'PKMN-RUMBLE-U (50 4B 4D 4E 2D 52 55 4D 42 4C 45 2D 55)'],
+              ['Species / Dex ID (Page 8)', `${speciesName} (0x${speciesId.toString(16).toUpperCase().padStart(4, '0')} · Variant 0x${variantId.toString(16).toUpperCase().padStart(4, '0')})`],
+              ['Power & Trait (Page 9)', `Power ${powerVal} (0x${powerVal.toString(16).toUpperCase().padStart(4, '0')}) · Move/Trait 0x${traitVal.toString(16).toUpperCase().padStart(4, '0')}`],
+              ['3DES Auth Posture (P42)', ulcAuth0 !== null && ulcAuth0 !== undefined && ulcAuth0 < 48 ? `AUTH0=0x${Number(ulcAuth0).toString(16).toUpperCase().padStart(2, '0')} (3DES active from page ${ulcAuth0})` : '3DES disabled / open figure pages'],
+              ['Payload Entropy', `${bin.shannonEntropy} bits/B (${bin.fillPct}% non-zero) - ${bin.entropyLabel}`],
+            ],
+          };
+        }
       }
     }
   }
@@ -477,6 +622,44 @@ export function classifyProprietaryTag(tag) {
             ['Toy Type ID (Block 1)', toyTypeStr],
             ['Variant ID (Block 1)', variantStr],
             ['Dual Save Areas', `Area A (Sec 1-6): ${areaAFill ? 'Populated' : 'Empty/Locked'} · Area B (Sec 8-13): ${areaBFill ? 'Populated' : 'Empty/Locked'}`],
+            ['Sectors Unlocked', `${authedCount} / 16`],
+            ['Payload Entropy', `${bin.shannonEntropy} bits/B (${bin.fillPct}% non-zero) - ${bin.entropyLabel}`],
+          ],
+        };
+      }
+
+      // ---------------------------------------------------------------------
+      // 4b. SEGA AIME / BANDAI NAMCO BANAPASSPORT / AMUSEMENT IC (MIFARE 1K)
+      // ---------------------------------------------------------------------
+      const anyAimeKey = tag.sectors.some((s) => String(s?.key_a || '').toUpperCase() === SEGA_AIME_KEY_A);
+      const b2Hex = tag.sectors[0]?.blocks?.[2]?.hex || '';
+      const b2Bytes = (b2Hex && !b2Hex.includes('--')) ? parseHex(b2Hex) : null;
+      const decodedAime = b2Bytes ? decodeSegaAimeBlock2(b2Bytes) : null;
+      const b1Zero = !b1Hex || b1Hex.includes('--') || /^00(\s00)*$/.test(b1Hex.trim());
+      if (anyAimeKey || (decodedAime && b1Zero)) {
+        const authedCount = tag.sectors.filter((s) => s.authed).length;
+        const codeDisplay = decodedAime ? decodedAime.formatted : '(Sector 0 Locked - unlock with Key A 574343467632)';
+        return {
+          kind: 'gaming_sega_aime',
+          is_gaming: true,
+          platform: 'Sega Aime / Bandai Namco Banapassport',
+          publisher: 'Sega / Bandai Namco (Amusement IC)',
+          confidence: (anyAimeKey && decodedAime) ? 'High' : 'Medium',
+          summary: `Sega Aime / Banapassport Arcade IC (Access Code ${codeDisplay} · ${authedCount}/16 sectors unlocked)`,
+          sega_aime: {
+            access_code: decodedAime ? decodedAime.digits : '',
+            access_code_formatted: decodedAime ? decodedAime.formatted : '',
+            block2_hex: b2Hex,
+            key_a_matched: anyAimeKey,
+            sectors_unlocked: authedCount,
+          },
+          binary: bin,
+          details: [
+            ['Platform / Publisher', 'Sega Aime / Bandai Namco Banapassport (Arcade IC)'],
+            ['Silicon', `MIFARE Classic 1K (ATQA ${tag.atqa || '00 04'}, SAK ${tag.sak || '0x08'})`],
+            ['20-Digit Access Code (Blk 2)', codeDisplay],
+            ['Block 2 Raw BCD', b2Hex && !b2Hex.includes('--') ? b2Hex : '(Locked)'],
+            ['Arcade Reader Key A', anyAimeKey ? '574343467632 ("WCCFv2" - Verified)' : 'Custom / Transport Key A'],
             ['Sectors Unlocked', `${authedCount} / 16`],
             ['Payload Entropy', `${bin.shannonEntropy} bits/B (${bin.fillPct}% non-zero) - ${bin.entropyLabel}`],
           ],
