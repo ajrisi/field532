@@ -196,15 +196,31 @@ const N128 = 0xFFFFFFFE0000000075A30D1B9038A115n;
 const GX128 = 0x161FF7528B899B2D0C28607CA52C5B86n;
 const GY128 = 0xCF5AC8395BAFEB13C02DA292DDED7A83n;
 
-// Published NXP AN11350 Originality Public Keys (secp128r1 uncompressed 04 || X || Y)
+// Published NXP AN11350 / AN12998 Originality Public Keys (secp128r1 32B & secp192r1 48B)
+const P192 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFFn;
+const A192 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFCn;
+const N192 = 0xFFFFFFFFFFFFFFFFFFFFFFFF99DEF836146BC9B1B4D22831n;
+const GX192 = 0x188DA80EB03090F67CBF20EB43A18800F4FF0AFD82FF1012n;
+const GY192 = 0x07192B95FFC8DA78631011ED6B24CDD573F977A11E794811n;
+
 export const NXP_ORIGINALITY_KEYS = [
   {
     name: 'NXP NTAG21x / Ultralight EV1',
+    curve: 'secp128r1',
     hex: '04494E1A386D3D3CFE3DC10E5DE68A499B1C202DB5B132393E89ED19FE5BE8BC61',
   },
   {
     name: 'NXP NTAG I2C Plus',
+    curve: 'secp128r1',
     hex: '0490933BDCD6E99B4E255E3DA55389A827564E11718E017292FAF23226A96614B8',
+  },
+];
+
+export const NXP_ORIGINALITY_KEYS_P192 = [
+  {
+    name: 'NXP NTAG 22x DNA (secp192r1)',
+    curve: 'secp192r1',
+    hex: '0485D5B9353B4FAA77581BA2AE96630C5876D6E8603308ABE9A81A0B506F52D02D04FEE6F2D365B3DEE7B9FAD9133E2976',
   },
 ];
 
@@ -276,16 +292,81 @@ export function verifyEcdsaSecp128r1(msgBytes, sigBytes, pubKeyBytes) {
   return mod(pt[0], N128) === r;
 }
 
+function ecAddCurve(p1, p2, P, A) {
+  if (!p1) return p2;
+  if (!p2) return p1;
+  const [x1, y1] = p1;
+  const [x2, y2] = p2;
+  if (x1 === x2) {
+    if (mod(y1 + y2, P) === 0n) return null;
+    const lam = mod((3n * x1 * x1 + A) * modInv(mod(2n * y1, P), P), P);
+    const x3 = mod(lam * lam - 2n * x1, P);
+    const y3 = mod(lam * (x1 - x3) - y1, P);
+    return [x3, y3];
+  }
+  const lam = mod((y2 - y1) * modInv(mod(x2 - x1, P), P), P);
+  const x3 = mod(lam * lam - x1 - x2, P);
+  const y3 = mod(lam * (x1 - x3) - y1, P);
+  return [x3, y3];
+}
+
+function ecMulCurve(k, pt, P, A, N) {
+  let res = null;
+  let addend = pt;
+  let n = mod(k, N);
+  while (n > 0n) {
+    if (n & 1n) res = ecAddCurve(res, addend, P, A);
+    addend = ecAddCurve(addend, addend, P, A);
+    n >>= 1n;
+  }
+  return res;
+}
+
+/**
+ * Verify a 48-byte NXP originality signature (r: 24B || s: 24B) over the tag's 7-byte UID on secp192r1 (NTAG 22x DNA).
+ */
+export function verifyEcdsaSecp192r1(msgBytes, sigBytes, pubKeyBytes) {
+  if (sigBytes.length !== 48 || pubKeyBytes.length !== 49 || pubKeyBytes[0] !== 0x04) return false;
+  const r = bytesToBigInt(sigBytes.slice(0, 24));
+  const s = bytesToBigInt(sigBytes.slice(24, 48));
+  if (r <= 0n || r >= N192 || s <= 0n || s >= N192) return false;
+  const qx = bytesToBigInt(pubKeyBytes.slice(1, 25));
+  const qy = bytesToBigInt(pubKeyBytes.slice(25, 49));
+  const z = bytesToBigInt(msgBytes);
+  const w = modInv(s, N192);
+  const u1 = mod(z * w, N192);
+  const u2 = mod(r * w, N192);
+  const pt = ecAddCurve(
+    ecMulCurve(u1, [GX192, GY192], P192, A192, N192),
+    ecMulCurve(u2, [qx, qy], P192, A192, N192),
+    P192,
+    A192,
+  );
+  if (!pt) return false;
+  return mod(pt[0], N192) === r;
+}
+
 export function verifyNxpOriginalitySignature(uidBytes, sigBytes) {
-  if (!uidBytes || !sigBytes || sigBytes.length !== 32) {
-    return { verified: false, keyName: null };
+  if (!uidBytes || !sigBytes) {
+    return { verified: false, keyName: null, curve: null };
   }
-  for (const k of NXP_ORIGINALITY_KEYS) {
-    if (verifyEcdsaSecp128r1(uidBytes, sigBytes, parseHex(k.hex))) {
-      return { verified: true, keyName: k.name };
+  if (sigBytes.length === 32) {
+    for (const k of NXP_ORIGINALITY_KEYS) {
+      if (verifyEcdsaSecp128r1(uidBytes, sigBytes, parseHex(k.hex))) {
+        return { verified: true, keyName: k.name, curve: 'secp128r1' };
+      }
     }
+    return { verified: false, keyName: null, curve: 'secp128r1' };
   }
-  return { verified: false, keyName: null };
+  if (sigBytes.length === 48) {
+    for (const k of NXP_ORIGINALITY_KEYS_P192) {
+      if (verifyEcdsaSecp192r1(uidBytes, sigBytes, parseHex(k.hex))) {
+        return { verified: true, keyName: k.name, curve: 'secp192r1' };
+      }
+    }
+    return { verified: false, keyName: null, curve: 'secp192r1' };
+  }
+  return { verified: false, keyName: null, curve: null };
 }
 
 // ============================================================================

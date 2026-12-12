@@ -93,7 +93,9 @@
         <span>Scan &amp; Inspect Tag</span>
         <div class="row">
           <label class="row" style="font-size:12.5px" title="Continuously poll every 500ms and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
-          <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password for reading password-protected Type 2 tags.">
+          <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:180px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x / NTAG 223 DNA PWD_AUTH (0x1B) password for reading password-protected Type 2 tags.">
+          <button type="button" class="btn-sm" :class="ntag22xForm.activeForReadWrite ? 'btn-blue' : ''" @click="ntag22xForm.activeForReadWrite = !ntag22xForm.activeForReadWrite" title="Enable automatic 3-pass AES-128 mutual authentication (0x1A 0x00) when reading or modifying protected NTAG 224 DNA (and StatusDetect) tags.">224 AES</button>
+          <input type="text" x-show="ntag22xForm.activeForReadWrite" x-model="ntag22xForm.aesKeyHex" placeholder="NTAG 224 AES Key (32 hex)" style="width:210px" class="mono" title="16-byte (32 hex char) NTAG 224 DNA AES_KEY used for 3-pass AES-128 mutual authentication (0x1A 0x00) when 224 AES is active.">
           <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Keys panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || importedBundle || tagDiff" :disabled="busy" title="Clear the current tag scan or loaded bundle and reset the Read page back to empty for a fresh card.">Clear</button>
@@ -152,9 +154,9 @@
               <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
               <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
               <span class="pill pill-blue" x-show="lastTag.tlv_layout && lastTag.tlv_layout.has_lock_control" :title="lastTag.tlv_layout ? ('Factory Lock Control TLV (' + lastTag.tlv_layout.lock_control_hex + ') at Page 4 shifts the 0x03 NDEF TLV by +' + lastTag.tlv_layout.prefix_bytes + 'B (Page ' + lastTag.tlv_layout.ndef_start_page + ', Byte ' + lastTag.tlv_layout.ndef_start_byte + '). Dynamic lock area: Page ' + lastTag.tlv_layout.lock_page + ' (' + lastTag.tlv_layout.lock_bits + ' bits x ' + lastTag.tlv_layout.bytes_per_lock_bit + 'B). Effective max NDEF = ' + lastTag.tlv_layout.effective_max_ndef_bytes + 'B.') : ''" x-text="lastTag.tlv_layout ? ('Lock TLV 0x01 (+' + lastTag.tlv_layout.prefix_bytes + 'B · ' + lastTag.tlv_layout.effective_max_ndef_bytes + 'B max NDEF)') : ''"></span>
-              <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
-              <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
-              <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
+              <span class="pill pill-amber" x-show="lastTag.password_protected" style="cursor:help" :title="readTagProtectionTooltip(lastTag)" x-text="readTagProtectionLabel(lastTag)"></span>
+              <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA ' + (lastTag.signature_curve || 'secp128r1') + ' verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
+              <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="READ_SIG (32B secp128r1 or 48B secp192r1) did not match NXP published originality keys (possible compatible/clone chip).">Unverified Sig</span>
               <span class="pill pill-purple" x-show="lastTag.hidden_data && lastTag.hidden_data.detected" x-text="lastTag.hidden_data && lastTag.hidden_data.hasCryptoCard ? '🔐 Hidden Field532 Crypto Card (Post-0xFE)' : (lastTag.hidden_data && lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? '🔒 Hidden AES-128 Vault (Post-0xFE)' : '🔓 Hidden Post-0xFE Vault (Unencrypted)') : ('👁 Hidden Data After 0xFE (' + (lastTag.hidden_data ? lastTag.hidden_data.totalBytes : 0) + 'B)'))" title="Non-zero trailing bytes were detected after the NDEF 0xFE terminator byte. Standard phone NFC readers ignore everything after 0xFE."></span>
               <span class="pill pill-amber" x-show="multiTargets.length > 1" x-text="'⚠ ' + multiTargets.length + ' Tags Detected'" title="Multiple contactless tags were detected on the antenna coil at the same time. Details for Tg #1 are shown below."></span>
             </div>
@@ -176,7 +178,7 @@
             <div class="kv"><div class="kv-label"><span class="tip-label" title="Contactless RF modulation & framing standard (ISO 14443-A 106k, ISO 14443-B 106k, FeliCa 212/424k, or Jewel/Topaz).">Protocol</span></div><div class="kv-val" x-text="lastTag.protocol"></div></div>
             <div class="kv"><div class="kv-label"><span class="tip-label" title="ATQA (Answer To Request A, 2B) encodes UID size & anti-collision; SAK (Select Acknowledge, 1B) identifies the chip family (0x00=Type 2, 0x08/0x18=MIFARE Classic 1K/4K, bit 5 0x20=ISO 14443-4).">ATQA / SAK</span></div><div class="kv-val" x-text="(lastTag.atqa || '-') + ' / ' + (lastTag.sak || '-')"></div></div>
             <div class="kv"><div class="kv-label"><span class="tip-label" title="Decoded NDEF payload bytes currently stored vs total writable user memory capacity on this chip.">Memory Used</span></div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
-            <div class="kv"><div class="kv-label"><span class="tip-label" title="NFC Forum Capability Container (Page 3 on Type 2): Byte 0 = 0xE1 (NDEF magic), Byte 1 = version (0x10 = v1.0), Byte 2 = size/8 bytes, Byte 3 = R/W access (0x00 = R/W, 0x0F = Read-Only).">Capability Container</span></div><div class="kv-val" x-text="lastTag.cc_hex || '-'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="NFC Forum Capability Container: Page 3 (4B: 0xE1 magic, version, size/8, R/W access) on Type 2 tags, or File E103 (15-32B: CCLEN, Mapping v2.0, MLe/MLc, and E104/E105 File Control TLVs) on Type 4 / NTAG 424 DNA tags.">Capability Container</span></div><div class="kv-val kv-val-wrap" style="font-size:12px" x-text="lastTag.cc_hex || '-'"></div></div>
             <div class="kv" x-show="lastTag.counter !== null"><div class="kv-label"><span class="tip-label" title="Hardware 24-bit one-way NFC tap counter (NTAG21x READ_CNT 0x39). Automatically increments by +1 on each RF field tap when enabled.">NFC Tap Counter</span></div><div class="kv-val" x-text="lastTag.counter"></div></div>
           </div>
 
@@ -431,11 +433,57 @@
       </div>
     </div>
 
+    <!-- NTAG 223 / 224 DNA & StatusDetect Inspector Card -->
+    <div class="card" x-show="lastTag && lastTag.ntag22x" style="display:none">
+      <h3>
+        <span>NTAG 223 / 224 DNA &amp; StatusDetect Inspector</span>
+        <div class="row">
+          <span class="pill" :class="lastTag && lastTag.ntag22x && lastTag.ntag22x.mirrorEnabled ? 'pill-green' : 'pill-amber'" title="Indicates whether CFG_B0 bit 7 (MIRROR_EN) dynamic SUN-CMAC ASCII mirroring is currently active on this NTAG 223/224 DNA tag." x-text="lastTag && lastTag.ntag22x ? (lastTag.ntag22x.mirrorEnabled ? ('SUN Mirror Active (' + lastTag.ntag22x.mirrorLen + 'B)') : 'SUN Mirror Off') : ''"></span>
+          <span class="pill" x-show="lastTag && lastTag.ntag22x && lastTag.ntag22x.ttStatus" :class="lastTag && lastTag.ntag22x && lastTag.ntag22x.ttStatus && lastTag.ntag22x.ttStatus.intact ? 'pill-green' : 'pill-red'" title="Live 5-byte READ_TT_STATUS (0xA4 0x00) physical StatusDetect tamper loop / capacitive sensor state." x-text="lastTag && lastTag.ntag22x && lastTag.ntag22x.ttStatus ? ((lastTag.ntag22x.ttStatus.intact ? 'Seal Intact' : 'Tamper Open') + ' (' + lastTag.ntag22x.ttStatus.mirrorAscii.slice(0, 2) + (lastTag.ntag22x.ttStatus.capacitive && lastTag.ntag22x.ttStatus.capacitive.capacitancePf !== null ? (' · ' + lastTag.ntag22x.ttStatus.capacitive.capacitancePf + ' pF') : '') + ')') : ''"></span>
+          <span class="pill pill-purple" x-text="lastTag ? lastTag.chip : ''"></span>
+          <button class="btn-sm btn-primary" @click="openTagInNtag22xLab()" title="Load this NTAG 223/224 DNA tag's SUN URL, UID, counter, and StatusDetect state into Clone &amp; Other #6 (NTAG 223/224 DNA SUN Provisioner, Verifier &amp; Tap Simulator).">Open in NTAG 22x Lab (#6)</button>
+        </div>
+      </h3>
+      <template x-if="lastTag && lastTag.ntag22x">
+        <div>
+          <div class="grid-kv" style="margin-bottom:10px">
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="Hardware memory &amp; config authentication protocol: 32-bit PWD_AUTH (0x1B) on NTAG 223 DNA vs 3-pass AES-128-CBC (IV=0) mutual authentication (0x1A 0x00 + 0xAF) on NTAG 224 DNA.">Auth Protocol</span></div><div class="kv-val" style="font-size:12px" x-text="lastTag.ntag22x.authMode"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="CFG_0 dynamic SUN-CMAC ASCII mirror start address (MIRROR_PAGE + MIRROR_BYTE bits 4:3) and total injected ASCII byte span (38B standard or 49B StatusDetect).">SUN Mirror Span</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.ntag22x.mirrorEnabled ? ('Page ' + lastTag.ntag22x.mirrorPage + ' (' + lastTag.ntag22x.mirrorPageHex + '), Byte ' + lastTag.ntag22x.mirrorByte + ' · ' + lastTag.ntag22x.mirrorLen + 'B') : 'Disabled (MIRROR_EN=0)'"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="7-bit AUTH0 first protected page, CFG_B1 PROT (0=write-protected, 1=read+write protected), 10-bit AUTH_LIM failed attempt limit, and LOCK_USR_CFG freeze bit.">AUTH0 &amp; Access</span></div><div class="kv-val mono" style="font-size:12px" x-text="(lastTag.ntag22x.authActive ? ('AUTH0=' + lastTag.ntag22x.auth0 + ' · ' + (lastTag.ntag22x.protReadWrite ? 'PROT=1 (R/W)' : 'PROT=0 (Write)')) : ('Open (AUTH0=' + lastTag.ntag22x.auth0 + ')')) + ' · LIM=' + (lastTag.ntag22x.authLim || '0') + (lastTag.ntag22x.usrCfgLocked ? ' · CFG_LOCKED' : '')"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="CFG_B1 bit 4 (NFC_CNT_EN) 24-bit monotonic tap counter state and 24-bit NFC_CNT_LIM saturation ceiling.">24-bit Counter &amp; Limit</span></div><div class="kv-val mono" style="font-size:12px" x-text="(lastTag.ntag22x.counterEnabled ? 'Enabled' : 'Disabled') + (lastTag.counter !== null ? (' · Val=' + lastTag.counter) : '') + ' · Max=0x' + (lastTag.ntag22x.cntLimit ?? 16777215).toString(16).toUpperCase().padStart(6, '0')"></div></div>
+            <div class="kv"><div class="kv-label"><span class="tip-label" title="KEY_CFG / CMAC_CFG permanent key lock bits: Bit 7 = LOCK_SUNCMAC_KEY, Bit 6 = LOCK_AES_KEY (224 only), Bit 5 = BLOCK_LOCK_KEY.">Key Lock Posture</span></div><div class="kv-val mono" style="font-size:12px" x-text="'SUNKey=' + (lastTag.ntag22x.sunKeyLocked ? 'LOCKED' : 'Writable') + (lastTag.ntag22x.supportsAesAuth ? (' · AESKey=' + (lastTag.ntag22x.aesKeyLocked ? 'LOCKED' : 'Writable')) : '') + (lastTag.ntag22x.keyLockFrozen ? ' · Frozen' : '')"></div></div>
+            <div class="kv" x-show="lastTag.ntag22x.hasStatusDetect || lastTag.ntag22x.ttStatus"><div class="kv-label"><span class="tip-label" title="5-byte READ_TT_STATUS (0xA4 0x00) conductive loop (RTT) or capacitive (CTT) measurement, mirrored 10-char ASCII field, and TT_CTT_CFG STORE_TT_STATUS permanent open latch.">StatusDetect (0xA4)</span></div><div class="kv-val mono" style="font-size:11.5px" x-text="lastTag.ntag22x.ttStatus ? (lastTag.ntag22x.ttStatus.modeLabel + ' · ' + lastTag.ntag22x.ttStatus.mirrorAscii + (lastTag.ntag22x.ttStatus.capacitive && lastTag.ntag22x.ttStatus.capacitive.capacitancePf !== null ? (' · ' + lastTag.ntag22x.ttStatus.capacitive.capacitancePf + ' pF') : '') + (lastTag.ntag22x.storeTtStatus ? ' · Latch=ON' : '')) : 'Supported (No 0xA4 sample)'"></div></div>
+          </div>
+
+          <div class="row" style="justify-content:flex-end;margin-bottom:8px">
+            <button type="button" class="btn-sm" @click="inspectNtag22xMirrorStart()" title="Jump to Memory Explorer and pin this NTAG 223/224 DNA tag's active SUN mirror start byte (or CFG_0 register when mirroring is disabled).">Inspect in Memory Explorer</button>
+          </div>
+
+          <template x-if="lastTag.ntag22x.sun && lastTag.ntag22x.sun.length">
+            <div class="kv" style="border-left:3px solid var(--green)" x-data="{ get sp22() { return readNtag22xSunPreview(lastTag); } }">
+              <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
+                <div class="kv-label" style="margin:0"><span class="tip-label" title="Live browser-side verification of the tapped NTAG 223/224 DNA 8-byte truncated AES-128 SUN-CMAC using the SUNCMAC_KEY configured in Clone &amp; Other #6 (defaults to factory all-zeros 00..00).">NTAG 223/224 DNA Live SUN-CMAC Cryptogram Readout</span></div>
+                <div class="row" style="gap:6px">
+                  <span class="pill" :class="sp22 && sp22.verified && sp22.verified.cmacVerified ? 'pill-green' : 'pill-amber'" style="font-size:11px;cursor:help" title="Indicates whether the tapped URL's 16-hex odd-byte truncated AES-128 SUN-CMAC verified under the active SUNCMAC_KEY in Clone &amp; Other #6." x-text="sp22 && sp22.verified ? (sp22.verified.cmacVerified ? ('CMAC Verified · UID ' + sp22.verified.uid + ' · Tap #' + sp22.verified.counter) : 'Custom SUN Key Required (Set Key in #6)') : 'SUN Token Detected'"></span>
+                  <button type="button" class="btn-sm" @click="openTagInNtag22xLab()" title="Open this tapped SUN URL in Clone &amp; Other #6 to verify with a custom SUNCMAC_KEY or test monotonic replay protection.">Verify / Set Key in #6</button>
+                </div>
+              </div>
+              <div class="mono" style="font-size:11.5px;word-break:break-all" x-show="sp22 && sp22.verified" x-text="sp22 && sp22.verified ? ('Token: ' + sp22.verified.mirrorAscii + '  |  DynamicSUNData: ' + sp22.verified.dynamicSunHex + (sp22.verified.statusDetect && sp22.verified.ttDecoded ? ('  |  StatusDetect: ' + sp22.verified.ttDecoded.state) : '')) : ''"></div>
+            </div>
+          </template>
+        </div>
+      </template>
+    </div>
+
     <!-- DESFire / NTAG 424 DNA Inspector Card -->
     <div class="card" x-show="lastTag && lastTag.desfire" style="display:none">
       <h3>
         <span>MIFARE DESFire / NTAG 424 DNA Inspector</span>
-        <span class="pill pill-purple" x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
+        <div class="row">
+          <span class="pill" :class="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled ? 'pill-green' : 'pill-amber'" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424" title="Indicates whether Secure Dynamic Messaging (SDM / SUN) is currently enabled on NTAG 424 DNA File 02 (E104)." x-text="lastTag && lastTag.desfire && lastTag.desfire.ntag424 ? (lastTag.desfire.ntag424.sdmEnabled ? 'SDM / SUN Active' : 'SDM Off') : ''"></span>
+          <span class="pill pill-purple" x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
+          <button class="btn-sm btn-primary" x-show="lastTag && lastTag.desfire && (lastTag.desfire.ntag424 || (lastTag.desfire.sun && lastTag.desfire.sun.length))" @click="openTagInNtag424Lab()" title="Load this NTAG 424 DNA tag's SUN URL, UID, and File 02 SDM configuration into Clone &amp; Other #13 (NTAG 424 DNA Provisioner, SUN Verifier &amp; Tap Simulator).">Open in NTAG 424 Lab</button>
+        </div>
       </h3>
       <template x-if="lastTag && lastTag.desfire">
         <div>
@@ -447,6 +495,7 @@
             <div class="kv"><div class="kv-label">Batch</div><div class="kv-val" x-text="lastTag.desfire.batch"></div></div>
             <div class="kv"><div class="kv-label">Production</div><div class="kv-val" x-text="lastTag.desfire.production"></div></div>
             <div class="kv" x-show="lastTag.desfire.piccKeySettings"><div class="kv-label">PICC Key Posture</div><div class="kv-val" style="font-size:12px" x-text="lastTag.desfire.piccKeySettings ? (lastTag.desfire.piccKeySettings.keyType + ' · ' + (lastTag.desfire.piccKeySettings.allowChangeMasterKey ? 'Master Changeable' : 'Master Frozen') + (lastTag.desfire.piccKey0Version ? (' · v' + lastTag.desfire.piccKey0Version) : '')) : ''"></div></div>
+            <div class="kv" x-show="ntag424KeyVersionsSummary(lastTag)"><div class="kv-label"><span class="tip-label" title="NTAG 424 DNA NDEF Application Key Versions (Keys 0..4 queried via GetKeyVersion 0x64). Factory keys report 0x00; rotated production keys report v0x01+.">App Key Versions (0x64)</span></div><div class="kv-val mono" style="font-size:12px" x-text="ntag424KeyVersionsSummary(lastTag)"></div></div>
           </div>
 
           <template x-if="lastTag.desfire.postureFindings && lastTag.desfire.postureFindings.length">
@@ -458,12 +507,26 @@
             </div>
           </template>
 
+          <template x-if="lastTag.desfire.ntag424 && lastTag.desfire.ntag424.ndefFileSettings">
+            <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--blue)">
+              <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+                <div class="kv-label" style="margin:0">NTAG 424 DNA File 02 (E104) Access &amp; SDM Layout</div>
+                <button type="button" class="btn-sm" @click="inspectNtag424SdmStart()" title="Jump to Memory Explorer and pin this NTAG 424 DNA card's active SDM dynamic mirror offset (or 0xF5 AccessRights register when SDM is disabled).">Inspect in Memory Explorer</button>
+              </div>
+              <div class="mono" style="font-size:12px" x-text="'Access ' + lastTag.desfire.ntag424.ndefFileSettings.accessCompact + ' (R=' + lastTag.desfire.ntag424.ndefFileSettings.accessDecoded.read + ', W=' + lastTag.desfire.ntag424.ndefFileSettings.accessDecoded.write + ', RW=' + lastTag.desfire.ntag424.ndefFileSettings.accessDecoded.readWrite + ', Chg=' + lastTag.desfire.ntag424.ndefFileSettings.accessDecoded.change + ')' + (lastTag.desfire.ntag424.ndefFileSettings.sdmEnabled && lastTag.desfire.ntag424.ndefFileSettings.sdm ? (' · MetaRead=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.sdmMetaReadLabel + ' · FileRead=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.sdmFileReadLabel + (lastTag.desfire.ntag424.ndefFileSettings.sdm.piccDataOffset !== null ? (' · PICCOff=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.piccDataOffset) : '') + (lastTag.desfire.ntag424.ndefFileSettings.sdm.uidOffset !== null ? (' · UIDOff=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.uidOffset) : '') + (lastTag.desfire.ntag424.ndefFileSettings.sdm.ctrOffset !== null ? (' · CtrOff=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.ctrOffset) : '') + (lastTag.desfire.ntag424.ndefFileSettings.sdm.sdmMacOffset !== null ? (' · MACIn=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.sdmMacInputOffset + '..MAC=' + lastTag.desfire.ntag424.ndefFileSettings.sdm.sdmMacOffset) : '')) : ' · SDM Mirroring Disabled')"></div>
+            </div>
+          </template>
+
           <template x-if="lastTag.desfire.sun && lastTag.desfire.sun.length">
-            <div class="kv" style="margin-bottom:10px">
-              <div class="kv-label">NTAG 424 DNA SUN Dynamic Parameters Detected</div>
-              <template x-for="(s, si) in lastTag.desfire.sun" :key="si">
-                <div class="mono" style="font-size:12px" x-text="JSON.stringify(s.params)"></div>
-              </template>
+            <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--green)" x-data="{ get sp() { return readSunPreview(lastTag); } }">
+              <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
+                <div class="kv-label" style="margin:0"><span class="tip-label" title="Live browser-side preview of the tapped NTAG 424 DNA Secure Unique NFC (SUN) cryptogram using the SDM keys configured in Clone &amp; Other #13 (defaults to factory all-zeros 00..00).">NTAG 424 DNA Live SUN Cryptogram Readout</span></div>
+                <div class="row" style="gap:6px">
+                  <span class="pill" :class="sp && sp.verified && sp.verified.cmacVerified ? 'pill-green' : 'pill-amber'" style="font-size:11px;cursor:help" title="Indicates whether the tapped URL's truncated 8-byte AES-CMAC verified under the active SDM keys in Clone &amp; Other #13." x-text="sp && sp.verified ? (sp.verified.cmacVerified ? ('CMAC Verified · UID ' + sp.verified.uid + ' · Tap #' + sp.verified.counter) : 'Custom SDM Key Required (Set Key in #13)') : 'SUN Parameters Detected'"></span>
+                  <button type="button" class="btn-sm" @click="openTagInNtag424Lab()" title="Open this tapped SUN URL in Clone &amp; Other #13 to test custom SDM keys or monotonic replay protection.">Verify / Set Key in #13</button>
+                </div>
+              </div>
+              <div class="mono" style="font-size:11.5px;word-break:break-all" x-show="sp && sp.verified" x-text="sp && sp.verified ? ((sp.verified.encryptedPicc ? ('PICCData: ' + (sp.params.picc_data || sp.params.p || sp.params.picc || '-')) : ('Plain UID: ' + sp.verified.uidCompact + ' · Counter: ' + sp.verified.counter)) + '  |  SDMMAC: ' + (sp.params.cmac || sp.params.c || sp.params.m || '-') + (sp.verified.matchedScope && sp.verified.matchedScope !== 'none' ? ('  |  MAC Scope: ' + sp.verified.matchedScope) : '')) : ''"></div>
             </div>
           </template>
 
@@ -502,7 +565,7 @@
     </div>
 
     <!-- FeliCa System Codes & Custom Service Inspector Card -->
-    <div class="card" x-show="lastTag && lastTag.protocol && lastTag.protocol.startsWith('FeliCa')" style="display:none">
+    <div class="card" x-show="lastTag && (lastTag.felica || (lastTag.protocol && lastTag.protocol.startsWith('FeliCa')))" style="display:none">
       <h3>FeliCa System Codes &amp; Custom Service Inspector</h3>
       <div class="row" style="margin-bottom:10px">
         <button class="btn-sm btn-blue" @click="scanFeliCaSystems()" :disabled="!connected || busy" title="Send FeliCa RequestSystemCode (0x0C) to list all system codes on the card.">Scan System Codes (0x0C)</button>
@@ -695,29 +758,59 @@
     </div>
 
     <!-- Memory Explorer -->
-    <div class="card" x-show="lastTag && (lastTag.pages.length || lastTag.sectors.length)" style="display:none">
+    <div class="card" id="memory-explorer-card" x-show="hasMemoryExplorer(lastTag)" style="display:none">
       <h3>
-        <span>Memory Explorer <span class="muted" style="font-size:11.5px;font-weight:500">- hover over any page, block, or hex byte to inspect bit-by-bit (click to pin)</span></span>
+        <span>Memory Explorer <span class="muted" style="font-size:11.5px;font-weight:500">- hover over any page, block, file offset, or hex byte to inspect bit-by-bit (click to pin)</span></span>
         <div class="row" style="font-size:11.5px">
           <button type="button" class="btn-sm" :class="memViewPlaintext ? 'btn-blue' : ''" x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages && lastTag.decrypted_data.plain_pages.length" @click="toggleMemViewPlaintext()" title="Toggle Memory Explorer between raw on-tag ciphertext pages and decrypted internal plaintext pages (live page editing is disabled while viewing decrypted pages)." x-text="memViewPlaintext ? 'Viewing Decrypted Plaintext' : 'View Decrypted Pages'"></button>
-          <span class="reg-uid">■ UID / Blk 0</span>
-          <span class="reg-lock">■ Lock</span>
-          <span class="reg-cc">■ CC / MAD</span>
-          <span>■ User</span>
-          <span class="reg-config">■ Config / Trailer</span>
+          <template x-if="memoryExplorerMode(lastTag) === 'pages' || memoryExplorerMode(lastTag) === 'sectors'">
+            <div class="row" style="font-size:11.5px">
+              <span class="reg-uid" style="cursor:help" title="Factory serial number / UID and BCC checksum pages (or MIFARE Classic Block 0 Manufacturer block).">■ UID / Blk 0</span>
+              <span class="reg-lock" style="cursor:help" title="One-Time Programmable (OTP) static and dynamic page/block lock bits.">■ Lock</span>
+              <span class="reg-cc" style="cursor:help" title="NFC Forum Capability Container (CC) or MIFARE Application Directory (MAD1/MAD2).">■ CC / MAD</span>
+              <span style="cursor:help" title="Writable user memory area carrying NDEF TLV records or application payloads.">■ User</span>
+              <span class="byte-pill byte-t2-mirror" style="cursor:help;font-size:11px;padding:1px 6px;margin:0" x-show="activeType2Mirror(lastTag)" title="Active Type 2 CFG0 Dynamic ASCII Mirror span (NTAG21x plain UID/Counter or NTAG 223/224 DNA 38B/49B cryptographic SUN-CMAC injected live on RF read).">ASCII Mirror</span>
+              <span class="reg-config" style="cursor:help" title="Security configuration registers (CFG0/CFG1/AUTH0/PWD/PACK) or MIFARE Classic Sector Trailers (Key A + Access Bits + Key B).">■ Config / Trailer</span>
+            </div>
+          </template>
+          <template x-if="memoryExplorerMode(lastTag) === 'type4'">
+            <div class="row" style="font-size:11px;gap:6px">
+              <span class="byte-pill byte-t4-nlen" style="cursor:help;margin:0" title="Type 4 Capability Container (E103) header or File 02h 16-bit big-endian NLEN length prefix (offsets +0..+1).">CC / NLEN</span>
+              <span class="byte-pill byte-sdm-picc" style="cursor:help;margin:0" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled" title="NTAG 424 DNA SDM dynamic UID / Encrypted PICCData mirror bytes inside File 02h.">PICCData / UID</span>
+              <span class="byte-pill byte-sdm-ctr" style="cursor:help;margin:0" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.ndefFileSettings && lastTag.desfire.ntag424.ndefFileSettings.sdm && lastTag.desfire.ntag424.ndefFileSettings.sdm.ctrOffset !== null" title="NTAG 424 DNA SDM plain MSB-first ASCII Read Counter mirror bytes.">ReadCtr</span>
+              <span class="byte-pill byte-sdm-macin" style="cursor:help;margin:0" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled" title="Static &amp; dynamic File 02h bytes covered by SDMMACInputOffset..SDMMACOffset AES-CMAC signature.">MAC Input</span>
+              <span class="byte-pill byte-sdm-mac" style="cursor:help;margin:0" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled" title="NTAG 424 DNA SDM 16-char ASCII-hex truncated AES-CMAC (CMACt) mirror bytes.">SDMMAC</span>
+              <span class="reg-config" style="cursor:help" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424" title="NTAG 424 DNA GetFileSettings (0xF5) file access and SDM configuration register bytes.">■ 0xF5 Regs</span>
+            </div>
+          </template>
+          <template x-if="memoryExplorerMode(lastTag) === 'type3'">
+            <div class="row" style="font-size:11px;gap:6px">
+              <span class="reg-uid" style="cursor:help" title="FeliCa 8-byte Manufacture ID (IDm) and 8-byte Manufacture Parameter (PMm).">■ IDm / PMm</span>
+              <span class="byte-pill byte-t4-nlen" style="cursor:help;margin:0" title="NFC Forum Type 3 Service 0x000B Block 00 Attribute Information Block (AIB: Version, Nbr/Nbw, Nmaxb, RWFlag, 24-bit Ln, and 16-bit Checksum).">Block 00 (AIB)</span>
+              <span style="cursor:help" title="16-byte FeliCa NDEF (Service 0x000B) or custom/transit service data blocks.">■ 16B Service Blocks</span>
+            </div>
+          </template>
         </div>
       </h3>
 
       <div class="mem-split">
-        <!-- Left: Pages or Sectors Table -->
+        <!-- Left: Pages, Sectors, or Structured Type 4 / Type 3 Files & Blocks -->
         <div>
           <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.pages.length">
             <table class="mem-table">
-              <thead><tr><th>Page</th><th>Bytes (Hover / Click)</th><th>ASCII</th><th>Region / Role</th><th></th></tr></thead>
+              <thead>
+                <tr>
+                  <th title="4-byte page address in decimal and hexadecimal.">Page</th>
+                  <th title="Hover any byte to inspect its bitfield; click any byte or page number to pin it in the Inspector.">Bytes (Hover / Click)</th>
+                  <th title="Printable 7-bit ASCII characters for this 4-byte page (non-printable bytes shown as dots).">ASCII</th>
+                  <th title="Memory region and decoded protocol/TLV/mirror role for this page.">Region / Role</th>
+                  <th></th>
+                </tr>
+              </thead>
               <tbody>
                 <template x-for="p in displayType2Pages(lastTag)" :key="p.page">
                   <tr :class="'reg-' + p.region" @mouseenter="inspectType2(p.page, null)">
-                    <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
+                    <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" :title="'Click to pin Page ' + p.page + ' (card byte offset ' + (p.page * 4) + '..' + (p.page * 4 + 3) + ') in the Inspector.'" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
                     <td>
                       <template x-if="editPageNum === p.page">
                         <input type="text" x-model="editPageHex" class="mono" style="width:125px;padding:2px 6px" title="Enter 4 bytes (8 hex characters) to write to this Type 2 user-memory page.">
@@ -726,6 +819,8 @@
                         <span>
                           <template x-for="(bHex, bi) in hexBytes(p.hex)" :key="bi">
                             <span class="byte-pill"
+                                  :class="type2ByteExtraClass(p, bi)"
+                                  :title="type2ByteTooltip(p, bi, bHex)"
                                   @mouseenter.stop="inspectType2(p.page, bi)"
                                   @click.stop="inspectType2(p.page, bi, true)"
                                   x-text="bHex"></span>
@@ -735,15 +830,15 @@
                       </template>
                     </td>
                     <td x-text="p.ascii"></td>
-                    <td x-text="type2PageRole(p)"></td>
+                    <td x-text="type2PageRole(p)" :title="'Memory role for Page ' + p.page + ': ' + type2PageRole(p)"></td>
                     <td>
                       <template x-if="!memViewPlaintext && p.region === 'user' && editPageNum !== p.page">
-                        <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected">Edit</button>
+                        <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected" title="Edit and write these 4 user-memory bytes directly to the tag over PN532.">Edit</button>
                       </template>
                       <template x-if="editPageNum === p.page">
                         <span class="row">
-                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)" :disabled="!connected || busy">Save</button>
-                          <button class="btn-sm" @click="editPageNum = null">Cancel</button>
+                          <button class="btn-sm btn-primary" @click="savePageEdit(p.page)" :disabled="!connected || busy" title="Write this 4-byte page to the tag and re-read to verify.">Save</button>
+                          <button class="btn-sm" @click="editPageNum = null" title="Cancel single-page edit.">Cancel</button>
                         </span>
                       </template>
                     </td>
@@ -759,21 +854,23 @@
                 <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;font-weight:700;font-size:12px;margin-bottom:4px">
                   <span x-text="'Sector ' + String(s.sector).padStart(2, '0') + (s.authed ? (' · Key ' + (s.key_type || 'A') + ': ' + (s.key_a || '-') + (s.key_b && s.key_type !== 'B' ? (' · Key B: ' + s.key_b) : (s.key_b_hidden ? ' · Key B: hidden' : ''))) : ' · Locked (Unknown Key)')"></span>
                   <span class="row" style="gap:4px;font-weight:500;font-size:11px">
-                    <span class="pill pill-blue" style="font-size:10px;padding:1px 6px" x-show="s.mad_aid" x-text="'MAD ' + s.mad_aid"></span>
-                    <span class="pill" :class="s.authed ? (s.access_valid === false ? 'pill-red' : (s.is_factory_default ? 'pill-green' : 'pill-blue')) : 'pill-amber'" style="font-size:10px;padding:1px 6px" x-text="s.trailer_summary || (s.authed ? 'Unlocked' : 'Locked')"></span>
+                    <span class="pill pill-blue" style="font-size:10px;padding:1px 6px" x-show="s.mad_aid" title="MIFARE Application Directory (MAD) Application ID assigned to this sector." x-text="'MAD ' + s.mad_aid"></span>
+                    <span class="pill" :class="s.authed ? (s.access_valid === false ? 'pill-red' : (s.is_factory_default ? 'pill-green' : 'pill-blue')) : 'pill-amber'" style="font-size:10px;padding:1px 6px" title="Decoded C1/C2/C3 sector trailer access posture for this sector." x-text="s.trailer_summary || (s.authed ? 'Unlocked' : 'Locked')"></span>
                   </span>
                 </div>
                 <table class="mem-table" x-show="s.blocks.length">
                   <template x-for="b in s.blocks" :key="b.block">
                     <tr :class="b.block === 0 ? 'reg-uid' : (b.is_trailer ? 'reg-config' : (s.sector === 0 && lastTag && lastTag.mifare && lastTag.mifare.mad && (b.block === 1 || b.block === 2) ? 'reg-cc' : ''))" @mouseenter="inspectMifare(s.sector, b.block, null)">
-                      <td style="width:118px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)">
+                      <td style="width:118px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)" :title="'Click to pin MIFARE Classic Block ' + b.block + ' (Sector ' + s.sector + ') in the Inspector.'">
                         <span x-text="'Blk ' + String(b.block).padStart(2, '0')"></span>
                         <span class="pill pill-blue" style="font-size:10px;padding:1px 5px;margin-left:3px" x-show="mifareBlockRole(s, b)" x-text="mifareBlockRole(s, b)" title="Decoded field role for this MIFARE Classic block."></span>
-                        <span class="pill pill-purple" style="font-size:10px;padding:1px 5px" x-show="b.value_block" x-text="b.value_block ? ('=' + b.value_block.value) : ''"></span>
+                        <span class="pill pill-purple" style="font-size:10px;padding:1px 5px" x-show="b.value_block" title="MIFARE Classic signed 32-bit Value Block with redundant inverted copy and backup address." x-text="b.value_block ? ('=' + b.value_block.value) : ''"></span>
                       </td>
                       <td>
                         <template x-for="(bHex, bi) in hexBytes(b.hex)" :key="bi">
                           <span class="byte-pill"
+                                :class="inspectPinned && inspectActiveKey === ('m:' + b.block + ':' + bi) ? 'byte-pill-pinned' : ''"
+                                :title="'Sector ' + s.sector + ' Block ' + b.block + ' Byte +' + bi + ' (card byte 0x' + (b.block * 16 + bi).toString(16).toUpperCase().padStart(3, '0') + ') = 0x' + bHex + ' (click to pin)'"
                                 @mouseenter.stop="inspectMifare(s.sector, b.block, bi)"
                                 @click.stop="inspectMifare(s.sector, b.block, bi, true)"
                                 x-text="bHex"></span>
@@ -786,18 +883,68 @@
               </div>
             </template>
           </div>
+
+          <!-- Type 4 (ISO 14443-4 / DESFire / NTAG 424 DNA SDM) & Type 3 (FeliCa) Structured File & Block Explorer -->
+          <div style="max-height:500px;overflow-y:auto" x-show="lastTag && !lastTag.pages.length && !lastTag.sectors.length && structuredMemorySections(lastTag).length">
+            <template x-for="sec in structuredMemorySections(lastTag)" :key="sec.id">
+              <div style="margin-bottom:12px">
+                <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:4px">
+                  <b style="font-size:12.5px" x-text="sec.title" :title="sec.subtitle"></b>
+                  <span class="pill" :class="sec.badgeClass || 'pill-blue'" style="font-size:10.5px;padding:1px 7px;cursor:help" :title="sec.badgeTip" x-text="sec.badge"></span>
+                </div>
+                <div class="row" style="gap:5px;flex-wrap:wrap;margin-bottom:6px" x-show="sec.sdmSpans && sec.sdmSpans.length">
+                  <span class="muted" style="font-size:11px">SDM Offsets (click to pin):</span>
+                  <template x-for="sp in (sec.sdmSpans || [])" :key="sp.label">
+                    <button type="button" class="byte-pill mono" :class="sp.cssClass" style="font-size:11px;padding:2px 7px;margin:0" :title="sp.tip" @click="inspectNtag424FileOffset(sp.offset, true)" x-text="sp.label"></button>
+                  </template>
+                </div>
+                <table class="mem-table">
+                  <thead>
+                    <tr>
+                      <th style="width:118px" title="File byte offset or 16-byte service block index (click to pin row).">Offset / Block</th>
+                      <th title="Hover any byte to decode its protocol/NDEF/SDM bitfield; click to pin.">Bytes (16B / Row)</th>
+                      <th title="Printable 7-bit ASCII characters for this row.">ASCII</th>
+                      <th title="Decoded file, block, or NTAG 424 DNA SDM dynamic mirror role.">Role</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <template x-for="row in sec.rows" :key="sec.id + ':' + row.rowIdx">
+                      <tr :class="row.rowClass" @mouseenter="inspectStructuredMemory(sec.id, row.rowIdx, null)">
+                        <td style="cursor:pointer;white-space:nowrap" @click="inspectStructuredMemory(sec.id, row.rowIdx, null, true)" :title="'Click to pin ' + sec.title + ' row ' + row.label + ' in the Inspector.'" x-text="row.label"></td>
+                        <td>
+                          <template x-for="(bItem, bi) in row.bytes" :key="bi">
+                            <span class="byte-pill"
+                                  :class="(bItem.cssClass ? (bItem.cssClass + ' ') : '') + (inspectPinned && inspectActiveKey === ('s:' + sec.id + ':' + row.rowIdx + ':' + bi) ? 'byte-pill-pinned' : '')"
+                                  :title="bItem.tip + ' (click to pin)'"
+                                  @mouseenter.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi)"
+                                  @click.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi, true)"
+                                  x-text="bItem.hex"></span>
+                          </template>
+                        </td>
+                        <td x-text="row.ascii"></td>
+                        <td style="white-space:nowrap;font-size:11px" :title="row.roleTip" x-text="row.role"></td>
+                      </tr>
+                    </template>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+          </div>
         </div>
 
         <!-- Right: Live Byte & Bit Inspector Box -->
         <div class="inspector-box">
           <template x-if="!inspected">
-            <div class="muted" style="padding:18px 0;text-align:center">Hover over any page or hex byte to see its exact specification meaning and live bit breakdown.</div>
+            <div class="muted" style="padding:18px 0;text-align:center">Hover over any page, block, file offset, or hex byte to see its exact specification meaning and live bit breakdown.</div>
           </template>
           <template x-if="inspected">
             <div>
               <h4>
                 <span x-text="inspected.title"></span>
-                <button class="btn-sm" x-show="inspectPinned" @click="inspectPinned=false">Unpin</button>
+                <span class="row" style="gap:5px;flex-shrink:0">
+                  <span class="pill pill-blue mono" style="font-size:10.5px;padding:2px 7px;cursor:help" x-show="inspected.offsetBadge" title="Exact byte coordinate within the active tag memory, user stream, ISO Type 4 file, or FeliCa block." x-text="inspected.offsetBadge"></span>
+                  <button class="btn-sm" x-show="inspectPinned" @click="inspectPinned=false; inspectActiveKey=''" title="Unpin this byte so hovering over other bytes updates the Inspector live.">Unpin</button>
+                </span>
               </h4>
               <p class="muted" style="margin:0 0 10px;font-size:12px" x-text="inspected.pageDesc"></p>
 
@@ -864,7 +1011,9 @@
         <div class="row">
           <span class="mono muted" style="font-size:12px" x-text="ndefSize.ndef_bytes + 'B NDEF (' + ndefSize.tlv_bytes + 'B on tag' + (ndefSize.lock_tlv_bytes ? (' · +' + ndefSize.lock_tlv_bytes + 'B Lock TLV 0x01') : '') + ')'"></span>
           <select x-model.number="targetCapacity" @change="updateNdefSize()" style="font-size:12px;padding:4px 8px" title="Select target tag user-memory capacity (bytes) to preview how much space the current NDEF layout consumes.">
-            <option value="144">NTAG213 (144B)</option>
+            <option value="144">NTAG213 / 223 DNA (144B)</option>
+            <option value="208">NTAG 224 DNA (208B)</option>
+            <option value="256">NTAG 424 DNA (256B File 02)</option>
             <option value="504">NTAG215 (504B)</option>
             <option value="888">NTAG216 (888B)</option>
             <option value="48">Ultralight (48B)</option>
@@ -939,9 +1088,20 @@
         <span x-show="writePrependLockTlv && writeLockTlvMode !== 'auto'" class="badge badge-dim mono" style="font-size:11px" x-text="lockTlvPreviewSummary()" :title="lockTlvPreviewTooltip()"></span>
       </div>
 
+      <div class="kv" style="margin-top:10px;border-left:3px solid var(--amber)" x-show="writeHasSunPlaceholders()">
+        <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+          <span style="font-size:12px"><b>Dynamic SUN Placeholders Detected:</b> <code>Write to Tag</code> writes static NDEF records (and clears old SUN/SDM mirror flags). To arm per-tap hardware cryptographic URL mirroring, open this template in the Zero-Math SUN Provisioner.</span>
+          <button type="button" class="btn-sm btn-primary" @click="openWriteRecordInSunProvisioner()" :title="writeSunPlaceholderTarget() === 'ntag22x' ? 'Transfer this URL template into Clone &amp; Other #6 to auto-calculate MIRROR_PAGE + MIRROR_BYTE and provision NTAG 223/224 DNA hardware SUN-CMAC mirroring.' : 'Transfer this URL template into Clone &amp; Other #13 to auto-calculate File 02 byte offsets and provision NTAG 424 DNA hardware SDM mirroring.'" x-text="writeSunPlaceholderTarget() === 'ntag22x' ? 'Open in NTAG 22x SUN Provisioner (#6)' : 'Open in NTAG 424 SUN Provisioner (#13)'"></button>
+        </div>
+      </div>
+
       <div class="row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-        <div class="row" style="flex-wrap:wrap;gap:10px">
-          <input type="text" x-model="writePassword" placeholder="Optional PWD (8 hex)" style="width:165px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password if writing to a password-protected tag.">
+        <div class="row" style="flex-wrap:wrap;gap:8px">
+          <input type="text" x-model="writePassword" placeholder="Optional PWD (8 hex)" style="width:165px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x / NTAG 223 DNA PWD_AUTH (0x1B) password if writing to a password-protected Type 2 tag.">
+          <button type="button" class="btn-sm" :class="(writeShow224Key || Number(targetCapacity) === 208) ? 'btn-blue' : ''" @click="writeShow224Key = !writeShow224Key" title="Show or hide the 16-byte AES-128 key input for writing static NDEF records to AUTH0-protected NTAG 224 DNA tags via 3-pass mutual auth (0x1A 0x00).">224 AES Key</button>
+          <input type="text" x-show="writeShow224Key || Number(targetCapacity) === 208 || (lastTag && lastTag.ntag22x && lastTag.ntag22x.supportsAesAuth)" x-model="ntag22xForm.aesKeyHex" placeholder="NTAG 224 AES Key (32 hex)" style="width:225px" class="mono" title="16-byte (32 hex char) NTAG 224 DNA AES_KEY used automatically by Write to Tag for 3-pass AES-128 mutual auth (0x1A 0x00) and to clear stale MIRROR_EN flags.">
+          <button type="button" class="btn-sm" :class="(writeShow424Key || Number(targetCapacity) === 256) ? 'btn-blue' : ''" @click="writeShow424Key = !writeShow424Key" title="Show or hide the 16-byte AES-128 App Key #0 input for writing static NDEF records to 00E0 EV2 write-protected NTAG 424 DNA tags.">424 EV2 Key</button>
+          <input type="text" x-show="writeShow424Key || Number(targetCapacity) === 256 || (lastTag && lastTag.desfire && lastTag.desfire.ntag424)" x-model="ntag424Form.authKeyHex" placeholder="NTAG 424 App Key #0 (32 hex)" style="width:235px" class="mono" title="16-byte (32 hex char) NTAG 424 DNA Application Key #0 used automatically by Write to Tag for AuthenticateEV2First (0x71) + WriteData (0x8D) on 00E0 write-locked cards (and to clear stale SDM offsets).">
           <label class="row" style="font-size:12.5px" title="Read back written pages after programming and verify every byte matches the intended NDEF payload."><input type="checkbox" x-model="writeVerify"> Verify read-back</label>
         </div>
         <div class="row">
@@ -982,7 +1142,7 @@
   <!-- ==================== CLONE & OTHER TAB ==================== -->
   <div x-show="tab==='clone'">
     <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('clone-other-tab')" @keydown.enter="openReadmeTab('clone-other-tab')" title="Open Clone &amp; Other Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
-      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, write 3D printer filament spools, configure NTAG21x passwords/mirroring/OTP locks, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, configure NTAG 424 DNA SUN/SDM, and test offline ePassport BAC.</div>
+      <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, write 3D printer filament spools, configure NTAG21x passwords/mirroring/OTP locks, provision NTAG 223/224 DNA (StatusDetect) &amp; NTAG 424 DNA cryptographic SUN anti-cloning tags, manage MIFARE Classic key dictionaries/MAD1/Value Blocks/Sector Trailers/Magic Cards, authenticate Ultralight C 3DES &amp; DESFire AES/DES/3DES, and test offline ePassport BAC.</div>
       <div class="row" style="gap:6px">
         <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 14 Clone &amp; Other tool cards.">Expand All</button>
         <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 14 Clone &amp; Other tool cards.">Collapse All</button>
@@ -1003,6 +1163,14 @@
         <div class="kv" style="margin-bottom:12px">
           <div class="kv-label">Loaded Source Tag</div>
           <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None - read a tag on the Read tab first'"></div>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px;gap:8px" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled">
+            <span class="muted" style="font-size:11.5px"><b>NTAG 424 DNA Anti-Cloning Note:</b> Cloning in NDEF Mode copies only the single static snapshot URL from the last tap (hardware AES-128 keys cannot be extracted, so a SUN verifier rejects the clone on UID/CMAC/replay check).</span>
+            <button type="button" class="btn-sm btn-blue" @click="openTagInNtag424Lab()" title="Open Clone &amp; Other #13 to provision a fresh genuine NTAG 424 DNA tag with your SUN URL template and AES-128 keys.">Provision in #13</button>
+          </div>
+          <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px;gap:8px" x-show="lastTag && lastTag.ntag22x && lastTag.ntag22x.mirrorEnabled">
+            <span class="muted" style="font-size:11.5px"><b>NTAG 223/224 DNA Anti-Cloning Note:</b> Cloning copies only the static snapshot URL from the last tap (write-only <code>SUNCMAC_KEY</code> pages always read as <code>00 00 00 00</code>, so a SUN verifier rejects clones on UID/CMAC/replay check).</span>
+            <button type="button" class="btn-sm btn-blue" @click="openTagInNtag22xLab()" title="Open Clone &amp; Other #6 to provision a fresh genuine NTAG 223/224 DNA tag with your SUN URL template and AES-128 SUNCMAC_KEY.">Provision in #6</button>
+          </div>
         </div>
         <div class="grid2" style="gap:10px">
           <div class="field">
@@ -1221,35 +1389,188 @@
       </div>
     </div>
 
-    <!-- 6. NTAG21x ASCII Mirroring & Tap Counter -->
+    <!-- 6. Type 2 ASCII Mirroring & NTAG 223/224 DNA SUN Provisioner -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_mirror')" :aria-expanded="Boolean(cloneCardsOpen['clone_mirror'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">6. NTAG21x ASCII Mirroring &amp; Tap Counter</span>
-          <span class="lab-head-sub">Dynamically mirror the tag UID and/or 24-bit monotonic tap counter as ASCII into user memory on every read</span>
+          <span class="lab-head-title"><span>6. Type 2 ASCII Mirroring &amp; NTAG 223/224 DNA SUN Provisioner</span>
+            <span class="pill pill-green" x-show="ntag22xSimActive" title="Live NTAG 223/224 DNA SUN Tap Simulator is running on the connected PN532.">Simulating</span>
+          </span>
+          <span class="lab-head-sub">Configure NTAG21x plain UID/Counter mirroring or provision NTAG 223/224 DNA (StatusDetect) cryptographic AES-128 SUN-CMAC URLs, verify taps, and simulate</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_mirror'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="cloneCardsOpen['clone_mirror']">
-        <div class="grid2" style="gap:10px">
-          <div class="field"><label class="tip-label" title="CFG0 MIRROR_CONF (bits 7..6): Dynamically injects the tag's 14-char ASCII UID and/or 6-char ASCII tap counter into user memory (e.g. inside a URL query string) on every read.">Mirror Mode (MIRROR_CONF)</label>
-            <select x-model.number="mirrorForm.mirrorConf">
-              <option value="0">0 - Disabled</option>
-              <option value="1">1 - UID ASCII Mirror</option>
-              <option value="2">2 - NFC Counter ASCII Mirror</option>
-              <option value="3">3 - UID + NFC Counter Mirror</option>
-            </select>
+        <div class="row" style="gap:6px;margin-bottom:10px;flex-wrap:wrap">
+          <button type="button" class="btn-sm" :class="mirrorCardMode === 'ntag21x' ? 'btn-primary' : ''" @click="mirrorCardMode = 'ntag21x'" title="Configure standard NTAG213/215/216 unauthenticated plain ASCII UID and/or 24-bit tap counter mirroring (CFG0 bits 7:6 + 5:4).">NTAG21x Plain Mirror &amp; Counter</button>
+          <button type="button" class="btn-sm" :class="mirrorCardMode === 'ntag22x' ? 'btn-primary' : ''" @click="mirrorCardMode = 'ntag22x'" title="Zero-Math SUN URL Template &amp; Auto-Offset Provisioner, reversed-byte AES-128 Key Programmer, StatusDetect Verifier, and Live Tap Simulator for NTAG 223 DNA and NTAG 224 DNA (incl. StatusDetect).">NTAG 223 / 224 DNA (SD) SUN-CMAC</button>
+        </div>
+
+        <!-- Mode A: Classic NTAG21x Plain UID / Counter Mirror -->
+        <div x-show="mirrorCardMode === 'ntag21x'">
+          <div class="grid2" style="gap:10px">
+            <div class="field"><label class="tip-label" title="CFG0 MIRROR_CONF (bits 7..6): Dynamically injects the tag's 14-char ASCII UID and/or 6-char ASCII tap counter into user memory (e.g. inside a URL query string) on every read.">Mirror Mode (MIRROR_CONF)</label>
+              <select x-model.number="mirrorForm.mirrorConf">
+                <option value="0">0 - Disabled</option>
+                <option value="1">1 - UID ASCII Mirror</option>
+                <option value="2">2 - NFC Counter ASCII Mirror</option>
+                <option value="3">3 - UID + NFC Counter Mirror</option>
+              </select>
+            </div>
+            <div class="field"><label class="tip-label" title="CFG0 Byte 2 (MIRROR_PAGE): User memory page (4..225) where the mirrored ASCII string begins.">Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
+            <div class="field"><label class="tip-label" title="CFG0 MIRROR_BYTE (bits 5..4): Starting byte offset (0-3) within MIRROR_PAGE for the mirrored ASCII string.">Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
+            <div class="field"><label class="tip-label" title="Optional 4-byte NTAG21x password (8 hex chars) if config pages are currently password-protected.">Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
           </div>
-          <div class="field"><label class="tip-label" title="CFG0 Byte 2 (MIRROR_PAGE): User memory page (4..225) where the mirrored ASCII string begins.">Start Page (MIRROR_PAGE)</label><input type="number" x-model.number="mirrorForm.mirrorPage" min="4" max="225"></div>
-          <div class="field"><label class="tip-label" title="CFG0 MIRROR_BYTE (bits 5..4): Starting byte offset (0-3) within MIRROR_PAGE for the mirrored ASCII string.">Byte Offset in Page (0-3)</label><input type="number" x-model.number="mirrorForm.mirrorByte" min="0" max="3"></div>
-          <div class="field"><label class="tip-label" title="Optional 4-byte NTAG21x password (8 hex chars) if config pages are currently password-protected.">Tag Password (if protected, 8 hex)</label><input type="text" x-model="mirrorForm.passwordHex" placeholder="Optional" class="mono"></div>
+          <div class="row" style="margin-bottom:12px">
+            <label class="row" title="Set ACCESS bit 4 (NFC_CNT_EN=1) so the tag automatically increments its internal 24-bit read counter each time the tag is read."><input type="checkbox" x-model="mirrorForm.counterEn"> Enable 24-bit NFC Tap Counter</label>
+            <label class="row" title="Set ACCESS bit 3 (NFC_CNT_PWD_PROT=1) so READ_CNT (0x39) requires PWD_AUTH authentication before returning the tap count."><input type="checkbox" x-model="mirrorForm.counterPwdProt"> Password-protect Counter Reads</label>
+            <label class="row" title="Set CFG0 bit 0 (STRG_MOD_EN=1) to enable strong load modulation for improved RF coupling on small antennas."><input type="checkbox" x-model="mirrorForm.strongMod"> Strong Load Modulation</label>
+          </div>
+          <button class="btn-primary" @click="applyMirrorAndCounter()" :disabled="!connected || busy" title="Write CFG0 and ACCESS mirror/counter configuration bytes to the tapped NTAG21x tag.">Apply Mirror &amp; Counter Config</button>
         </div>
-        <div class="row" style="margin-bottom:12px">
-          <label class="row" title="Set ACCESS bit 4 (NFC_CNT_EN=1) so the tag automatically increments its internal 24-bit read counter each time the tag is read."><input type="checkbox" x-model="mirrorForm.counterEn"> Enable 24-bit NFC Tap Counter</label>
-          <label class="row" title="Set ACCESS bit 3 (NFC_CNT_PWD_PROT=1) so READ_CNT (0x39) requires PWD_AUTH authentication before returning the tap count."><input type="checkbox" x-model="mirrorForm.counterPwdProt"> Password-protect Counter Reads</label>
-          <label class="row" title="Set CFG0 bit 0 (STRG_MOD_EN=1) to enable strong load modulation for improved RF coupling on small antennas."><input type="checkbox" x-model="mirrorForm.strongMod"> Strong Load Modulation</label>
+
+        <!-- Mode B: NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Zero-Math SUN Provisioner, Verifier & Tap Simulator -->
+        <div x-show="mirrorCardMode === 'ntag22x'">
+          <div class="grid2" style="gap:8px;margin-bottom:8px">
+            <div class="field" style="margin:0">
+              <label class="tip-label" title="Type 2 SUN URL template containing {UID}x{CTR}x{CMAC} (38B on NTAG 223/224 DNA) or {UID}x{CTR}x{TT}x{CMAC} (49B on StatusDetect variants). Field532 encodes the Type 2 NDEF TLV and calculates MIRROR_PAGE and MIRROR_BYTE (CFG_B0 bits 4:3) automatically.">SUN URL Template ({UID}x{CTR}[x{TT}]x{CMAC})</label>
+              <input type="text" x-model="ntag22xForm.urlTemplate" class="mono" placeholder="https://example.com/tap?m={UID}x{CTR}x{CMAC}">
+            </div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" title="Target silicon variant for live byte-budget and register preview. When provisioning a physical tag, GET_VERSION (0x60) also auto-detects the exact chip on the reader.">Target Silicon Variant</label>
+              <select x-model="ntag22xForm.chip" @change="onNtag22xChipChange()">
+                <option value="NTAG 223 DNA">NTAG 223 DNA (144B user · 38B SUN · PWD_AUTH 0x1B)</option>
+                <option value="NTAG 223 DNA StatusDetect">NTAG 223 DNA StatusDetect (144B · 49B SUN+TT · PWD_AUTH)</option>
+                <option value="NTAG 224 DNA">NTAG 224 DNA (208B user · 38B SUN · AES-128 Auth 0x1A)</option>
+                <option value="NTAG 224 DNA StatusDetect">NTAG 224 DNA StatusDetect (208B · 49B SUN+TT · AES-128 Auth)</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0">
+              <label class="tip-label" title="16-byte (32 hex char) AES-128 SUNCMAC_KEY used by the Read-tab live readout, Test SUN URL Generator, SUN Verifier, and Live Tap Simulator (factory default is all-zeros 00..00).">Active SUNCMAC_KEY (32 hex, Verify &amp; Sim)</label>
+              <input type="text" x-model="ntag22xForm.sunKeyHex" class="mono" placeholder="00000000000000000000000000000000">
+            </div>
+            <div class="field" style="margin:0" x-show="ntag22xForm.chip.includes('224')">
+              <label class="tip-label" title="Current 16-byte (32 hex char) NTAG 224 DNA AES_KEY for 3-pass AES-128 mutual authentication (0x1A 0x00 + 0xAF) when reading or modifying AUTH0-protected tags.">Current NTAG 224 AES_KEY (32 hex, 0x1A Auth)</label>
+              <input type="text" x-model="ntag22xForm.aesKeyHex" class="mono" placeholder="00000000000000000000000000000000">
+            </div>
+            <div class="field" style="margin:0" x-show="ntag22xForm.chip.includes('223')">
+              <label class="tip-label" title="Optional current 4-byte (8 hex char) NTAG 223 DNA password if the tag is already AUTH0-protected via PWD_AUTH (0x1B).">Current NTAG 223 PWD (optional, 8 hex)</label>
+              <input type="text" x-model="ntag22xForm.passwordHex" class="mono" placeholder="Leave empty if unprotected">
+            </div>
+          </div>
+
+          <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:8px;font-size:12px">
+            <label class="row" title="Prepend the chip-matched 5-byte factory Lock Control TLV (01 03 A0 0C 34 on 223 DNA, 01 03 E0 0A 44 on 224 DNA) at Page 4 and shift MIRROR_PAGE/MIRROR_BYTE by +5 bytes automatically."><input type="checkbox" x-model="ntag22xForm.prependLockTlv"> Prepend Factory Lock TLV (0x01)</label>
+            <label class="row" x-show="ntag22xForm.chip.includes('StatusDetect')" title="Set TT_CTT_CFG bit 7 (STORE_TT_STATUS=1) so once the StatusDetect loop/capacitor opens in an RF field, the stored tamper nibble latches permanently to 'O' (0xF) in NVM even if resealed."><input type="checkbox" x-model="ntag22xForm.storeTtStatus"> Latch Tamper Event (STORE_TT_STATUS)</label>
+            <label class="row" x-show="ntag22xForm.chip.includes('224')" title="Automatically run 3-pass AES-128 mutual auth (0x1A 0x00) using Current NTAG 224 AES_KEY during Read, Write, Clone, Erase, and Single-Page Edit."><input type="checkbox" x-model="ntag22xForm.activeForReadWrite"> Use 224 AES_KEY on Read/Write</label>
+            <label class="row" title="Activate AUTH0 memory protection from the specified start page after writing the SUN NDEF template."><input type="checkbox" x-model="ntag22xForm.enableAuth0"> Enable AUTH0 Protection</label>
+            <span class="row" x-show="ntag22xForm.enableAuth0" style="gap:6px">
+              <span class="muted">Start Page:</span>
+              <input type="number" x-model.number="ntag22xForm.auth0Page" min="4" max="76" style="width:62px" class="mono" title="First page requiring authentication (4 = protect all user memory &amp; config).">
+              <label class="row" title="Set CFG_B1 bit 7 (PROT=1) to require authentication for reads as well as writes (leave unchecked so unauthenticated phones can tap the SUN URL freely!)."><input type="checkbox" x-model="ntag22xForm.protectRead"> Protect Reads (PROT=1)</label>
+            </span>
+          </div>
+
+          <div class="kv mono" :style="ntag22xComputedTemplate().ok ? 'font-size:11px;margin-bottom:8px;word-break:break-all' : 'font-size:11px;margin-bottom:8px;border-left:3px solid var(--red);color:var(--red)'" x-text="ntag22xTemplateSummary()" title="Live auto-calculated Type 2 TLV byte usage, MIRROR_PAGE, MIRROR_BYTE (CFG_B0 bits 4:3), CFG_0, and CFG_1 register bytes."></div>
+
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <button class="btn-sm btn-primary" @click="provisionNtag22xAction()" :disabled="!connected || busy || !ntag22xComputedTemplate().ok" title="Detect NTAG 223/224 DNA via GET_VERSION (0x60), authenticate if needed, optionally write reversed-byte AES keys, write the zero-placeholder NDEF TLV pages, and program CFG_0/CFG_1 (MIRROR_EN=1, NFC_CNT_EN=1).">Provision NTAG 22x SUN</button>
+            <button class="btn-sm" @click="disableNtag22xSunAction()" :disabled="!connected || busy" title="Clear CFG_B0 MIRROR_EN and MIRROR_PAGE on the tapped NTAG 223/224 DNA tag.">Disable SUN Mirror</button>
+            <button class="btn-sm" x-show="ntag22xForm.chip.includes('224')" @click="testNtag224AesAuthAction()" :disabled="!connected || busy" title="Run standalone 3-pass AES-128-CBC (IV=0) mutual authentication (0x1A 0x00 + 0xAF) against an NTAG 224 DNA tag using Current NTAG 224 AES_KEY.">Test 224 AES Auth (0x1A)</button>
+            <button class="btn-sm btn-blue" @click="generateNtag22xTestUrl()" :disabled="!ntag22xComputedTemplate().ok" title="Generate a real AES-128 SUN-CMAC signed test URL for this template using the simulated 7B UID, StatusDetect state, and an incrementing tap counter (no hardware required).">Generate Test SUN URL (+1)</button>
+            <button class="btn-sm" @click="ntag22xKeyWriteOpen = !ntag22xKeyWriteOpen" title="Toggle reversed-byte (K15..K00) key programming and permanent KEY_CFG lock controls (downloads mandatory local JSON key-backup receipt before writing)." x-text="ntag22xKeyWriteOpen ? 'Hide Key Programmer' : 'Program Keys / Lock'"></button>
+          </div>
+
+          <div class="kv mono" style="margin-top:6px;font-size:11.5px;border-left:3px solid var(--blue)" x-show="ntag22xAuthTestResult" title="Verified 3-pass AES-128 mutual authentication session details." x-text="ntag22xAuthTestResult ? ('NTAG 224 AES-128 Auth OK (' + ntag22xAuthTestResult.uid + ') · RndA=' + ntag22xAuthTestResult.rndAHex.slice(0, 12) + '… · RndB=' + ntag22xAuthTestResult.rndBHex.slice(0, 12) + '…') : ''"></div>
+
+          <div class="kv" style="margin-top:8px;border-left:3px solid var(--amber)" x-show="ntag22xKeyWriteOpen">
+            <div class="kv-label">Write-Only Key Pages (Auto-Reversed K15..K00) &amp; KEY_CFG Lock (Downloads Mandatory JSON Backup Receipt)</div>
+            <div class="grid2" style="gap:8px;margin-top:4px">
+              <div class="field" style="margin:0">
+                <label class="tip-label" title="Optional new 16-byte (32 hex) SUNCMAC_KEY written reversed across 4 pages (0x34..0x37 on 223, 0x44..0x47 on 224). Leave blank to keep existing key.">New SUNCMAC_KEY (32 hex, optional)</label>
+                <div class="row" style="gap:4px">
+                  <input type="text" x-model="ntag22xKeyWrite.newSunKeyHex" class="mono" placeholder="Leave blank to keep current" style="flex:1">
+                  <button type="button" class="btn-sm" @click="randomizeNtag22xKey('newSunKeyHex')" title="Generate a random 128-bit SUNCMAC_KEY via WebCrypto CSPRNG.">Random</button>
+                </div>
+              </div>
+              <div class="field" style="margin:0" x-show="ntag22xForm.chip.includes('224')">
+                <label class="tip-label" title="Optional new 16-byte (32 hex) NTAG 224 DNA AES_KEY written reversed across pages 0x40..0x43 and verified via 0x1A mutual auth before activating AUTH0.">New NTAG 224 AES_KEY (32 hex, optional)</label>
+                <div class="row" style="gap:4px">
+                  <input type="text" x-model="ntag22xKeyWrite.newAesKeyHex" class="mono" placeholder="Leave blank to keep current" style="flex:1">
+                  <button type="button" class="btn-sm" @click="randomizeNtag22xKey('newAesKeyHex')" title="Generate a random 128-bit NTAG 224 AES_KEY via WebCrypto CSPRNG.">Random</button>
+                </div>
+              </div>
+              <div class="field" style="margin:0" x-show="ntag22xForm.chip.includes('223')">
+                <label class="tip-label" title="Optional new 4-byte (8 hex) NTAG 223 DNA PWD and 2-byte (4 hex) PACK written to pages 0x30..0x31 and verified via PWD_AUTH (0x1B).">New NTAG 223 PWD (8 hex) &amp; PACK (4 hex)</label>
+                <div class="row" style="gap:4px">
+                  <input type="text" x-model="ntag22xKeyWrite.newPasswordHex" class="mono" placeholder="PWD (8 hex)" style="flex:1">
+                  <input type="text" x-model="ntag22xKeyWrite.newPackHex" class="mono" placeholder="PACK" style="width:68px">
+                  <button type="button" class="btn-sm" @click="randomizeNtag22xKey('newPasswordHex')" title="Generate a random 32-bit PWD.">Random</button>
+                </div>
+              </div>
+            </div>
+            <div class="row" style="gap:12px;margin-top:8px;font-size:12px;flex-wrap:wrap">
+              <label class="row" title="IRREVERSIBLE OTP BIT: Sets KEY_CFG/CMAC_CFG bit 7 (LOCK_SUNCMAC_KEY=1) after provisioning so SUNCMAC_KEY can never be overwritten again."><input type="checkbox" x-model="ntag22xKeyWrite.lockSunKey"> Permanently Lock SUNCMAC_KEY (OTP)</label>
+              <label class="row" x-show="ntag22xForm.chip.includes('224')" title="IRREVERSIBLE OTP BIT: Sets KEY_CFG bit 6 (LOCK_AES_KEY=1) after provisioning so AES_KEY can never be overwritten again."><input type="checkbox" x-model="ntag22xKeyWrite.lockAesKey"> Permanently Lock 224 AES_KEY (OTP)</label>
+            </div>
+          </div>
+
+          <div class="kv" style="margin-top:8px" x-show="ntag22xTestTap">
+            <div class="row" style="justify-content:space-between;align-items:center">
+              <span class="kv-label" x-text="ntag22xTestTap ? ('Generated ' + ntag22xTestTap.chip + ' Tap #' + ntag22xTestTap.counter + ' (UID ' + ntag22xTestTap.uid + ')') : ''"></span>
+              <div class="row" style="gap:4px">
+                <button class="btn-sm" @click="copyText(ntag22xTestTap.url)" title="Copy generated test SUN URL to clipboard.">Copy URL</button>
+                <button class="btn-sm btn-blue" @click="pipeNtag22xTestUrlToVerifier()" title="Send this generated test URL into the SUN-CMAC &amp; Replay Verifier below.">Verify Below</button>
+              </div>
+            </div>
+            <div class="mono" style="font-size:11.5px;margin-top:4px;word-break:break-all" x-text="ntag22xTestTap ? ntag22xTestTap.url : ''"></div>
+          </div>
+
+          <!-- Type 2 SUN-CMAC, StatusDetect & Monotonic Replay Verifier -->
+          <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
+            <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="font-size:12px;font-weight:700" class="tip-label" title="Verifies 38-byte (<14-hex UID>x<6-hex Counter>x<16-hex CMAC>) and 49-byte StatusDetect (<UID>x<Counter>x<10-char TT>x<CMAC>) SUN tokens against Active SUNCMAC_KEY above, decodes conductive/capacitive tamper telemetry, and blocks replayed counters per UID.">Type 2 SUN-CMAC, StatusDetect &amp; Replay Verifier</span>
+              <button class="btn-sm" style="font-size:11px;padding:2px 7px" @click="resetNtag22xReplayState()" title="Clear locally tracked per-UID last-seen counter values.">Reset Replay Window</button>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap">
+              <input type="text" x-model="ntag22xVerifyUrl" class="mono" style="flex:1;min-width:230px" placeholder="Paste tapped NTAG 223/224 DNA SUN URL or 38B/49B token..." title="Paste any full SUN URL tapped from an NTAG 223/224 DNA (or StatusDetect) tag or generated above.">
+              <button class="btn-sm btn-primary" @click="verifyNtag22xUrlAction()" :disabled="!ntag22xVerifyUrl.trim()" title="Verify 8-byte odd-truncated AES-128 SUN-CMAC, decode StatusDetect loop/capacitance telemetry, and check per-UID monotonic tap counter.">Verify SUN URL</button>
+            </div>
+            <div class="kv mono" style="margin-top:8px;font-size:11.5px" x-show="ntag22xVerifyResult" :style="ntag22xVerifyResult && ntag22xVerifyResult.cmacVerified && ntag22xVerifyResult.replayStatus !== 'replay_blocked' ? 'border-left:3px solid var(--green)' : 'border-left:3px solid var(--red)'">
+              <div x-text="ntag22xVerifyResult ? ('UID: ' + ntag22xVerifyResult.uid + '  |  Counter: ' + ntag22xVerifyResult.counter + ' (0x' + ntag22xVerifyResult.counterHex + ')  |  SUN-CMAC: ' + (ntag22xVerifyResult.cmacVerified ? 'VALID' : ('INVALID (expected ' + ntag22xVerifyResult.expectedCmacHex + ')'))) : ''"></div>
+              <div class="muted" style="margin-top:3px" x-text="ntag22xVerifyResult ? ('Replay Check: ' + (ntag22xVerifyResult.replayStatus === 'fresh_tap' ? ('FRESH TAP (prev=' + (ntag22xVerifyResult.previousCounter ?? 'none') + ')') : (ntag22xVerifyResult.replayStatus === 'replay_blocked' ? ('REPLAY BLOCKED (<= ' + ntag22xVerifyResult.previousCounter + ')') : ntag22xVerifyResult.replayStatus)) + (ntag22xVerifyResult.statusDetect && ntag22xVerifyResult.ttDecoded ? ('  |  StatusDetect: ' + ntag22xVerifyResult.ttDecoded.state) : '')) : ''"></div>
+            </div>
+          </div>
+
+          <!-- Live NTAG 22x SUN Tap Simulator -->
+          <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
+            <div style="font-size:12px;font-weight:700;margin-bottom:6px" class="tip-label" title="Simulates real NTAG 223/224 DNA (and StatusDetect) taps over the PN532 (or offline via Step Tap +1), automatically incrementing the 24-bit monotonic tap counter and recomputing the 8-byte AES-128 SUN-CMAC on every phone tap.">Live NTAG 22x SUN Tap Simulator (Auto-Increment &amp; Re-Sign Per Tap)</div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+              <div class="field" style="width:165px;margin:0">
+                <label class="tip-label" title="7-byte (14 hex char) simulated tag UID included in the mirrored ASCII URL and DynamicSUNData CMAC input.">Simulated 7B UID</label>
+                <input type="text" x-model="ntag22xSimForm.uidHex" class="mono" placeholder="043302218D3D00">
+              </div>
+              <div class="field" style="width:110px;margin:0">
+                <label class="tip-label" title="Next 24-bit monotonic tap counter value (0..16777215). Increments automatically after each phone tap or Step Tap (+1).">Tap Counter</label>
+                <input type="number" x-model.number="ntag22xSimForm.counter" min="0" max="16777215" class="mono">
+              </div>
+              <div class="field" style="width:235px;margin:0" x-show="ntag22xForm.chip.includes('StatusDetect')">
+                <label class="tip-label" title="10-character StatusDetect mirror telemetry (<Stored><Actual><TT3..TT0>) signed inside the 15-byte DynamicSUNData CMAC.">StatusDetect Telemetry</label>
+                <select x-model="ntag22xSimForm.ttPreset" class="mono">
+                  <option value="CC00000000">CC00000000 (Loop Intact / Closed)</option>
+                  <option value="OO00000000">OO00000000 (Loop Open / Tampered)</option>
+                  <option value="CO00000000">CO00000000 (Stored Closed, Live Open)</option>
+                  <option value="OC00000000">OC00000000 (Opened &amp; Resealed Latch)</option>
+                  <option value="CC7E004088">CC7E004088 (Capacitive ~4.36 pF)</option>
+                </select>
+              </div>
+              <button class="btn-sm" :class="ntag22xSimActive ? 'btn-danger' : 'btn-green'" @click="toggleNtag22xTapSimulator()" :disabled="(!connected && !ntag22xSimActive) || !ntag22xComputedTemplate().ok" title="Emulate an NDEF tag over the PN532, automatically incrementing the 24-bit counter and recomputing the real NTAG 223/224 DNA SUN-CMAC URL after each phone tap." x-text="ntag22xSimActive ? ('Stop SUN Simulator (Taps: ' + (emulation.tapCount || 0) + ')') : 'Start SUN Tap Simulator'"></button>
+              <button class="btn-sm" @click="stepNtag22xSimTap()" :disabled="!ntag22xComputedTemplate().ok" title="Advance the simulated 24-bit tap counter by +1 and compute the signed NTAG 22x SUN URL (works both during PN532 emulation and offline without hardware).">Step Tap (+1)</button>
+              <button class="btn-sm btn-blue" x-show="ntag22xSimLastTap" @click="ntag22xVerifyUrl = ntag22xSimLastTap.url; verifyNtag22xUrlAction()" title="Verify the current simulated tap URL in the Type 2 SUN-CMAC Verifier above.">Verify Sim Tap</button>
+            </div>
+            <div class="kv mono" style="margin-top:6px;font-size:11px;word-break:break-all" x-show="ntag22xSimLastTap" x-text="ntag22xSimLastTap ? ('Active Tap #' + ntag22xSimLastTap.counter + ': ' + ntag22xSimLastTap.url) : ''"></div>
+          </div>
         </div>
-        <button class="btn-primary" @click="applyMirrorAndCounter()" :disabled="!connected || busy" title="Write CFG0 and ACCESS mirror/counter configuration bytes to the tapped NTAG21x tag.">Apply Mirror &amp; Counter Config</button>
       </div>
     </div>
 
@@ -1477,36 +1798,146 @@
       </div>
     </div>
 
-    <!-- 13. NTAG 424 DNA SUN Verifier & SDM ChangeFileSettings (0x5F) -->
+    <!-- 13. NTAG 424 DNA Provisioner, SUN Verifier & Tap Simulator -->
     <div class="lab-card">
       <div class="lab-head" @click="toggleCloneCard('clone_ntag424')" :aria-expanded="Boolean(cloneCardsOpen['clone_ntag424'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">13. NTAG 424 DNA SUN Verifier &amp; SDM <code>ChangeFileSettings (0x5F)</code></span>
-          <span class="lab-head-sub">Decrypt SUN PICCData + verify truncated AES-CMAC locally, and configure File 02 SDM mirroring (0x5F)</span>
+          <span class="lab-head-title">
+            <span>13. NTAG 424 DNA Provisioner, SUN Verifier &amp; Tap Simulator</span>
+            <span class="pill pill-green" x-show="ntag424SimActive" title="Live Type 4 SUN Tap Simulator is running on the connected PN532.">Simulating</span>
+          </span>
+          <span class="lab-head-sub">Zero-math SUN URL template &amp; EV2 SDM provisioner (<code>0x71</code>/<code>0x8D</code>/<code>0x5F</code>), test URL &amp; replay verifier, and live Type 4 SUN tap simulator</span>
         </div>
         <span class="lab-toggle" x-text="cloneCardsOpen['clone_ntag424'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="cloneCardsOpen['clone_ntag424']">
-        <div class="grid2" style="gap:8px">
-          <div class="field"><label class="tip-label" title="16-byte (32 hex char) encrypted PICCData mirrored in the NTAG 424 DNA SUN URL query parameter (e.g. picc_data=...).">PICCData Hex (32 hex)</label><input type="text" x-model="sunForm.piccDataHex" class="mono" placeholder="From SUN URL param"></div>
-          <div class="field"><label class="tip-label" title="Optional 8-byte (16 hex char) truncated AES-CMAC from the SUN URL (e.g. cmac=...).">CMAC Hex (16 hex, opt.)</label><input type="text" x-model="sunForm.cmacHex" class="mono" placeholder="8-byte truncated CMAC"></div>
-          <div class="field"><label class="tip-label" title="16-byte (32 hex char) SDM MetaRead Encryption Key used to decrypt PICCData via AES-128-CBC (IV=0).">SDM Enc Key (32 hex)</label><input type="text" x-model="sunForm.sdmEncKeyHex" class="mono"></div>
-          <div class="field"><label class="tip-label" title="16-byte (32 hex char) SDM FileRead MAC Key used to derive SesSDMFileReadMACKey and verify the 8-byte truncated CMAC.">SDM MAC Key (32 hex)</label><input type="text" x-model="sunForm.sdmMacKeyHex" class="mono"></div>
-        </div>
-        <button class="btn-sm btn-primary" @click="verifySunLocally()" title="Locally decrypt PICCData to extract UID + 24-bit tap counter and verify the truncated AES-CMAC.">Decrypt PICCData &amp; Verify CMAC</button>
-        <div class="kv mono" style="margin-top:8px;font-size:11.5px" x-show="sunResult" x-text="sunResult ? ('UID: ' + sunResult.uid + ' · Counter: ' + sunResult.counter + ' · Tag: ' + sunResult.piccDataTag + (sunResult.cmacVerified !== null ? (' · CMAC: ' + (sunResult.cmacVerified ? 'VALID' : 'INVALID (exp ' + sunResult.expectedCmacHex + ')')) : '')) : ''"></div>
-
-        <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
-          <div style="font-size:12px;font-weight:700;margin-bottom:6px">Configure NTAG 424 DNA File 02 SDM (ChangeFileSettings 0x5F)</div>
-          <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:6px;font-size:11.5px">
-            <label class="row" title="Set SDMOptions bit 7 (UID=1) to mirror the 7-byte card UID into PICCData on every tap."><input type="checkbox" x-model="sdmCfgForm.uidMirror"> UID Mirror</label>
-            <label class="row" title="Set SDMOptions bit 6 (SDMReadCtr=1) to mirror the 3-byte monotonic tap counter into PICCData on every tap."><input type="checkbox" x-model="sdmCfgForm.ctrMirror"> Counter Mirror</label>
-            <input type="text" x-model="sdmCfgForm.accessHex" class="mono" style="width:68px" title="2-byte File 02 Access Rights (e.g. E0EE).">
-            <input type="number" x-model.number="sdmCfgForm.piccDataOffset" min="0" max="256" style="width:68px" title="PICCDataOffset in NDEF file (bytes).">
-            <input type="number" x-model.number="sdmCfgForm.sdmMacOffset" min="0" max="256" style="width:68px" title="SDMMACOffset in NDEF file (bytes).">
+        <!-- Sub-panel 1: Zero-Math SUN URL Template, Auto-Offset Provisioner & Test URL Generator -->
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px">1. Zero-Math SUN URL Template, Auto-Offset Provisioner &amp; Test URL Generator</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px;align-items:flex-end">
+          <div class="field" style="flex:2;min-width:240px;margin:0">
+            <label class="tip-label" title="Enter your Universal Link or App Link with {PICC} (32-hex AES-128 encrypted UID + 24-bit tap counter) and {CMAC} (16-hex truncated AES-CMAC), or {UID} (14-hex) + {CTR} (6-hex) + {CMAC} in plain-mirror mode. Exact File 02 byte offsets are computed automatically after NDEF URI prefix compression.">SUN URL Template (<code>{PICC}</code> + <code>{CMAC}</code> or <code>{UID}</code>/<code>{CTR}</code>)</label>
+            <input type="text" x-model="ntag424Form.urlTemplate" class="mono" placeholder="https://example.com/tap?p={PICC}&c={CMAC}">
           </div>
-          <div class="kv mono muted" style="font-size:11px;margin-bottom:6px;word-break:break-all" x-text="'0x5F Payload: ' + sdmPreviewHex()"></div>
-          <button class="btn-sm btn-danger" @click="applyNtag424Sdm()" :disabled="!connected || busy" title="Authenticate with the DESFire AES key in card #12 and send NTAG 424 DNA ChangeFileSettings (0x5F) for File 02.">Write NTAG 424 SDM Settings (0x5F)</button>
+          <div class="field" style="width:255px;margin:0">
+            <label class="tip-label" title="Choose File 02 Write protection (00E0 locks NDEF writes to Key #0 for production anti-cloning; E0EE leaves NDEF writes open for testing) and Encrypted PICCData vs Plain UID+Counter mirroring.">Write Policy &amp; Mirror Mode</label>
+            <select x-model="ntag424Form.preset" @change="onNtag424PresetChange()">
+              <option value="locked_enc">00E0 Locked Write · Encrypted {PICC}</option>
+              <option value="open_enc">E0EE Open Write · Encrypted {PICC}</option>
+              <option value="locked_plain">00E0 Locked Write · Plain {UID}+{CTR}</option>
+              <option value="open_plain">E0EE Open Write · Plain {UID}+{CTR}</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid2" style="gap:8px;margin-bottom:8px">
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="16-byte (32 hex char) NTAG 424 DNA Application Key #0 used for AuthenticateEV2First (0x71) when writing File 02 or updating ChangeFileSettings (0x5F). Factory default is 32 zeros; also used automatically by the Write tab on 00E0 write-locked NTAG 424 DNA cards.">App Key #0 (EV2 Auth / Change, 32 hex)</label>
+            <input type="text" x-model="ntag424Form.authKeyHex" class="mono" placeholder="00000000000000000000000000000000">
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="Selects SDMMACInputOffset inside File 02: Dynamic Span authenticates from the start of {PICC}/{UID} up to {CMAC}; Empty SV2-Only sets SDMMACInputOffset == SDMMACOffset (AN12196 Section 5.9); URI Body authenticates the entire URI string after https:// up to {CMAC}.">CMAC Input Span (<code>SDMMACInputOffset</code>)</label>
+            <select x-model="ntag424Form.macInputScope">
+              <option value="dynamic_span">Dynamic Span ({PICC}/{UID}..{CMAC})</option>
+              <option value="empty_sv2" :disabled="Number(ntag424Form.sdmMetaReadKeyNo) === 14">Empty Input (SV2-Only, AN12196 §5.9)</option>
+              <option value="uri_body">Full URI Body (after https://..{CMAC})</option>
+            </select>
+          </div>
+          <div class="field" style="margin:0" x-show="Number(ntag424Form.sdmMetaReadKeyNo) !== 14">
+            <label class="tip-label" title="16-byte (32 hex char) AES-128 SDM MetaRead key and card key slot (0-4) used to encrypt/decrypt 16-byte PICCData (AES-128-CBC, IV=0).">SDM MetaRead Enc Key (32 hex) &amp; Key #</label>
+            <div class="row" style="gap:6px">
+              <input type="text" x-model="ntag424Form.sdmEncKeyHex" class="mono" style="flex:1">
+              <select x-model.number="ntag424Form.sdmMetaReadKeyNo" class="mono" style="width:74px" title="Card Key slot (0-4) assigned to SDMMetaRead.">
+                <option :value="0">K0</option><option :value="1">K1</option><option :value="2">K2</option><option :value="3">K3</option><option :value="4">K4</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="margin:0">
+            <label class="tip-label" title="16-byte (32 hex char) AES-128 SDM FileRead MAC key and card key slot (0-4) used to derive SesSDMFileReadMACKey (SV2 = 3CC300010080 || UID || Ctr) and compute the 8-byte odd-indexed CMAC.">SDM FileRead MAC Key (32 hex) &amp; Key #</label>
+            <div class="row" style="gap:6px">
+              <input type="text" x-model="ntag424Form.sdmMacKeyHex" class="mono" style="flex:1">
+              <select x-model.number="ntag424Form.sdmFileReadKeyNo" class="mono" style="width:74px" title="Card Key slot (0-4) assigned to SDMFileRead MAC.">
+                <option :value="0">K0</option><option :value="1">K1</option><option :value="2">K2</option><option :value="3">K3</option><option :value="4">K4</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="kv mono" :style="ntag424ComputedTemplate().ok ? 'font-size:11px;margin-bottom:8px;word-break:break-all' : 'font-size:11px;margin-bottom:8px;border-left:3px solid var(--red);color:var(--red)'" x-text="ntag424TemplateSummary()" title="Live auto-calculated File 02 byte size, SDM offsets, and ChangeFileSettings (0x5F) command data."></div>
+
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <button class="btn-sm btn-primary" @click="provisionNtag424Action()" :disabled="!connected || busy || !ntag424ComputedTemplate().ok" title="Select NDEF DF (D2760000850101), write the zero-placeholder NDEF URL to File 02 (0x8D), authenticate via AuthenticateEV2First (0x71), send CommMode.Full encrypted ChangeFileSettings (0x5F), and verify File 02 SDM settings.">Provision NTAG 424 DNA</button>
+          <button class="btn-sm" @click="disableNtag424SdmAction()" :disabled="!connected || busy" title="Authenticate with App Key #0 via AuthenticateEV2First (0x71) and disable SDM mirroring on File 02 (restoring E0EE plain NDEF mode).">Disable SDM</button>
+          <button class="btn-sm btn-blue" @click="generateNtag424TestUrl()" :disabled="!ntag424ComputedTemplate().ok" title="Generate a real AES-128 encrypted + CMAC'd test SUN URL for this template using the simulated 7B UID and an incrementing tap counter (no hardware required).">Generate Test SUN URL (+1)</button>
+          <button class="btn-sm" @click="ntag424KeyRotOpen = !ntag424KeyRotOpen" title="Toggle EV2 CommMode.Full ChangeKey (0xC4) panel to rotate Application Keys 0..4 with mandatory JSON key-backup receipt download." x-text="ntag424KeyRotOpen ? 'Hide Key Rotation' : 'Rotate Key (0xC4)'"></button>
+          <button class="btn-sm" @click="readNtag424RealUidAction()" :disabled="!connected || busy" title="Authenticate with App Key #0 via AuthenticateEV2First (0x71) and execute CommMode.Full GetCardUID (0x51) to decrypt the real 7-byte factory UID (even on Random-ID 08xxxxxx privacy cards) and load it into the simulator.">Read Real UID (0x51)</button>
+        </div>
+        <div class="kv mono" style="margin-top:6px;font-size:11.5px;border-left:3px solid var(--blue)" x-show="ntag424RealUidResult" title="Decrypted 7-byte factory UID returned by EV2 CommMode.Full GetCardUID (0x51)." x-text="ntag424RealUidResult ? ('GetCardUID (0x51) Real 7B UID: ' + ntag424RealUidResult.uid + '  (ISO Anti-Collision UID: ' + ntag424RealUidResult.isoUid + ')') : ''"></div>
+
+        <div class="kv" style="margin-top:8px" x-show="ntag424TestTap">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="kv-label" x-text="ntag424TestTap ? ('Generated Test Tap #' + ntag424TestTap.counter + ' (UID ' + ntag424TestTap.uid + ')') : ''"></span>
+            <div class="row" style="gap:6px">
+              <button class="btn-sm" @click="copyText(ntag424TestTap.url)" title="Copy generated test SUN URL to clipboard.">Copy URL</button>
+              <button class="btn-sm btn-blue" @click="pipeTestUrlToVerifier()" title="Load this generated test SUN URL into the Verifier below and run cryptographic + replay verification.">Verify Below</button>
+            </div>
+          </div>
+          <div class="mono" style="font-size:11.5px;margin-top:4px;word-break:break-all" x-text="ntag424TestTap ? ntag424TestTap.url : ''"></div>
+        </div>
+
+        <!-- Optional Collapsible EV2 ChangeKey (0xC4) Bar -->
+        <div class="kv" style="margin-top:8px;border-left:3px solid var(--amber)" x-show="ntag424KeyRotOpen">
+          <div class="kv-label" style="margin-bottom:6px">EV2 Application Key Rotation (<code>ChangeKey 0xC4</code> · Auto-Downloads Backup JSON Receipt)</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="width:76px;margin:0"><label class="tip-label" title="Target Application Key slot (0-4) to rotate. Requires valid App Key #0 above.">Key #</label><select x-model.number="ntag424KeyRot.keyNo" class="mono"><option :value="0">K0</option><option :value="1">K1</option><option :value="2">K2</option><option :value="3">K3</option><option :value="4">K4</option></select></div>
+            <div class="field" style="flex:1;min-width:170px;margin:0" x-show="Number(ntag424KeyRot.keyNo) !== 0"><label class="tip-label" title="Current 16-byte (32 hex) value of Key #1..#4 (required by NXP Case 1 OldKey XOR NewKey + JAMCRC32).">Current Key #<span x-text="ntag424KeyRot.keyNo"></span> (32 hex)</label><input type="text" x-model="ntag424KeyRot.oldKeyHex" class="mono"></div>
+            <div class="field" style="flex:1;min-width:190px;margin:0"><label class="tip-label" title="New 16-byte (32 hex) AES-128 key to program into the selected key slot.">New Key (32 hex)</label><input type="text" x-model="ntag424KeyRot.newKeyHex" class="mono" placeholder="32 hex chars"></div>
+            <button class="btn-sm" @click="randomizeNtag424NewKey()" title="Generate a cryptographically random 16-byte AES-128 key via Web Crypto CSPRNG.">Random</button>
+            <button class="btn-sm btn-danger" @click="rotateNtag424KeyAction()" :disabled="!connected || busy" title="Download a local JSON key backup receipt, authenticate with App Key #0 via AuthenticateEV2First (0x71), and execute EV2 CommMode.Full ChangeKey (0xC4).">Backup &amp; Rotate (0xC4)</button>
+          </div>
+        </div>
+
+        <!-- Sub-panel 2: SUN URL & Replay Verifier -->
+        <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+            <span style="font-size:12px;font-weight:700">2. SUN URL, Cryptogram &amp; Monotonic Replay Verifier</span>
+            <button class="btn-sm" style="font-size:11px;padding:2px 7px" @click="ntag424RawVerifyOpen = !ntag424RawVerifyOpen" title="Toggle manual raw PICCData / CMAC hex fields for verifying raw parameters without a URL." x-text="ntag424RawVerifyOpen ? 'Hide Raw Hex' : 'Raw Hex Fields'"></button>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <input type="text" x-model="ntag424VerifyUrl" class="mono" style="flex:1;min-width:230px" placeholder="Paste tapped SUN URL (https://example.com/tap?p=...&c=...)" title="Paste any full SUN URL tapped from an NTAG 424 DNA tag or generated above. Field532 automatically extracts PICCData (or plain UID/Ctr), CMAC, and MAC input span, verifies AES-128 + SV2 CMAC using the SDM keys above, and checks monotonic replay state.">
+            <button class="btn-sm btn-primary" @click="verifyNtag424UrlAction()" :disabled="!ntag424VerifyUrl.trim()" title="Decrypt PICCData, verify 8-byte truncated AES-CMAC, and check per-UID monotonic tap counter against replay.">Verify SUN URL</button>
+            <button class="btn-sm" @click="resetNtag424ReplayState()" title="Reset locally tracked last-seen SDMReadCtr values per UID.">Reset Replay Window</button>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px" x-show="ntag424RawVerifyOpen">
+            <input type="text" x-model="sunForm.piccDataHex" class="mono" style="flex:1;min-width:160px" placeholder="Raw PICCData (32 hex)" title="16-byte (32 hex) encrypted PICCData.">
+            <input type="text" x-model="sunForm.cmacHex" class="mono" style="width:155px" placeholder="CMAC (16 hex)" title="8-byte (16 hex) truncated AES-CMAC.">
+            <input type="text" x-model="sunForm.macInputAscii" class="mono" style="width:155px" placeholder="MAC Input ASCII (opt.)" title="Exact ASCII substring authenticated by SDMMAC (leave empty when SDMMACInputOffset == SDMMACOffset).">
+            <button class="btn-sm btn-blue" @click="verifySunLocally()" title="Verify raw PICCData + CMAC hex fields directly.">Verify Raw Hex</button>
+          </div>
+          <div class="kv mono" style="margin-top:8px;font-size:11.5px" x-show="sunResult">
+            <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <span x-text="sunResult ? ('UID: ' + sunResult.uid + ' · Counter: ' + sunResult.counter + ' · Tag: ' + sunResult.piccDataTag + (sunResult.cmacVerified !== null ? (' · CMAC: ' + (sunResult.cmacVerified ? 'VALID' : ('INVALID (exp ' + sunResult.expectedCmacHex + ')'))) : '') + (sunResult.matchedScope && sunResult.matchedScope !== 'none' ? (' · Span: ' + sunResult.matchedScope) : '')) : ''"></span>
+              <span class="pill" x-show="sunResult && sunResult.replayStatus && sunResult.replayStatus !== 'untracked'" :class="sunResult && sunResult.replayStatus === 'fresh_tap' ? 'pill-green' : 'pill-red'" title="Simulates backend monotonic replay protection (accepts only when CMAC is valid and SDMReadCtr > last accepted counter for this UID)." x-text="sunResult ? (sunResult.replayStatus === 'fresh_tap' ? ('FRESH TAP (prev=' + (sunResult.previousCounter ?? 'none') + ')') : (sunResult.replayStatus === 'replay_blocked' ? ('REPLAY BLOCKED (<= ' + sunResult.previousCounter + ')') : 'INVALID MAC')) : ''"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Sub-panel 3: Live SUN Tap Simulator (PN532 Type 4 Emulation) -->
+        <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">3. Live SUN Tap Simulator (Type 4 Emulation · Auto-Increments Counter &amp; Re-Encrypts Each Tap)</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
+            <div class="field" style="width:170px;margin:0">
+              <label class="tip-label" title="7-byte (14 hex char) simulated NTAG 424 DNA UID embedded inside encrypted PICCData and SV2 CMAC derivation.">Sim 7B UID (14 hex)</label>
+              <input type="text" x-model="ntag424SimForm.uidHex" class="mono" placeholder="04112233445566">
+            </div>
+            <div class="field" style="width:105px;margin:0">
+              <label class="tip-label" title="24-bit monotonic SDMReadCtr value served on the current/next simulated tap; increments automatically after each phone tap.">Next Counter</label>
+              <input type="number" x-model.number="ntag424SimForm.counter" min="0" max="16777215" class="mono">
+            </div>
+            <button class="btn-sm" :class="ntag424SimActive ? 'btn-danger' : 'btn-green'" @click="toggleNtag424TapSimulator()" :disabled="(!connected && !ntag424SimActive) || !ntag424ComputedTemplate().ok" title="Emulate an NTAG 424 DNA Type 4 tag over the PN532, automatically incrementing SDMReadCtr and re-encrypting PICCData + CMAC after each phone tap." x-text="ntag424SimActive ? ('Stop SUN Simulator (Taps: ' + (emulation.tapCount || 0) + ')') : 'Start SUN Tap Simulator'"></button>
+            <button class="btn-sm" @click="stepNtag424SimTap()" :disabled="!ntag424ComputedTemplate().ok" title="Advance the simulated tap counter by +1 and compute the live encrypted SUN URL (works both during PN532 emulation and offline without hardware).">Step Tap (+1)</button>
+            <button class="btn-sm btn-blue" x-show="ntag424SimLastTap" @click="ntag424VerifyUrl = ntag424SimLastTap.url; verifyNtag424UrlAction()" title="Verify the current simulated tap URL in the SUN Verifier above.">Verify Sim Tap</button>
+          </div>
+          <div class="kv mono" style="margin-top:6px;font-size:11px;word-break:break-all" x-show="ntag424SimLastTap" x-text="ntag424SimLastTap ? ('Active Tap #' + ntag424SimLastTap.counter + ': ' + ntag424SimLastTap.url) : ''"></div>
         </div>
       </div>
     </div>
@@ -2686,23 +3117,23 @@
       </div>
     </div>
 
-      <!-- 15. NTAG 213 TT Tag Tamper Loop Inspector -->
+      <!-- 15. NTAG 213 TT & NTAG 22x StatusDetect Tamper Sensor (0xA4) -->
       <div class="lab-card">
       <div class="lab-head" @click="toggleLab('lab9')" :aria-expanded="Boolean(labsOpen['lab9'])">
         <div class="lab-head-main">
-          <span class="lab-head-title">15. NTAG 213 TT Tag Tamper Loop (<code>0xA4</code>)</span>
-          <span class="lab-head-sub">Physical tamper-loop continuity reader (READ_TT_STATUS 0xA4)</span>
+          <span class="lab-head-title">15. NTAG 213 TT &amp; NTAG 22x StatusDetect Tamper Sensor (<code>0xA4</code>)</span>
+          <span class="lab-head-sub">Conductive tamper-loop &amp; capacitive (pF) seal reader (READ_TT_STATUS 0xA4)</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab9'] ? '−' : '+'"></span>
       </div>
       <div class="lab-body" x-show="labsOpen['lab9']">
-        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sends NXP <code>READ_TT_STATUS (0xA4)</code> to verify the physical tamper-loop continuity bit on <b>NTAG 213 TT</b> anti-tamper seals (factory-closed intact loop vs opened/broken seal).</p>
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Sends NXP <code>READ_TT_STATUS (0xA4 0x00)</code> to inspect physical tamper-loop continuity on <b>NTAG 213 TT</b> seals and 5-byte conductive (RTT) / capacitive (CTT in pF) stored + live tamper state on <b>NTAG 223/224 DNA StatusDetect</b> tags.</p>
         <div class="row" style="margin-bottom:8px">
-          <button class="btn-sm btn-primary" @click="checkTagTamper()" :disabled="!connected || busy" title="Send NXP READ_TT_STATUS (0xA4 0x00) to inspect the physical tamper-loop state on an NTAG 213 TT tag.">Check Tamper Loop</button>
+          <button class="btn-sm btn-primary" @click="checkTagTamper()" :disabled="!connected || busy" title="Send NXP READ_TT_STATUS (0xA4 0x00) to inspect the physical conductive loop or capacitive StatusDetect state on NTAG 213 TT and NTAG 223/224 DNA StatusDetect tags.">Check Tamper / StatusDetect</button>
         </div>
         <div class="kv mono" style="font-size:12px" x-show="tamperResult">
           <span class="pill" :class="tamperResult && tamperResult.intact ? 'pill-green' : 'pill-red'" x-text="tamperResult ? tamperResult.state : ''"></span>
-          <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + tamperResult.uid + ' · Raw: ' + tamperResult.rawHex) : ''"></span>
+          <span style="margin-left:8px" x-text="tamperResult ? ('UID: ' + (tamperResult.uid || (lastTag ? lastTag.uid : '-')) + ' · Raw: ' + tamperResult.rawHex + (tamperResult.mirrorAscii ? (' · Mirror: ' + tamperResult.mirrorAscii) : '')) : ''"></span>
         </div>
       </div>
     </div>

@@ -10,6 +10,7 @@
 
 import { fmtHex, fmtHexCompact, parseHex, concatBytes, sleep, MIFARE_CMD_READ, MIFARE_CMD_UL_WRITE } from './constants.js';
 import { PN532Error } from './pn532.js';
+import { identifyNtag22xFromVersion, decodeNtag22xTtStatus } from './ntag22x.js';
 import { CIU_RF_CFG, getRfGain, setRfGain } from './ciuhacks.js';
 
 export const CIU_STATUS1 = 0x6307;
@@ -453,19 +454,43 @@ export async function benchmarkRfCoupling(drv, { trials = 12, sweepGains = false
 
 export async function readTagTamperStatus(drv) {
   const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
-  if (!targets.length) throw new PN532Error('No NTAG 213 TT tag detected');
+  if (!targets.length) throw new PN532Error('No NTAG 213 TT or NTAG 22x DNA StatusDetect tag detected');
   const t = targets[0];
-  // NXP NTAG 213 TT READ_TT_STATUS: [0xA4, 0x00] -> returns 5 bytes (4B status/message + 1B live loop state: 0x00=closed/intact, 0x01=open/broken)
+  let ntag22xChip = null;
+  try {
+    const gv = await drv.inDataExchange(t.tg, new Uint8Array([0x60]), 600);
+    if (gv.status === 0 && gv.data.length >= 8) {
+      ntag22xChip = identifyNtag22xFromVersion(gv.data);
+    }
+  } catch {}
+
   const r = await drv.inDataExchange(t.tg, new Uint8Array([0xA4, 0x00]), 1200);
   if (r.status !== 0 || r.data.length < 1) {
-    throw new PN532Error('Tag did not respond to READ_TT_STATUS (0xA4) - is this an NTAG 213 TT?');
+    throw new PN532Error('Tag did not respond to READ_TT_STATUS (0xA4) - requires NTAG 213 TT or NTAG 223/224 DNA StatusDetect');
   }
+
+  // NTAG 223/224 DNA StatusDetect returns 5 bytes [TT0, TT1, TT2, TT3, TTS] where TTS nibbles are 0x3 (Closed), 0xF (Open), 0x9 (Invalid), 0x0 (Masked)
   const liveByte = r.data[r.data.length - 1];
+  const looksLike22xTts = r.data.length >= 5 && (ntag22xChip || [0x33, 0x3F, 0xF3, 0xFF, 0x39, 0xF9, 0x30, 0x03, 0xF0, 0x0F].includes(liveByte));
+  if (looksLike22xTts) {
+    const sd = decodeNtag22xTtStatus(r.data.slice(0, 5));
+    return {
+      uid: fmtHex(t.uid),
+      chip: ntag22xChip || 'NTAG 22x DNA StatusDetect',
+      intact: sd.intact,
+      state: `${ntag22xChip || 'NTAG 22x StatusDetect'} (${sd.modeLabel}): ${sd.state}`,
+      rawHex: sd.rawHex,
+      statusDetect: sd,
+    };
+  }
+
+  // Legacy NTAG 213 TT: 4B custom message + 1B live loop state (0x00=closed/intact, 0x01=open/broken)
   const intact = liveByte === 0x00;
   return {
     uid: fmtHex(t.uid),
+    chip: 'NTAG 213 TT',
     intact,
-    state: intact ? 'INTACT (Loop Closed / Sealed)' : 'TAMPERED (Loop Open / Broken)',
+    state: intact ? 'NTAG 213 TT: INTACT (Loop Closed / Sealed)' : 'NTAG 213 TT: TAMPERED (Loop Open / Broken)',
     rawHex: fmtHex(r.data),
   };
 }

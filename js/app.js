@@ -18,9 +18,12 @@ const keyVault = createKeyVault();
 let activeBundleBytes = null;
 import { CardEmulator } from './emulator.js';
 import { ReaderHoneypot, formatHoneypotReport } from './reader_honeypot.js';
-import { describeType2Byte, describeMifareClassicByte, describeType2PageRole, describeMifareBlockRole } from './memdocs.js';
+import {
+  describeType2Byte, describeMifareClassicByte, describeType2PageRole, describeMifareBlockRole,
+  getActiveType2MirrorLayout, buildStructuredMemorySections, describeStructuredMemoryByte,
+} from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
-import { RECORD_DOCS, COMMON_FIELD_DOCS, TNF_DOCS, TAG_FAMILY_DOCS } from './ndefdocs.js';
+import { RECORD_DOCS, COMMON_FIELD_DOCS, TNF_DOCS, TAG_FAMILY_DOCS, CHIP_DOCS } from './ndefdocs.js';
 import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
@@ -30,7 +33,14 @@ import {
   MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
   MIFARE_TIER4_KEY_COUNT,
 } from './mifare_tools.js';
-import { verifyNtag424Sun, buildNtag424SdmSettings } from './desfire.js';
+import {
+  verifyNtag424Sun, verifyNtag424SunUrl, buildNtag424SdmSettings, buildNtag424SunTemplate,
+  generateNtag424SunTap, NTAG424_ZERO_KEY_HEX,
+} from './desfire.js';
+import {
+  NTAG22X_ZERO_KEY_HEX, NTAG22X_CHIPS, isNtag22xChip,
+  buildNtag22xSunTemplate, generateNtag22xSunTap, verifyNtag22xSunUrl,
+} from './ntag22x.js';
 import { deriveBacKeysFromMrz, authenticateEPassportBac } from './security_cards.js';
 import { SEQUENCER_PRESETS, runProtocolSequence, NDEF_BOUNDARY_VECTORS, buildNdefBoundaryVector } from './sequencer.js';
 import { runTimingProfiler, runRfShmooPlot, samplePerimeterStatus, exportPerimeterEvents } from './rf_profiler.js';
@@ -131,12 +141,17 @@ window.pn532App = function () {
     expandedRecords: {},
     inspected: null,
     inspectPinned: false,
+    inspectActiveKey: '',
+    _structuredCacheKey: '',
+    _structuredCacheSections: [],
     editPageNum: null,
     editPageHex: '',
 
     // Write tab
     writeRecords: [],
     writePassword: '',
+    writeShow224Key: false,
+    writeShow424Key: false,
     writeVerify: true,
     writePrependLockTlv: false,
     writeLockTlvMode: 'auto', // 'auto' | 'A0 0C 34' | '88 0A 66' | 'E8 0E 66' | '90 0A 34' | 'A0 10 44' | 'custom'
@@ -203,7 +218,45 @@ window.pn532App = function () {
     erasePassword: '',
     eraseFormat: true,
     pwdForm: { password: '', pack: '0000', auth0: 4, authLimit: 0, protectRead: false, currentPassword: '' },
+    mirrorCardMode: 'ntag21x', // 'ntag21x' | 'ntag22x'
     mirrorForm: { mirrorConf: 0, mirrorByte: 0, mirrorPage: 4, counterEn: false, counterPwdProt: false, strongMod: false, passwordHex: '' },
+    ntag22xChips: NTAG22X_CHIPS,
+    ntag22xForm: {
+      chip: 'NTAG 224 DNA',
+      urlTemplate: 'https://example.com/tap?m={UID}x{CTR}x{CMAC}',
+      prependLockTlv: false,
+      sunKeyHex: NTAG22X_ZERO_KEY_HEX,
+      aesKeyHex: NTAG22X_ZERO_KEY_HEX,
+      activeForReadWrite: false,
+      passwordHex: '',
+      enableAuth0: false,
+      auth0Page: 4,
+      protectRead: false,
+      authLim: 0,
+      storeTtStatus: false,
+    },
+    ntag22xKeyWriteOpen: false,
+    ntag22xKeyWrite: {
+      newSunKeyHex: '',
+      newAesKeyHex: '',
+      newPasswordHex: '',
+      newPackHex: '0000',
+      lockSunKey: false,
+      lockAesKey: false,
+    },
+    ntag22xAuthTestResult: null,
+    ntag22xTestCounter: 1,
+    ntag22xTestTap: null,
+    ntag22xVerifyUrl: '',
+    ntag22xVerifyResult: null,
+    ntag22xReplayMap: {},
+    ntag22xSimForm: {
+      uidHex: '043302218D3D00',
+      counter: 1,
+      ttPreset: 'CC00000000',
+    },
+    ntag22xSimActive: false,
+    ntag22xSimLastTap: null,
     customKeys: [],
     newCustomKey: '',
     vbForm: { block: 4, value: 100, backupAddr: 4, delta: 10, keyHex: 'FFFFFFFFFFFF', keyType: 'A' },
@@ -219,8 +272,38 @@ window.pn532App = function () {
     i2cSector: 0,
     dfForm: { aidHex: '000000', keyNo: 0, keyHex: '00000000000000000000000000000000', fileId: 0, offset: 0, length: 32, dataHex: '' },
     dfResult: '',
-    sunForm: { piccDataHex: '', cmacHex: '', sdmEncKeyHex: '00000000000000000000000000000000', sdmMacKeyHex: '00000000000000000000000000000000', macInputAscii: '' },
+    sunForm: { piccDataHex: '', cmacHex: '', sdmEncKeyHex: NTAG424_ZERO_KEY_HEX, sdmMacKeyHex: NTAG424_ZERO_KEY_HEX, macInputAscii: '' },
     sunResult: null,
+    ntag424Form: {
+      urlTemplate: 'https://example.com/tap?p={PICC}&c={CMAC}',
+      preset: 'locked_enc', // 'locked_enc' | 'open_enc' | 'locked_plain' | 'open_plain'
+      accessHex: '00E0',
+      authKeyHex: NTAG424_ZERO_KEY_HEX,
+      sdmMetaReadKeyNo: 0,
+      sdmEncKeyHex: NTAG424_ZERO_KEY_HEX,
+      sdmFileReadKeyNo: 0,
+      sdmMacKeyHex: NTAG424_ZERO_KEY_HEX,
+      macInputScope: 'dynamic_span', // 'dynamic_span' | 'empty_sv2' | 'uri_body'
+    },
+    ntag424KeyRotOpen: false,
+    ntag424KeyRot: {
+      keyNo: 0,
+      oldKeyHex: NTAG424_ZERO_KEY_HEX,
+      newKeyHex: '',
+      keyVersion: 1,
+    },
+    ntag424TestCounter: 1,
+    ntag424TestTap: null,
+    ntag424RealUidResult: null,
+    ntag424VerifyUrl: '',
+    ntag424RawVerifyOpen: false,
+    ntag424ReplayMap: {},
+    ntag424SimForm: {
+      uidHex: '04112233445566',
+      counter: 1,
+    },
+    ntag424SimActive: false,
+    ntag424SimLastTap: null,
     lockArmed: false,
     lockPhrase: '',
     lockPreview: null,
@@ -796,6 +879,8 @@ window.pn532App = function () {
       this.timingAbort = true;
       this.shmooAbort = true;
       this.dynEmuActive = false;
+      this.ntag22xSimActive = false;
+      this.ntag424SimActive = false;
       emulator.onTapComplete = null;
       if (emulator.running) await emulator.stop();
       if (honeypot.running) await honeypot.stop();
@@ -820,6 +905,7 @@ window.pn532App = function () {
     },
 
     _initDefaultInspector(tag) {
+      this.inspectActiveKey = '';
       if (!tag) {
         this.inspected = null;
         this._lastInspectedPage = null;
@@ -843,7 +929,22 @@ window.pn532App = function () {
       } else {
         this._lastInspectedPage = null;
         this._lastInspectedByte = null;
-        this.inspected = null;
+        const secs = this.structuredMemorySections(tag);
+        if (secs.length) {
+          const sdmSec = secs.find((s) => s.id === 't4_ndef' && s.sdmSpans && s.sdmSpans.length);
+          if (sdmSec) {
+            const targetOff = sdmSec.sdmSpans[0].offset;
+            const rIdx = Math.floor(targetOff / 16);
+            const bIdx = targetOff % 16;
+            this.inspected = describeStructuredMemoryByte(tag, 't4_ndef', rIdx, bIdx);
+          } else {
+            const aibSec = secs.find((s) => s.id === 't3_ndef');
+            const firstSec = aibSec || secs[0];
+            this.inspected = describeStructuredMemoryByte(tag, firstSec.id, 0, 0);
+          }
+        } else {
+          this.inspected = null;
+        }
       }
     },
 
@@ -879,6 +980,9 @@ window.pn532App = function () {
         this.keyScanResult = null;
       }
       this.inspectPinned = false;
+      this.inspectActiveKey = '';
+      this._structuredCacheKey = '';
+      this._structuredCacheSections = [];
       this._initDefaultInspector(tag);
       if (tag && tag.user_bytes) {
         this.targetCapacity = tag.user_bytes;
@@ -896,6 +1000,9 @@ window.pn532App = function () {
       this._lastInspectedPage = null;
       this._lastInspectedByte = null;
       this.inspectPinned = false;
+      this.inspectActiveKey = '';
+      this._structuredCacheKey = '';
+      this._structuredCacheSections = [];
       this.multiTargets = [];
       this.tagDiff = null;
       this.emvPublicResult = null;
@@ -924,6 +1031,7 @@ window.pn532App = function () {
         const tag = await tags.readTag({
           passwordHex: this.readPassword,
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex(),
           customKeys: this.customKeys,
           timeoutMs: silent ? 1500 : 8000,
           resetRf: !silent,
@@ -1007,10 +1115,74 @@ window.pn532App = function () {
       return rows;
     },
 
+    structuredMemorySections(tag) {
+      if (!tag) return [];
+      if ((tag.pages && tag.pages.length) || (tag.sectors && tag.sectors.length)) return [];
+      const svcCount = tag.felica && tag.felica.services ? Object.keys(tag.felica.services).length : 0;
+      const lastSvcLen = tag.felica && tag.felica.last_service_result && Array.isArray(tag.felica.last_service_result.blocks)
+        ? tag.felica.last_service_result.blocks.length : 0;
+      const fsHex = tag.desfire && tag.desfire.ntag424 && tag.desfire.ntag424.ndefFileSettings
+        ? (tag.desfire.ntag424.ndefFileSettings.rawHex || '') : '';
+      const key = `${tag.uid_compact || ''}|${tag.family || ''}|${tag.cc_hex || ''}|${tag.ndef_hex || ''}|${fsHex}|${tag.felica?.attribute_block_hex || ''}|${tag.felica?.ndef_blocks?.length || 0}|${svcCount}|${lastSvcLen}`;
+      if (this._structuredCacheKey !== key) {
+        this._structuredCacheKey = key;
+        this._structuredCacheSections = buildStructuredMemorySections(tag);
+      }
+      return this._structuredCacheSections;
+    },
+
+    hasMemoryExplorer(tag) {
+      if (!tag) return false;
+      if (Array.isArray(tag.pages) && tag.pages.length > 0) return true;
+      if (Array.isArray(tag.sectors) && tag.sectors.length > 0) return true;
+      return this.structuredMemorySections(tag).length > 0;
+    },
+
+    memoryExplorerMode(tag) {
+      if (!tag) return 'none';
+      if (Array.isArray(tag.pages) && tag.pages.length > 0) return 'pages';
+      if (Array.isArray(tag.sectors) && tag.sectors.length > 0) return 'sectors';
+      const secs = this.structuredMemorySections(tag);
+      if (!secs.length) return 'none';
+      return secs[0].platform === 'type3' ? 'type3' : 'type4';
+    },
+
+    activeType2Mirror(tag) {
+      if (!tag || !Array.isArray(tag.pages) || !tag.pages.length) return null;
+      return getActiveType2MirrorLayout(tag);
+    },
+
+    type2ByteExtraClass(p, bi) {
+      const key = `p:${p.page}:${bi}`;
+      const pinned = this.inspectPinned && this.inspectActiveKey === key ? 'byte-pill-pinned ' : '';
+      if (!this.lastTag || !p || p.region !== 'user') return pinned.trim();
+      const m = this.activeType2Mirror(this.lastTag);
+      if (!m) return pinned.trim();
+      const userStart = (this.lastTag.pages.find((x) => x.region === 'user')?.page) ?? 4;
+      const uOff = (p.page - userStart) * 4 + bi;
+      if (uOff >= m.startUserOff && uOff < m.endUserOff) return `${pinned}byte-t2-mirror`;
+      return pinned.trim();
+    },
+
+    type2ByteTooltip(p, bi, bHex) {
+      const absByte = p.page * 4 + bi;
+      if (this.lastTag && p.region === 'user') {
+        const userStart = (this.lastTag.pages.find((x) => x.region === 'user')?.page) ?? 4;
+        const uOff = (p.page - userStart) * 4 + bi;
+        const m = this.activeType2Mirror(this.lastTag);
+        const mNote = (m && uOff >= m.startUserOff && uOff < m.endUserOff) ? ` · Active CFG0 ${m.modeLabel}` : '';
+        return `Page ${p.page} Byte ${bi} · User +${uOff} (0x${uOff.toString(16).toUpperCase().padStart(2, '0')}) = 0x${bHex}${mNote} (click to pin)`;
+      }
+      return `Page ${p.page} Byte ${bi} · Card +${absByte} (0x${absByte.toString(16).toUpperCase().padStart(2, '0')}) = 0x${bHex} (click to pin)`;
+    },
+
     inspectType2(pageNum, byteIdx = null, forcePin = false) {
       if (!this.lastTag) return;
       if (this.inspectPinned && !forcePin) return;
-      if (forcePin) this.inspectPinned = true;
+      if (forcePin) {
+        this.inspectPinned = true;
+        this.inspectActiveKey = byteIdx !== null ? `p:${pageNum}:${byteIdx}` : `p:${pageNum}`;
+      }
       this._lastInspectedPage = pageNum;
       this._lastInspectedByte = byteIdx;
       this.inspected = describeType2Byte(this.lastTag, pageNum, byteIdx, { viewPlaintext: this.memViewPlaintext });
@@ -1049,8 +1221,47 @@ window.pn532App = function () {
     inspectMifare(secNum, blkNum, byteIdx = null, forcePin = false) {
       if (!this.lastTag) return;
       if (this.inspectPinned && !forcePin) return;
-      if (forcePin) this.inspectPinned = true;
+      if (forcePin) {
+        this.inspectPinned = true;
+        this.inspectActiveKey = byteIdx !== null ? `m:${blkNum}:${byteIdx}` : `m:${blkNum}`;
+      }
       this.inspected = describeMifareClassicByte(this.lastTag, secNum, blkNum, byteIdx);
+    },
+
+    inspectStructuredMemory(sectionId, rowIdx, byteIdx = null, forcePin = false) {
+      if (!this.lastTag) return;
+      if (this.inspectPinned && !forcePin) return;
+      if (forcePin) {
+        this.inspectPinned = true;
+        this.inspectActiveKey = byteIdx !== null ? `s:${sectionId}:${rowIdx}:${byteIdx}` : `s:${sectionId}:${rowIdx}`;
+      }
+      this.inspected = describeStructuredMemoryByte(this.lastTag, sectionId, rowIdx, byteIdx);
+    },
+
+    inspectNtag424FileOffset(fileOffset, forcePin = true) {
+      if (!this.lastTag || !Number.isInteger(fileOffset) || fileOffset < 0) return;
+      const rIdx = Math.floor(fileOffset / 16);
+      const bIdx = fileOffset % 16;
+      this.inspectStructuredMemory('t4_ndef', rIdx, bIdx, forcePin);
+      const el = document.getElementById('memory-explorer-card');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+
+    inspectNtag424SdmStart() {
+      const fs = this.lastTag?.desfire?.ntag424?.ndefFileSettings;
+      if (!fs) return;
+      if (fs.sdmEnabled && fs.sdm) {
+        const off = fs.sdm.piccDataOffset ?? fs.sdm.uidOffset ?? fs.sdm.ctrOffset ?? fs.sdm.sdmMacOffset ?? 0;
+        this.inspectNtag424FileOffset(off, true);
+      } else {
+        this.inspectStructuredMemory('t4_fsettings', 0, 2, true);
+        const el = document.getElementById('memory-explorer-card');
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
     },
 
     hexBytes(hexStr) {
@@ -1136,6 +1347,7 @@ window.pn532App = function () {
                   const t = await tags.readTag({
                     passwordHex: this.readPassword,
                     ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+                    ntag224KeyHex: this.activeNtag224KeyHex(),
                     customKeys: this.customKeys,
                     preselectedTargets: found,
                   });
@@ -1166,7 +1378,11 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        await tags.writeSinglePage(page, this.editPageHex, { passwordHex: this.readPassword });
+        await tags.writeSinglePage(page, this.editPageHex, {
+          passwordHex: this.readPassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+        });
         this.editPageNum = null;
         this.notify(`Updated page ${page}`);
         await this.readTag(true);
@@ -1229,6 +1445,7 @@ window.pn532App = function () {
 
     chipDoc(tag) {
       if (!tag) return '';
+      if (tag.chip && CHIP_DOCS[tag.chip]) return CHIP_DOCS[tag.chip];
       if (tag.desfire) return TAG_FAMILY_DOCS.desfire;
       return TAG_FAMILY_DOCS[tag.family] || TAG_FAMILY_DOCS.type4;
     },
@@ -1593,11 +1810,14 @@ window.pn532App = function () {
             }
           }
         }
-        const tlv = wrapNdefTlv(ndef, { prependLockTlv: Boolean(lockPrefix), lockTlvBytes: lockPrefix });
+        const isType4Cap = Number(this.targetCapacity) === 256;
+        const tlv = wrapNdefTlv(ndef, { prependLockTlv: !isType4Cap && Boolean(lockPrefix), lockTlvBytes: isType4Cap ? null : lockPrefix });
         this.ndefSize = {
           ndef_bytes: ndef.length,
-          tlv_bytes: ndef.length ? tlv.length : (lockPrefix ? lockPrefix.length : 0),
-          lock_tlv_bytes: lockPrefix ? lockPrefix.length : 0,
+          tlv_bytes: isType4Cap
+            ? (ndef.length ? (ndef.length + 2) : 0)
+            : (ndef.length ? tlv.length : (lockPrefix ? lockPrefix.length : 0)),
+          lock_tlv_bytes: isType4Cap ? 0 : (lockPrefix ? lockPrefix.length : 0),
         };
       } catch {
         this.ndefSize = { ndef_bytes: 0, tlv_bytes: 0, lock_tlv_bytes: 0 };
@@ -1620,6 +1840,8 @@ window.pn532App = function () {
         const res = await tags.writeNdef(this.writeRecords, {
           passwordHex: this.writePassword,
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+          ntag424KeyHex: this.ntag424Form.authKeyHex,
           customKeys: this.customKeys,
           verify: this.writeVerify,
           prependLockTlv: lockOpts.prependLockTlv,
@@ -1676,6 +1898,8 @@ window.pn532App = function () {
             await tags.writeNdef(this.writeRecords, {
               passwordHex: this.writePassword,
               ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+              ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+              ntag424KeyHex: this.ntag424Form.authKeyHex,
               customKeys: this.customKeys,
               verify: this.writeVerify,
               prependLockTlv: lockOpts.prependLockTlv,
@@ -1741,7 +1965,13 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const res = await tags.cloneTag(this.lastTag, { mode: this.cloneMode, passwordHex: this.clonePassword });
+        const res = await tags.cloneTag(this.lastTag, {
+          mode: this.cloneMode,
+          passwordHex: this.clonePassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+          ntag424KeyHex: this.ntag424Form.authKeyHex,
+        });
         this.notify(`Cloned to ${res.chip} (UID ${res.uid})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -1763,7 +1993,13 @@ window.pn532App = function () {
             if (!found.length) { lastUid = ''; await sleep(250); continue; }
             const uid = fmtHex(found[0].uid);
             if (uid === lastUid) { await sleep(300); continue; }
-            await tags.cloneTag(this.lastTag, { mode: this.cloneMode, passwordHex: this.clonePassword });
+            await tags.cloneTag(this.lastTag, {
+              mode: this.cloneMode,
+              passwordHex: this.clonePassword,
+              ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+              ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+              ntag424KeyHex: this.ntag424Form.authKeyHex,
+            });
             lastUid = uid;
             this.batchCloneCount++;
             this.notify(`Cloned #${this.batchCloneCount} (${uid})`);
@@ -1782,7 +2018,12 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const res = await tags.eraseTag({ passwordHex: this.erasePassword, formatNdef: this.eraseFormat });
+        const res = await tags.eraseTag({
+          passwordHex: this.erasePassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+          formatNdef: this.eraseFormat,
+        });
         this.notify(`Erased ${res.chip}`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -2048,7 +2289,20 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        this.multiTargets = await tags.scanMultiTargets();
+        const found = await tags.scanMultiTargets();
+        activeBundleBytes = null;
+        this.importedBundle = null;
+        this.bundleSearch = '';
+        const keepCurrent = Boolean(
+          this.lastTag &&
+          this.lastTag.uid_compact &&
+          found.some((m) => m.uid_compact === this.lastTag.uid_compact)
+        );
+        if (!keepCurrent && this.lastTag) {
+          this._activateReadTag(null, { multiTargets: found });
+        } else {
+          this.multiTargets = found;
+        }
         this.notify(`Multi-Tag Poll found ${this.multiTargets.length} ISO 14443-A target(s)`, 'info');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -2062,6 +2316,7 @@ window.pn532App = function () {
         const tag = await tags.readTag({
           passwordHex: this.readPassword,
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex(),
           customKeys: this.customKeys,
           timeoutMs: 4000,
           resetRf: true,
@@ -2133,6 +2388,8 @@ window.pn532App = function () {
             services: { ...(prevFel.services || {}), [svcKey]: this.felicaServiceResult.blocks || [] },
             last_service_result: this.felicaServiceResult,
           };
+          this._structuredCacheKey = '';
+          if (!this.inspected) this._initDefaultInspector(this.lastTag);
         }
         this.notify(`Read ${this.felicaServiceResult.blocks.length} block(s) from FeliCa service ${this.felicaServiceHex}`);
       } catch (e) { this.notify(e.message, 'err'); }
@@ -2181,7 +2438,11 @@ window.pn532App = function () {
     },
     verifySunLocally() {
       try {
-        this.sunResult = verifyNtag424Sun(this.sunForm);
+        this.sunResult = verifyNtag424Sun({
+          ...this.sunForm,
+          sdmEncKeyHex: this.ntag424Form.sdmEncKeyHex || this.sunForm.sdmEncKeyHex,
+          sdmMacKeyHex: this.ntag424Form.sdmMacKeyHex || this.sunForm.sdmMacKeyHex,
+        });
         this.notify(this.sunResult.cmacVerified === false ? 'SUN CMAC mismatch!' : 'Decrypted NTAG 424 DNA SUN PICCData', this.sunResult.cmacVerified === false ? 'err' : 'ok');
       } catch (e) { this.notify(e.message, 'err'); }
     },
@@ -2289,7 +2550,13 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const res = await tags.lockTag({ confirmIrreversible: true, confirmPhrase: this.lockPhrase, passwordHex: this.pwdForm.currentPassword });
+        const res = await tags.lockTag({
+          confirmIrreversible: true,
+          confirmPhrase: this.lockPhrase,
+          passwordHex: this.pwdForm.currentPassword,
+          ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+          ntag224KeyHex: this.activeNtag224KeyHex({ forWrite: true }),
+        });
         this.notify(`Permanently locked ${res.chip}`, 'info');
         this.lockArmed = false;
         this.lockPhrase = '';
@@ -2523,6 +2790,9 @@ window.pn532App = function () {
       this.tagDiff = null;
       this.inspected = null;
       this.inspectPinned = false;
+      this.inspectActiveKey = '';
+      this._structuredCacheKey = '';
+      this._structuredCacheSections = [];
       this.multiTargets = [];
       this.writeRecords = [];
       this.termHistory = [];
@@ -2532,6 +2802,27 @@ window.pn532App = function () {
       this.forensicsResult = null;
       this.selfTestReport = null;
       this.kdfResult = null;
+      this.ntag22xForm.sunKeyHex = NTAG22X_ZERO_KEY_HEX;
+      this.ntag22xForm.aesKeyHex = NTAG22X_ZERO_KEY_HEX;
+      this.ntag22xForm.activeForReadWrite = false;
+      this.ntag22xForm.passwordHex = '';
+      this.ntag22xKeyWrite = { newSunKeyHex: '', newAesKeyHex: '', newPasswordHex: '', newPackHex: '0000', lockSunKey: false, lockAesKey: false };
+      this.ntag22xAuthTestResult = null;
+      this.ntag22xTestTap = null;
+      this.ntag22xVerifyUrl = '';
+      this.ntag22xVerifyResult = null;
+      this.ntag22xReplayMap = {};
+      this.ntag22xSimLastTap = null;
+      this.ntag424Form.authKeyHex = NTAG424_ZERO_KEY_HEX;
+      this.ntag424Form.sdmEncKeyHex = NTAG424_ZERO_KEY_HEX;
+      this.ntag424Form.sdmMacKeyHex = NTAG424_ZERO_KEY_HEX;
+      this.ntag424KeyRot = { keyNo: 0, oldKeyHex: NTAG424_ZERO_KEY_HEX, newKeyHex: '', keyVersion: 1 };
+      this.ntag424TestTap = null;
+      this.ntag424RealUidResult = null;
+      this.ntag424VerifyUrl = '';
+      this.ntag424ReplayMap = {};
+      this.ntag424SimLastTap = null;
+      this.sunResult = null;
       this.bacForm = { docNumber: '', dob: '', expiry: '' };
       this.bacDerived = null;
       this.bacAuthResult = null;
@@ -2570,17 +2861,789 @@ window.pn532App = function () {
       this.notify(`Added derived 6B key ${k} to Read custom keys`);
     },
 
-    // --- NTAG 424 DNA SDM Configurator & Offline ePassport BAC ---
+    // --- NTAG 424 DNA Provisioner, SUN Verifier & Tap Simulator ---
+    onNtag424PresetChange() {
+      const p = this.ntag424Form.preset;
+      if (p === 'locked_enc') {
+        this.ntag424Form.accessHex = '00E0';
+        if (this.ntag424Form.sdmMetaReadKeyNo === 0x0E) this.ntag424Form.sdmMetaReadKeyNo = 0;
+        if (!this.ntag424Form.urlTemplate.includes('{PICC}')) {
+          this.ntag424Form.urlTemplate = 'https://example.com/tap?p={PICC}&c={CMAC}';
+        }
+      } else if (p === 'open_enc') {
+        this.ntag424Form.accessHex = 'E0EE';
+        if (this.ntag424Form.sdmMetaReadKeyNo === 0x0E) this.ntag424Form.sdmMetaReadKeyNo = 0;
+        if (!this.ntag424Form.urlTemplate.includes('{PICC}')) {
+          this.ntag424Form.urlTemplate = 'https://example.com/tap?p={PICC}&c={CMAC}';
+        }
+      } else if (p === 'locked_plain' || p === 'open_plain') {
+        this.ntag424Form.accessHex = p === 'locked_plain' ? '00E0' : 'E0EE';
+        this.ntag424Form.sdmMetaReadKeyNo = 0x0E;
+        if (this.ntag424Form.macInputScope === 'empty_sv2') this.ntag424Form.macInputScope = 'dynamic_span';
+        if (this.ntag424Form.urlTemplate.includes('{PICC}') || (!this.ntag424Form.urlTemplate.includes('{UID}') && !this.ntag424Form.urlTemplate.includes('{CTR}'))) {
+          this.ntag424Form.urlTemplate = 'https://example.com/tap?uid={UID}&ctr={CTR}&c={CMAC}';
+        }
+      }
+    },
+
+    ntag424ComputedTemplate() {
+      try {
+        const built = buildNtag424SunTemplate({
+          urlTemplate: this.ntag424Form.urlTemplate,
+          accessHex: this.ntag424Form.accessHex,
+          sdmMetaReadKeyNo: Number(this.ntag424Form.sdmMetaReadKeyNo),
+          sdmFileReadKeyNo: Number(this.ntag424Form.sdmFileReadKeyNo),
+          macInputScope: this.ntag424Form.macInputScope,
+        });
+        return { ok: true, built, error: '' };
+      } catch (e) {
+        return { ok: false, built: null, error: e.message };
+      }
+    },
+
+    ntag424TemplateSummary() {
+      const c = this.ntag424ComputedTemplate();
+      if (!c.ok) return `Template check: ${c.error}`;
+      const b = c.built;
+      const metaPart = b.isPlainMeta
+        ? `${b.uidOffset !== null ? ('UIDOffset=' + b.uidOffset) : ''}${b.uidOffset !== null && b.ctrOffset !== null ? ' · ' : ''}${b.ctrOffset !== null ? ('CtrOffset=' + b.ctrOffset) : ''}`
+        : `PICCDataOffset=${b.piccDataOffset}`;
+      const macPart = b.hasCmac
+        ? ` · MACIn=${b.sdmMacInputOffset}..MAC=${b.sdmMacOffset}`
+        : ' · No CMAC';
+      return `File 02h: ${b.fileSize}/256B · Access ${b.accessHex} · ${metaPart}${macPart} · 0x5F Data: ${b.sdmSettings.cmdDataHex}`;
+    },
+
+    activeNtag224KeyHex({ forWrite = false } = {}) {
+      const k = String(this.ntag22xForm?.aesKeyHex || '').replace(/\s+/g, '');
+      if (this.ntag22xForm?.activeForReadWrite) return k;
+      if (forWrite && (this.writeShow224Key || Number(this.targetCapacity) === 208 || this.lastTag?.ntag22x?.supportsAesAuth)) {
+        return k;
+      }
+      return '';
+    },
+
+    readTagProtectionLabel(tag) {
+      if (!tag || !tag.password_protected) return '';
+      const fs = tag.desfire?.ntag424?.ndefFileSettings;
+      if (fs && fs.accessDecoded) {
+        const w = fs.accessDecoded.writeKeyNo <= 4 ? `Key #${fs.accessDecoded.writeKeyNo}` : fs.accessDecoded.readWrite;
+        return `EV2 Write Protected (${w} · ${fs.accessCompact})`;
+      }
+      if (tag.ntag22x && tag.ntag22x.supportsAesAuth) {
+        return `AES-128 (${tag.ntag22x.protReadWrite ? 'R/W' : 'Write'} · AUTH0=${tag.auth0})`;
+      }
+      if (tag.auth0 !== null && tag.auth0 !== undefined) {
+        return `Password (AUTH0=${tag.auth0})`;
+      }
+      return 'Key / Password Protected';
+    },
+
+    readTagProtectionTooltip(tag) {
+      if (!tag || !tag.password_protected) return '';
+      const fs = tag.desfire?.ntag424?.ndefFileSettings;
+      if (fs && fs.accessDecoded) {
+        return `NTAG 424 DNA File 02h (E104) AccessRights = ${fs.accessCompact}: unauthenticated phones can read NDEF freely (Read=${fs.accessDecoded.read}), while modifying NDEF requires AES-128 AuthenticateEV2First (0x71) with ${fs.accessDecoded.write} (Write) or ${fs.accessDecoded.readWrite} (ReadWrite).`;
+      }
+      if (tag.ntag22x && tag.ntag22x.supportsAesAuth) {
+        return `NTAG 224 DNA 3-pass AES-128 mutual authentication (0x1A 0x00) active from Page ${tag.auth0} (${tag.ntag22x.protReadWrite ? 'PROT=1: reads & writes protected' : 'PROT=0: writes protected, unauthenticated reads open'}; AUTH_LIM=${tag.ntag22x.authLim || '0 unlimited'}).`;
+      }
+      if (tag.ntag22x) {
+        return `NTAG 223 DNA 32-bit PWD_AUTH (0x1B) protection active from Page ${tag.auth0} (${tag.ntag22x.protReadWrite ? 'PROT=1: reads & writes protected' : 'PROT=0: writes protected'}; AUTH_LIM=${tag.ntag22x.authLim || '0 unlimited'}).`;
+      }
+      return `Type 2 PWD_AUTH protection active starting at Page ${tag.auth0 ?? '?'}.`;
+    },
+
+    ntag424KeyVersionsSummary(tag) {
+      const kv = tag?.desfire?.ntag424?.keyVersions;
+      if (!Array.isArray(kv) || !kv.length) return '';
+      return kv.map((k) => `K${k.keyNo}=${k.version}`).join(' · ');
+    },
+
+    readSunPreview(tag) {
+      const sunHits = tag?.desfire?.sun;
+      if (!Array.isArray(sunHits) || !sunHits.length || !sunHits[0].url) return null;
+      const hit = sunHits[0];
+      try {
+        const v = verifyNtag424SunUrl(hit.url, {
+          sdmEncKeyHex: this.ntag424Form.sdmEncKeyHex,
+          sdmMacKeyHex: this.ntag424Form.sdmMacKeyHex,
+          macInputScope: 'auto',
+          updateReplayState: false,
+        });
+        return { url: hit.url, params: hit.params || {}, verified: v, error: '' };
+      } catch (e) {
+        return { url: hit.url, params: hit.params || {}, verified: null, error: e.message };
+      }
+    },
+
+    writeHasSunPlaceholders() {
+      const re = /\{(PICC|CMAC|UID|CTR|TT|SUN|SUN_TT)\}/i;
+      return (this.writeRecords || []).some((r) => {
+        const s = `${r.prefix || ''}${r.uri || ''}${r.full_uri || ''}${r.text || ''}`;
+        return re.test(s);
+      });
+    },
+
+    writeSunPlaceholderTarget() {
+      const re22x = /\{(SUN|SUN_TT|TT)\}|\{UID\}x\{CTR\}/i;
+      const rePicc = /\{PICC\}/i;
+      const joined = (this.writeRecords || [])
+        .map((r) => `${r.prefix || ''}${r.uri || ''}${r.full_uri || ''}${r.text || ''}`)
+        .join(' ');
+      if (rePicc.test(joined)) return 'ntag424';
+      if (re22x.test(joined)) return 'ntag22x';
+      if (Number(this.targetCapacity) === 208 || (this.lastTag && this.lastTag.ntag22x)) return 'ntag22x';
+      return 'ntag424';
+    },
+
+    openWriteRecordInSunProvisioner() {
+      const target = this.writeSunPlaceholderTarget();
+      const re = /\{(PICC|CMAC|UID|CTR|TT|SUN|SUN_TT)\}/i;
+      const hit = (this.writeRecords || []).find((r) => re.test(`${r.prefix || ''}${r.uri || ''}${r.full_uri || ''}`));
+      const full = hit ? (hit.full_uri || ((hit.prefix || '') + (hit.uri || ''))) : '';
+      if (target === 'ntag22x') {
+        if (full) {
+          this.ntag22xForm.urlTemplate = full;
+          if (/\{(TT|SUN_TT)\}/i.test(full) && !this.ntag22xForm.chip.includes('StatusDetect')) {
+            this.ntag22xForm.chip = Number(this.targetCapacity) === 144 ? 'NTAG 223 DNA StatusDetect' : 'NTAG 224 DNA StatusDetect';
+          }
+        }
+        this.ntag22xForm.prependLockTlv = Boolean(this.writePrependLockTlv);
+        this.tab = 'clone';
+        this.cloneCardsOpen.clone_mirror = true;
+        this.mirrorCardMode = 'ntag22x';
+        this.notify('Loaded URL template into Clone & Other #6 NTAG 223/224 DNA SUN Provisioner', 'info');
+        return;
+      }
+      if (full) {
+        this.ntag424Form.urlTemplate = full;
+        if (/\{(UID|CTR)\}/i.test(full) && !/\{PICC\}/i.test(full)) {
+          this.ntag424Form.preset = 'locked_plain';
+          this.onNtag424PresetChange();
+        }
+      }
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_ntag424 = true;
+      this.notify('Loaded URL template into Clone & Other #13 NTAG 424 DNA SUN Provisioner', 'info');
+    },
+
+    // --- NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Inspector, Provisioner, Verifier & Tap Simulator ---
+    readNtag22xSunPreview(tag) {
+      const sunHits = tag?.ntag22x?.sun;
+      if (!Array.isArray(sunHits) || !sunHits.length || !sunHits[0].url) return null;
+      const hit = sunHits[0];
+      try {
+        const v = verifyNtag22xSunUrl(hit.url, {
+          sunKeyHex: this.ntag22xForm.sunKeyHex,
+          updateReplayState: false,
+        });
+        return { url: hit.url, hit, verified: v, error: '' };
+      } catch (e) {
+        return { url: hit.url, hit, verified: null, error: e.message };
+      }
+    },
+
+    inspectNtag22xMirrorStart() {
+      const info = this.lastTag?.ntag22x;
+      if (!this.lastTag || !info) return;
+      if (info.mirrorEnabled && info.mirrorPage >= 4) {
+        this.inspectType2(info.mirrorPage, info.mirrorByte || 0, true);
+      } else {
+        const cfg0 = (this.lastTag.pages || []).find((p) => p.region === 'config');
+        this.inspectType2(cfg0 ? cfg0.page : 41, 0, true);
+      }
+      const el = document.getElementById('memory-explorer-card');
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    },
+
+    openTagInNtag22xLab() {
+      if (!this.lastTag) return;
+      if (isNtag22xChip(this.lastTag.chip)) {
+        this.ntag22xForm.chip = this.lastTag.chip;
+      }
+      if (this.lastTag.uid_compact && this.lastTag.uid_compact.length === 14) {
+        this.ntag22xSimForm.uidHex = this.lastTag.uid_compact;
+      }
+      if (typeof this.lastTag.counter === 'number' && this.lastTag.counter >= 0) {
+        this.ntag22xSimForm.counter = (this.lastTag.counter + 1) & 0xFFFFFF;
+      }
+      if (this.lastTag.ntag22x?.ttStatus?.mirrorAscii) {
+        this.ntag22xSimForm.ttPreset = this.lastTag.ntag22x.ttStatus.mirrorAscii;
+      }
+      const sunHits = Array.isArray(this.lastTag.ntag22x?.sun) ? this.lastTag.ntag22x.sun : [];
+      if (sunHits.length && sunHits[0].url) {
+        this.ntag22xVerifyUrl = sunHits[0].url;
+      } else {
+        const uriRec = (this.lastTag.records || []).find((r) => r.full_uri || r.uri);
+        if (uriRec) this.ntag22xVerifyUrl = uriRec.full_uri || uriRec.uri;
+      }
+      this.onNtag22xChipChange();
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_mirror = true;
+      this.mirrorCardMode = 'ntag22x';
+      if (this.ntag22xVerifyUrl) {
+        try { this.verifyNtag22xUrlAction(); } catch {}
+      }
+      this.notify('Opened NTAG 223/224 DNA tag in Clone & Other #6', 'info');
+    },
+
+    onNtag22xChipChange() {
+      const hasSd = this.ntag22xForm.chip.includes('StatusDetect');
+      const tpl = String(this.ntag22xForm.urlTemplate || '');
+      if (hasSd && /\{UID\}x\{CTR\}x\{CMAC\}/i.test(tpl) && !/\{TT\}/i.test(tpl)) {
+        this.ntag22xForm.urlTemplate = tpl.replace(/\{UID\}x\{CTR\}x\{CMAC\}/i, '{UID}x{CTR}x{TT}x{CMAC}');
+      } else if (!hasSd && /\{UID\}x\{CTR\}x\{TT\}x\{CMAC\}/i.test(tpl)) {
+        this.ntag22xForm.urlTemplate = tpl.replace(/\{UID\}x\{CTR\}x\{TT\}x\{CMAC\}/i, '{UID}x{CTR}x{CMAC}');
+      }
+    },
+
+    ntag22xComputedTemplate() {
+      try {
+        const totalPages = this.ntag22xForm.chip.includes('224') ? 76 : 60;
+        const auth0 = this.ntag22xForm.enableAuth0
+          ? Math.max(4, Math.min(totalPages, Number(this.ntag22xForm.auth0Page) || 4))
+          : totalPages;
+        const built = buildNtag22xSunTemplate({
+          urlTemplate: this.ntag22xForm.urlTemplate,
+          chip: this.ntag22xForm.chip,
+          prependLockTlv: Boolean(this.ntag22xForm.prependLockTlv),
+          counterEn: true,
+          auth0,
+          protectRead: Boolean(this.ntag22xForm.enableAuth0 && this.ntag22xForm.protectRead),
+          authLim: this.ntag22xForm.enableAuth0 ? (Number(this.ntag22xForm.authLim) || 0) : 0,
+        });
+        return { ok: true, built, error: '' };
+      } catch (e) {
+        return { ok: false, built: null, error: e.message };
+      }
+    },
+
+    ntag22xTemplateSummary() {
+      const c = this.ntag22xComputedTemplate();
+      if (!c.ok) return `Template check: ${c.error}`;
+      const b = c.built;
+      const lockNote = b.lockTlvBytes ? ' (+5B Lock TLV 0x01)' : '';
+      return `${b.chip}: ${b.tlvBytes.length}/${b.userCapacityBytes}B (${b.pagesUsed} pages${lockNote}) · MIRROR_PAGE=${b.mirrorPageHex} (Page ${b.mirrorPage}, Byte ${b.mirrorByte}) · Mirror=${b.mirrorLen}B · CFG_0=${b.cfg0Hex} · CFG_1=${b.cfg1Hex}`;
+    },
+
+    randomizeNtag22xKey(targetField) {
+      if (targetField === 'newPasswordHex') {
+        const b4 = new Uint8Array(4);
+        crypto.getRandomValues(b4);
+        this.ntag22xKeyWrite.newPasswordHex = fmtHex(b4).replace(/\s+/g, '');
+        return;
+      }
+      const b16 = new Uint8Array(16);
+      crypto.getRandomValues(b16);
+      const hex32 = fmtHex(b16).replace(/\s+/g, '');
+      if (targetField === 'newSunKeyHex') this.ntag22xKeyWrite.newSunKeyHex = hex32;
+      else if (targetField === 'newAesKeyHex') this.ntag22xKeyWrite.newAesKeyHex = hex32;
+    },
+
+    async testNtag224AesAuthAction() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.testNtag224AesAuth({ keyHex: this.ntag22xForm.aesKeyHex });
+        this.ntag22xAuthTestResult = res;
+        this.notify(`NTAG 224 DNA 3-pass AES-128 mutual auth succeeded (${res.uid})`);
+      } catch (e) {
+        this.ntag22xAuthTestResult = null;
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async provisionNtag22xAction() {
+      const c = this.ntag22xComputedTemplate();
+      if (!c.ok) { this.notify(c.error, 'err'); return; }
+      const b = c.built;
+      const newSun = String(this.ntag22xKeyWrite.newSunKeyHex || '').replace(/\s+/g, '').toUpperCase();
+      const newAes = String(this.ntag22xKeyWrite.newAesKeyHex || '').replace(/\s+/g, '').toUpperCase();
+      const newPwd = String(this.ntag22xKeyWrite.newPasswordHex || '').replace(/\s+/g, '').toUpperCase();
+      const newPack = String(this.ntag22xKeyWrite.newPackHex || '0000').replace(/\s+/g, '').toUpperCase();
+      const lockSun = Boolean(this.ntag22xKeyWrite.lockSunKey);
+      const lockAes = Boolean(this.ntag22xKeyWrite.lockAesKey);
+
+      if (newSun && !/^[0-9A-F]{32}$/.test(newSun)) {
+        this.notify('New SUNCMAC_KEY must be 16 bytes (32 hex chars) or blank to keep existing key', 'err'); return;
+      }
+      if (newAes && !/^[0-9A-F]{32}$/.test(newAes)) {
+        this.notify('New NTAG 224 AES_KEY must be 16 bytes (32 hex chars) or blank to keep existing key', 'err'); return;
+      }
+      if (newPwd && !/^[0-9A-F]{8}$/.test(newPwd)) {
+        this.notify('New NTAG 223 PWD must be 4 bytes (8 hex chars) or blank to keep existing password', 'err'); return;
+      }
+
+      const writingKeys = Boolean(newSun || newAes || newPwd || lockSun || lockAes);
+      const lockWarn = (lockSun || lockAes)
+        ? '\nCRITICAL: Permanent key lock (LOCK_SUNCMAC_KEY / LOCK_AES_KEY) is checked - locked keys can NEVER be changed again!'
+        : '';
+      const warn = `Provision NTAG 223/224 DNA SUN Dynamic Mirror?\n\nTemplate: ${b.urlTemplate}\nAuto Offset: Page ${b.mirrorPage} (${b.mirrorPageHex}), Byte ${b.mirrorByte} (${b.mirrorLen}B mirror)\nAUTH0 Protection: ${this.ntag22xForm.enableAuth0 ? ('Enabled from Page ' + this.ntag22xForm.auth0Page + (this.ntag22xForm.protectRead ? ' (Read+Write)' : ' (Write-Only)')) : 'Disabled (Open)'}${writingKeys ? '\nKey Update: Local JSON key-backup receipt will download before writing.' : ''}${lockWarn}\n\nContinue?`;
+      if (!window.confirm(warn)) return;
+
+      if (writingKeys) {
+        const receipt = {
+          schema: 'field532-ntag22x-key-backup-v1',
+          created_utc: new Date().toISOString(),
+          target_uid: this.lastTag?.uid || 'pending-tap',
+          selected_variant: this.ntag22xForm.chip,
+          url_template: b.urlTemplate,
+          new_suncmac_key_hex: newSun || '(unchanged)',
+          new_ntag224_aes_key_hex: newAes || '(unchanged)',
+          new_ntag223_pwd_hex: newPwd || '(unchanged)',
+          new_ntag223_pack_hex: newPwd ? newPack : '(unchanged)',
+          lock_suncmac_key: lockSun,
+          lock_aes_key: lockAes,
+        };
+        this.downloadBlob(JSON.stringify(receipt, null, 2), `ntag22x-key-backup-${Date.now()}.json`, 'application/json');
+      }
+
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.provisionNtag22xSunTag({
+          urlTemplate: this.ntag22xForm.urlTemplate,
+          prependLockTlv: Boolean(this.ntag22xForm.prependLockTlv),
+          currentPasswordHex: this.ntag22xForm.passwordHex,
+          currentAesKeyHex: this.ntag22xForm.aesKeyHex,
+          newSunKeyHex: newSun,
+          newAesKeyHex: newAes,
+          newPasswordHex: newPwd,
+          newPackHex: newPack,
+          auth0: this.ntag22xForm.enableAuth0 ? Number(this.ntag22xForm.auth0Page) : null,
+          protectRead: Boolean(this.ntag22xForm.enableAuth0 && this.ntag22xForm.protectRead),
+          authLim: this.ntag22xForm.enableAuth0 ? (Number(this.ntag22xForm.authLim) || 0) : 0,
+          storeTtStatus: Boolean(this.ntag22xForm.storeTtStatus),
+          lockSunKey: lockSun,
+          lockAesKey: lockAes,
+        });
+        if (newSun) this.ntag22xForm.sunKeyHex = newSun;
+        if (newAes) this.ntag22xForm.aesKeyHex = newAes;
+        if (newPwd) this.ntag22xForm.passwordHex = newPwd;
+        this.ntag22xForm.chip = res.chip;
+        this.notify(`Provisioned ${res.chip} (${res.uid}) - MIRROR_PAGE=0x${res.mirrorPage.toString(16).toUpperCase().padStart(2, '0')}, Byte ${res.mirrorByte}`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async disableNtag22xSunAction() {
+      if (!window.confirm('Disable SUN dynamic ASCII mirroring (clear MIRROR_EN and MIRROR_PAGE) on the tapped NTAG 223/224 DNA tag?')) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.disableNtag22xSunTag({
+          currentPasswordHex: this.ntag22xForm.passwordHex,
+          currentAesKeyHex: this.ntag22xForm.aesKeyHex,
+        });
+        this.notify(`Disabled SUN ASCII mirroring on ${res.chip} (${res.uid})`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    generateNtag22xTestUrl() {
+      try {
+        const tap = generateNtag22xSunTap({
+          urlTemplate: this.ntag22xForm.urlTemplate,
+          chip: this.ntag22xForm.chip,
+          uidHex: this.ntag22xSimForm.uidHex || '043302218D3D00',
+          counter: this.ntag22xTestCounter,
+          ttAscii: this.ntag22xSimForm.ttPreset || 'CC00000000',
+          sunKeyHex: this.ntag22xForm.sunKeyHex,
+          prependLockTlv: Boolean(this.ntag22xForm.prependLockTlv),
+        });
+        this.ntag22xTestTap = tap;
+        this.ntag22xTestCounter = (tap.counter + 1) & 0xFFFFFF;
+        this.notify(`Generated ${tap.chip} SUN test URL (Counter #${tap.counter})`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
+    pipeNtag22xTestUrlToVerifier() {
+      if (!this.ntag22xTestTap) return;
+      this.ntag22xVerifyUrl = this.ntag22xTestTap.url;
+      this.verifyNtag22xUrlAction();
+    },
+
+    verifyNtag22xUrlAction() {
+      try {
+        const res = verifyNtag22xSunUrl(this.ntag22xVerifyUrl, {
+          sunKeyHex: this.ntag22xForm.sunKeyHex,
+          replayState: this.ntag22xReplayMap,
+          updateReplayState: true,
+        });
+        this.ntag22xVerifyResult = res;
+        if (!res.cmacVerified) {
+          this.notify('NTAG 22x SUN-CMAC INVALID - check SUNCMAC_KEY', 'err');
+        } else if (res.replayStatus === 'replay_blocked') {
+          this.notify(`REPLAY BLOCKED: Counter ${res.counter} <= last accepted ${res.previousCounter}`, 'err');
+        } else {
+          this.notify(`Verified NTAG 22x SUN Tap (UID ${res.uid}, Counter #${res.counter})`, 'ok');
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
+    resetNtag22xReplayState() {
+      this.ntag22xReplayMap = {};
+      if (this.ntag22xVerifyResult) {
+        this.ntag22xVerifyResult = { ...this.ntag22xVerifyResult, replayStatus: 'untracked', previousCounter: null };
+      }
+      this.notify('Cleared local NTAG 22x SUN monotonic replay counter window', 'info');
+    },
+
+    _buildCurrentNtag22xSimTap(counterVal) {
+      return generateNtag22xSunTap({
+        urlTemplate: this.ntag22xForm.urlTemplate,
+        chip: this.ntag22xForm.chip,
+        uidHex: this.ntag22xSimForm.uidHex || '043302218D3D00',
+        counter: counterVal,
+        ttAscii: this.ntag22xSimForm.ttPreset || 'CC00000000',
+        sunKeyHex: this.ntag22xForm.sunKeyHex,
+        prependLockTlv: Boolean(this.ntag22xForm.prependLockTlv),
+      });
+    },
+
+    stepNtag22xSimTap() {
+      try {
+        const curCtr = Math.max(0, Number(this.ntag22xSimForm.counter) || 0) & 0xFFFFFF;
+        const tap = this._buildCurrentNtag22xSimTap(curCtr);
+        this.ntag22xSimLastTap = tap;
+        this.ntag22xSimForm.counter = (curCtr + 1) & 0xFFFFFF;
+        if (this.ntag22xSimActive && emulator.running) {
+          emulator.ndefBytes = tap.ndefBytes;
+        }
+        this.notify(`Simulated ${tap.chip} SUN Tap #${tap.counter}`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
+    async toggleNtag22xTapSimulator() {
+      if (this.ntag22xSimActive) {
+        emulator.onTapComplete = null;
+        this.ntag22xSimActive = false;
+        await emulator.stop();
+        this.notify('NTAG 22x SUN Tap Simulator stopped', 'info');
+        return;
+      }
+      if (!this.connected) { this.notify('Connect a PN532 reader first (or use Step Tap +1 offline)', 'err'); return; }
+      let initialTap;
+      try {
+        initialTap = this._buildCurrentNtag22xSimTap(Number(this.ntag22xSimForm.counter) || 1);
+      } catch (e) {
+        this.notify(e.message, 'err');
+        return;
+      }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.ntag22xSimLastTap = initialTap;
+      this.ntag22xSimActive = true;
+      emulator.onTapComplete = () => {
+        const nextCtr = ((Number(this.ntag22xSimForm.counter) || 1) + 1) & 0xFFFFFF;
+        this.ntag22xSimForm.counter = nextCtr;
+        const nextTap = this._buildCurrentNtag22xSimTap(nextCtr);
+        this.ntag22xSimLastTap = nextTap;
+        return nextTap.ndefBytes;
+      };
+      try {
+        const uid3 = initialTap.uidCompact.slice(-6);
+        await emulator.start(initialTap.ndefBytes, { protocol: 'type4', uidHex: uid3, writable: false });
+        this.notify(`NTAG 22x SUN Tap Simulator active (Counter #${initialTap.counter}) - tap phone to PN532!`);
+      } catch (e) {
+        emulator.onTapComplete = null;
+        this.ntag22xSimActive = false;
+        this.notify(e.message, 'err');
+      }
+    },
+
+    async readNtag424RealUidAction() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.readNtag424CardUid({
+          keyNo: 0,
+          keyHex: this.ntag424Form.authKeyHex,
+        });
+        this.ntag424RealUidResult = res;
+        if (res.uidCompact && res.uidCompact.length === 14) {
+          this.ntag424SimForm.uidHex = res.uidCompact;
+        }
+        this.notify(`Decoded Real 7B Card UID via 0x51: ${res.uid}`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    openTagInNtag424Lab() {
+      if (!this.lastTag) return;
+      if (this.lastTag.uid_compact && this.lastTag.uid_compact.length === 14) {
+        this.ntag424SimForm.uidHex = this.lastTag.uid_compact;
+      }
+      const sunHits = this.lastTag.desfire && Array.isArray(this.lastTag.desfire.sun) ? this.lastTag.desfire.sun : [];
+      if (sunHits.length && sunHits[0].url) {
+        this.ntag424VerifyUrl = sunHits[0].url;
+      } else {
+        const uriRec = (this.lastTag.records || []).find((r) => r.full_uri || r.uri);
+        if (uriRec) this.ntag424VerifyUrl = uriRec.full_uri || uriRec.uri;
+      }
+      const fs = this.lastTag.desfire?.ntag424?.ndefFileSettings;
+      if (fs && fs.sdmEnabled && fs.sdm) {
+        this.ntag424Form.accessHex = fs.accessCompact || this.ntag424Form.accessHex;
+        this.ntag424Form.sdmMetaReadKeyNo = fs.sdm.sdmMetaReadKeyNo;
+        this.ntag424Form.sdmFileReadKeyNo = fs.sdm.sdmFileReadKeyNo === 0x0F ? 0 : fs.sdm.sdmFileReadKeyNo;
+      }
+      this.tab = 'clone';
+      this.cloneCardsOpen.clone_ntag424 = true;
+      if (this.ntag424VerifyUrl) {
+        try { this.verifyNtag424UrlAction(); } catch {}
+      }
+      this.notify('Opened NTAG 424 DNA tag in Clone & Other #13', 'info');
+    },
+
+    generateNtag424TestUrl() {
+      try {
+        const tap = generateNtag424SunTap({
+          urlTemplate: this.ntag424Form.urlTemplate,
+          uidHex: this.ntag424SimForm.uidHex || '04112233445566',
+          counter: this.ntag424TestCounter,
+          sdmEncKeyHex: this.ntag424Form.sdmEncKeyHex,
+          sdmMacKeyHex: this.ntag424Form.sdmMacKeyHex,
+          sdmMetaReadKeyNo: Number(this.ntag424Form.sdmMetaReadKeyNo),
+          sdmFileReadKeyNo: Number(this.ntag424Form.sdmFileReadKeyNo),
+          accessHex: this.ntag424Form.accessHex,
+          macInputScope: this.ntag424Form.macInputScope,
+        });
+        this.ntag424TestTap = tap;
+        this.ntag424TestCounter = (tap.counter + 1) & 0xFFFFFF;
+        this.notify(`Generated SUN test URL (Counter #${tap.counter})`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
+    pipeTestUrlToVerifier() {
+      if (!this.ntag424TestTap) return;
+      this.ntag424VerifyUrl = this.ntag424TestTap.url;
+      this.verifyNtag424UrlAction();
+    },
+
+    verifyNtag424UrlAction() {
+      try {
+        this.sunForm.sdmEncKeyHex = this.ntag424Form.sdmEncKeyHex;
+        this.sunForm.sdmMacKeyHex = this.ntag424Form.sdmMacKeyHex;
+        const res = verifyNtag424SunUrl(this.ntag424VerifyUrl, {
+          sdmEncKeyHex: this.ntag424Form.sdmEncKeyHex,
+          sdmMacKeyHex: this.ntag424Form.sdmMacKeyHex,
+          macInputScope: 'auto',
+          replayState: this.ntag424ReplayMap,
+          updateReplayState: true,
+        });
+        this.sunResult = res;
+        if (res.cmacVerified === false) {
+          this.notify('SUN CMAC INVALID - key or MAC input mismatch', 'err');
+        } else if (res.replayStatus === 'replay_blocked') {
+          this.notify(`REPLAY BLOCKED: Counter ${res.counter} <= last accepted ${res.previousCounter}`, 'err');
+        } else {
+          this.notify(`Verified SUN Tap (UID ${res.uid}, Counter #${res.counter})`, 'ok');
+        }
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
+    resetNtag424ReplayState() {
+      this.ntag424ReplayMap = {};
+      if (this.sunResult) {
+        this.sunResult = { ...this.sunResult, replayStatus: 'untracked', previousCounter: null };
+      }
+      this.notify('Cleared local SUN monotonic replay counter window', 'info');
+    },
+
+    async provisionNtag424Action() {
+      const c = this.ntag424ComputedTemplate();
+      if (!c.ok) { this.notify(c.error, 'err'); return; }
+      const b = c.built;
+      const warn = `Provision NTAG 424 DNA File 02 (SUN / Anti-Cloning)?\n\nTemplate: ${b.urlTemplate}\nFile 02 Size: ${b.fileSize}B  |  AccessRights: ${b.accessHex}\nMetaRead: ${b.isPlainMeta ? 'Plain UID/Ctr (0xE)' : ('Encrypted Key #' + b.sdmMetaReadKeyNo)}  |  FileRead MAC: ${b.hasCmac ? ('Key #' + b.sdmFileReadKeyNo) : 'Off'}\n\nEnsure App Key #0 matches the tag on the reader. Continue?`;
+      if (!window.confirm(warn)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.provisionNtag424SunTag({
+          urlTemplate: this.ntag424Form.urlTemplate,
+          authKeyNo: 0,
+          authKeyHex: this.ntag424Form.authKeyHex,
+          accessHex: this.ntag424Form.accessHex,
+          sdmMetaReadKeyNo: Number(this.ntag424Form.sdmMetaReadKeyNo),
+          sdmFileReadKeyNo: Number(this.ntag424Form.sdmFileReadKeyNo),
+          macInputScope: this.ntag424Form.macInputScope,
+        });
+        this.notify(`Provisioned NTAG 424 DNA (${res.uid}) - File 02 SDM armed (${b.fileSize}B)`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    async disableNtag424SdmAction() {
+      if (!window.confirm('Disable SDM / SUN dynamic mirroring on NTAG 424 DNA File 02 and restore Open Read/Write NDEF access (E0EE)?')) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.disableNtag424SdmTag({
+          authKeyNo: 0,
+          authKeyHex: this.ntag424Form.authKeyHex,
+          accessHex: 'E0EE',
+        });
+        this.notify(`Disabled SDM on NTAG 424 DNA (${res.uid})`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    randomizeNtag424NewKey() {
+      const b = new Uint8Array(16);
+      crypto.getRandomValues(b);
+      this.ntag424KeyRot.newKeyHex = fmtHex(b).replace(/\s+/g, '');
+    },
+
+    async rotateNtag424KeyAction() {
+      const kn = Number(this.ntag424KeyRot.keyNo) || 0;
+      const newClean = String(this.ntag424KeyRot.newKeyHex || '').replace(/\s+/g, '').toUpperCase();
+      if (!/^[0-9A-F]{32}$/.test(newClean)) {
+        this.notify('New AES-128 key must be 16 bytes (32 hex characters)', 'err');
+        return;
+      }
+      const warn = `CRITICAL KEY ROTATION: Change NTAG 424 DNA Key #${kn} via EV2 ChangeKey (0xC4)?\n\nNew Key #${kn}: ${newClean}\n\nField532 will download a local JSON key backup receipt BEFORE sending ChangeKey. Losing Key #0 permanently locks out tag configuration. Continue?`;
+      if (!window.confirm(warn)) return;
+
+      const receipt = {
+        schema: 'field532-ntag424-key-backup-v1',
+        created_utc: new Date().toISOString(),
+        target_uid: this.lastTag?.uid || 'pending-tap',
+        rotated_key_no: kn,
+        key_version: Number(this.ntag424KeyRot.keyVersion) || 1,
+        old_key_hex: String(kn === 0 ? this.ntag424Form.authKeyHex : this.ntag424KeyRot.oldKeyHex).replace(/\s+/g, '').toUpperCase(),
+        new_key_hex: newClean,
+      };
+      this.downloadBlob(JSON.stringify(receipt, null, 2), `ntag424-key${kn}-backup-${Date.now()}.json`, 'application/json');
+
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const res = await tags.rotateNtag424Key({
+          keyNo: kn,
+          oldKeyHex: kn === 0 ? this.ntag424Form.authKeyHex : this.ntag424KeyRot.oldKeyHex,
+          newKeyHex: newClean,
+          keyVersion: Number(this.ntag424KeyRot.keyVersion) || 1,
+          authKeyZeroHex: this.ntag424Form.authKeyHex,
+        });
+        if (kn === 0) this.ntag424Form.authKeyHex = newClean;
+        if (kn === Number(this.ntag424Form.sdmMetaReadKeyNo)) this.ntag424Form.sdmEncKeyHex = newClean;
+        if (kn === Number(this.ntag424Form.sdmFileReadKeyNo)) this.ntag424Form.sdmMacKeyHex = newClean;
+        this.ntag424KeyRot.oldKeyHex = newClean;
+        this.notify(`Rotated NTAG 424 DNA Key #${kn} on ${res.uid} (backup JSON downloaded)`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
+    },
+
+    _buildCurrentSimTap(counterVal) {
+      return generateNtag424SunTap({
+        urlTemplate: this.ntag424Form.urlTemplate,
+        uidHex: this.ntag424SimForm.uidHex || '04112233445566',
+        counter: counterVal,
+        sdmEncKeyHex: this.ntag424Form.sdmEncKeyHex,
+        sdmMacKeyHex: this.ntag424Form.sdmMacKeyHex,
+        sdmMetaReadKeyNo: Number(this.ntag424Form.sdmMetaReadKeyNo),
+        sdmFileReadKeyNo: Number(this.ntag424Form.sdmFileReadKeyNo),
+        accessHex: this.ntag424Form.accessHex,
+        macInputScope: this.ntag424Form.macInputScope,
+      });
+    },
+
+    stepNtag424SimTap() {
+      try {
+        const curCtr = Math.max(0, Number(this.ntag424SimForm.counter) || 0) & 0xFFFFFF;
+        const tap = this._buildCurrentSimTap(curCtr);
+        this.ntag424SimLastTap = tap;
+        this.ntag424SimForm.counter = (curCtr + 1) & 0xFFFFFF;
+        if (this.ntag424SimActive && emulator.running) {
+          emulator.ndefBytes = tap.ndefBytes;
+        }
+        this.notify(`Simulated SUN Tap #${tap.counter}`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+
+    async toggleNtag424TapSimulator() {
+      if (this.ntag424SimActive) {
+        emulator.onTapComplete = null;
+        this.ntag424SimActive = false;
+        await emulator.stop();
+        this.notify('NTAG 424 DNA SUN Tap Simulator stopped', 'info');
+        return;
+      }
+      if (!this.connected) { this.notify('Connect a PN532 reader first (or use Step Tap +1 offline)', 'err'); return; }
+      let initialTap;
+      try {
+        initialTap = this._buildCurrentSimTap(Number(this.ntag424SimForm.counter) || 1);
+      } catch (e) {
+        this.notify(e.message, 'err');
+        return;
+      }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.ntag424SimLastTap = initialTap;
+      this.ntag424SimActive = true;
+      emulator.onTapComplete = () => {
+        const nextCtr = ((Number(this.ntag424SimForm.counter) || 1) + 1) & 0xFFFFFF;
+        this.ntag424SimForm.counter = nextCtr;
+        const nextTap = this._buildCurrentSimTap(nextCtr);
+        this.ntag424SimLastTap = nextTap;
+        return nextTap.ndefBytes;
+      };
+      try {
+        const uid3 = initialTap.uidCompact.slice(-6);
+        await emulator.start(initialTap.ndefBytes, { protocol: 'type4', uidHex: uid3, writable: false });
+        this.notify(`SUN Tap Simulator active (Counter #${initialTap.counter}) - tap phone to PN532!`);
+      } catch (e) {
+        emulator.onTapComplete = null;
+        this.ntag424SimActive = false;
+        this.notify(e.message, 'err');
+      }
+    },
+
     sdmPreviewHex() {
       try { return buildNtag424SdmSettings(this.sdmCfgForm).payloadHex; }
       catch (e) { return `Invalid: ${e.message}`; }
     },
     async applyNtag424Sdm() {
-      if (!window.confirm('WARNING: Configure NTAG 424 DNA File 02 SDM/SUN settings (ChangeFileSettings 0x5F) using the DESFire AES key above? Ensure offsets match your NDEF URL placeholder. Continue?')) return;
+      if (!window.confirm('WARNING: Configure NTAG 424 DNA File 02 SDM/SUN settings (ChangeFileSettings 0x5F) using EV2 Auth? Ensure offsets match your NDEF URL placeholder. Continue?')) return;
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const r = await tags.desfireRunAuthAndFile({ ...this.dfForm, op: 'configure_sdm', sdmOpts: this.sdmCfgForm });
+        const r = await tags.desfireRunAuthAndFile({ ...this.dfForm, keyHex: this.ntag424Form.authKeyHex || this.dfForm.keyHex, op: 'configure_sdm', sdmOpts: this.sdmCfgForm });
         this.dfResult = `SDM Configured (0x5F): ${r.payloadHex}`;
         this.notify('NTAG 424 DNA SDM FileSettings updated');
       } catch (e) { this.notify(e.message, 'err'); }

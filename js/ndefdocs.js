@@ -302,12 +302,21 @@ export const TNF_DOCS = {
   6: 'TNF 0x06 (Unchanged / Chunk): Middle or final chunk of a multi-record chunked NDEF payload.',
 };
 
+export const CHIP_DOCS = {
+  'NTAG 223 DNA': 'NXP NTAG 223 DNA (NT2H2331G0, Type 2, 60 pages / 144B user memory): Hardware AES-128 SUN-CMAC dynamic URL mirroring (38B: 14-hex UID x 6-hex 24-bit Counter x 16-hex odd-byte CMAC), 32-bit PWD_AUTH (0x1B) with 10-bit AUTH_LIM, NFC_CNT_LIM counter ceiling, and 48-byte ECDSA secp192r1 READ_SIG originality signature.',
+  'NTAG 223 DNA StatusDetect': 'NXP NTAG 223 DNA StatusDetect (NT2H2331S0, Type 2, 60 pages / 144B user memory): Hardware AES-128 SUN-CMAC dynamic URL mirroring with physical tamper telemetry (49B: UID x Counter x 10-char StatusDetect x CMAC), conductive loop (RTT) & capacitive (CTT pF) READ_TT_STATUS (0xA4), PWD_AUTH (0x1B), and 48-byte ECDSA secp192r1 signature.',
+  'NTAG 224 DNA': 'NXP NTAG 224 DNA (NT2H2421G0, Type 2, 76 pages / 208B user memory): Hardware AES-128 SUN-CMAC dynamic URL mirroring (38B: UID x 24-bit Counter x CMAC), 3-pass AES-128-CBC (IV=0) mutual authentication (0x1A 0x00 + 0xAF) for memory/config protection, separate AES_KEY & SUNCMAC_KEY slots, and 48-byte ECDSA secp192r1 signature.',
+  'NTAG 224 DNA StatusDetect': 'NXP NTAG 224 DNA StatusDetect (NT2H2421S0, Type 2, 76 pages / 208B user memory): Full Type 2 cryptographic anti-cloning + physical tamper tag with 49B SUN-CMAC mirroring, 5-byte READ_TT_STATUS (0xA4) conductive/capacitive pF sensing + STORE_TT_STATUS permanent open latch, 3-pass AES-128 mutual auth (0x1A), and 48-byte ECDSA secp192r1 signature.',
+  'NTAG 424 DNA': 'NXP NTAG 424 DNA (NT4H2421Gx, ISO 14443-4A Type 4): 416B across 3 files (E103 32B CC, E104 256B NDEF, E105 128B protected data), 5 AES-128 keys (K0-K4), AuthenticateEV2First (0x71), CommMode.Full ChangeFileSettings (0x5F), ChangeKey (0xC4), GetCardUID (0x51), and encrypted PICCData + AES-CMAC SUN URL mirroring.',
+};
+
 export const TAG_FAMILY_DOCS = {
-  type2: 'NFC Forum Type 2 (ISO 14443-A, 106 kbps, 4-byte pages): NTAG21x, NTAG I2C Plus, and MIFARE Ultralight / EV1 / C. Supports NDEF R/W, single-page edit, PWD/PACK or 3DES auth, ASCII mirroring, counters, NXP ECDSA originality check, and OTP write lock.',
+  type2: 'NFC Forum Type 2 (ISO 14443-A, 106 kbps, 4-byte pages): NTAG21x, NTAG 223/224 DNA (and StatusDetect), NTAG I2C Plus, and MIFARE Ultralight / EV1 / C. Supports NDEF R/W, single-page edit, PWD/PACK, 3DES, or NTAG 224 AES-128 mutual auth (0x1A), plain or SUN-CMAC ASCII mirroring, StatusDetect (0xA4), counters, NXP ECDSA secp128r1/secp192r1 originality check, and OTP write lock.',
   mifare_classic: 'MIFARE Classic 1K/4K (ISO 14443-A, 16-byte blocks, Crypto1): 16 or 40 sectors with Key A/B and C1/C2/C3 access bits. Supports custom key dictionaries, MAD1 NDEF formatting, Value Blocks, raw block writes, and Gen1a/Gen2 Magic Block 0 cloning.',
-  desfire: 'MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA (ISO 14443-4A): Multi-application smart card with 3-byte AIDs, standard/backup/value/record files, AES-128/3DES mutual auth, and (on 424 DNA) dynamic SUN AES-CMAC URL mirroring.',
+  desfire: 'MIFARE DESFire EV1/EV2/EV3 & NTAG 424 DNA (ISO 14443-4A): Hardware AES-128 smartcard architecture. NTAG 424 DNA provides 416B across 3 ISO/DESFire files (E103 32B CC, E104 256B NDEF, E105 128B protected data), 5 AES-128 keys (K0-K4), AuthenticateEV2First (0x71), CommMode.Full ChangeFileSettings (0x5F), ChangeKey (0xC4), GetCardUID (0x51), and dynamic per-tap SUN PICCData + AES-CMAC URL mirroring.',
   type4: 'NFC Forum Type 4A/4B (ISO 14443-4 / ISO 7816-4 APDUs): File-based smart card architecture using SELECT (0xA4), READ BINARY (0xB0), and UPDATE BINARY (0xD6). Also covers contactless EMV payment cards (PPSE).',
   type1: 'NFC Forum Type 1 (Jewel / Topaz, ISO 14443-A): 96-byte or 512-byte memory accessed via RALL (0x00) and WRITE-E (0x53) byte writes with 4-byte Capability Container at bytes 10-13.',
   type3: 'NFC Forum Type 3 (Sony FeliCa, JIS X 6319-4, 212/424 kbps): 16-byte blocks addressed by 8-byte IDm and 2-byte Service Codes (0x000B/0x0009 for NDEF, 0x090F for transit history). Supports RequestSystemCode (0x0C) and full IDm/PMm emulation.',
+  type5: 'NFC Forum Type 5 (ISO/IEC 15693 Vicinity, 13.56 MHz, e.g. NXP ICODE SLIX / ST25TV): Imported dump inspection supported; live RF polling is unavailable on PN532 silicon (requires PN5180 / ST25R3916).',
   ndef: 'Imported Raw NDEF File: Standalone NDEF message bytes without tag-specific memory pages; ready to inspect, edit in Write tab, or emulate as a Type 4 Tag.',
 };

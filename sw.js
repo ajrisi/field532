@@ -20,6 +20,7 @@ const APP_SHELL = [
   './js/mifare_tier4.js',
   './js/mifare_tools.js',
   './js/desfire.js',
+  './js/ntag22x.js',
   './js/iso7816.js',
   './js/security_cards.js',
   './js/ciuhacks.js',

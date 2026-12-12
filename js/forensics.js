@@ -150,16 +150,17 @@ export async function runDeepTagForensics(drv) {
     try {
       const sig = await drv.inDataExchange(primary.tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]), 600);
       if (sig.status === 0 && sig.data.length >= 32) {
-        const sigSlice = sig.data.slice(0, 32);
+        const sigLen = sig.data.length >= 48 ? 48 : 32;
+        const sigSlice = sig.data.slice(0, sigLen);
         if (isBlankSignaturePadding(sigSlice)) {
-          evidence.push('NXP ECDSA Signature (0x3C): Blank padding (all 0x00 / 0xFF; unpopulated)');
+          evidence.push(`NXP ECDSA Signature (0x3C, ${sigLen}B): Blank padding (all 0x00 / 0xFF; unpopulated)`);
         } else {
           const v = verifyNxpOriginalitySignature(uidBytes, sigSlice);
           nxpSigVerified = v.verified;
           if (v.verified) {
-            evidence.push(`NXP ECDSA secp128r1 Signature (0x3C): VERIFIED GENUINE (${v.keyName})`);
+            evidence.push(`NXP ECDSA ${v.curve || 'secp128r1'} Signature (0x3C, ${sigLen}B): VERIFIED GENUINE (${v.keyName})`);
           } else {
-            anomalies.push('NXP ECDSA Signature (0x3C) FAILED verification against published NXP public keys (likely clone or custom silicon)');
+            anomalies.push(`NXP ECDSA Signature (0x3C, ${sigLen}B) FAILED verification against published NXP public keys (likely clone or custom silicon)`);
           }
         }
       }

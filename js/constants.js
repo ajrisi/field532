@@ -215,6 +215,42 @@ export const NTAG_PROFILES = {
     dynLockPage: 40, cfg0Page: 42, cfg1Page: 43, pwdPage: null, packPage: null,
     ccSize: 0x12, supportsPwd: false,
   },
+  'NTAG 223 DNA': {
+    totalPages: 60, userStart: 4, userEnd: 39, userBytes: 144,
+    dynLockPage: 40, dynLockGranularity: 2,
+    cfg0Page: 41, cfg1Page: 42, pwdPage: 43, packPage: 44,
+    keyCfgPage: 45, ttCfgPage: null, cntLimPage: 47,
+    aesKeyPage: null, sunKeyPage: 52, cttCfg0Page: null, cttCfg1Page: null,
+    ccSize: 0x12, supportsPwd: true, supportsAesAuth: false,
+    isNtag22x: true, hasStatusDetect: false, sigBytes: 48,
+  },
+  'NTAG 223 DNA StatusDetect': {
+    totalPages: 60, userStart: 4, userEnd: 39, userBytes: 144,
+    dynLockPage: 40, dynLockGranularity: 2,
+    cfg0Page: 41, cfg1Page: 42, pwdPage: 43, packPage: 44,
+    keyCfgPage: 45, ttCfgPage: 46, cntLimPage: 47,
+    aesKeyPage: null, sunKeyPage: 52, cttCfg0Page: 56, cttCfg1Page: 57,
+    ccSize: 0x12, supportsPwd: true, supportsAesAuth: false,
+    isNtag22x: true, hasStatusDetect: true, sigBytes: 48,
+  },
+  'NTAG 224 DNA': {
+    totalPages: 76, userStart: 4, userEnd: 55, userBytes: 208,
+    dynLockPage: 56, dynLockGranularity: 4,
+    cfg0Page: 57, cfg1Page: 58, pwdPage: null, packPage: null,
+    keyCfgPage: 61, ttCfgPage: null, cntLimPage: 63,
+    aesKeyPage: 64, sunKeyPage: 68, cttCfg0Page: null, cttCfg1Page: null,
+    ccSize: 0x1A, supportsPwd: false, supportsAesAuth: true,
+    isNtag22x: true, hasStatusDetect: false, sigBytes: 48,
+  },
+  'NTAG 224 DNA StatusDetect': {
+    totalPages: 76, userStart: 4, userEnd: 55, userBytes: 208,
+    dynLockPage: 56, dynLockGranularity: 4,
+    cfg0Page: 57, cfg1Page: 58, pwdPage: null, packPage: null,
+    keyCfgPage: 61, ttCfgPage: 62, cntLimPage: 63,
+    aesKeyPage: 64, sunKeyPage: 68, cttCfg0Page: 72, cttCfg1Page: 73,
+    ccSize: 0x1A, supportsPwd: false, supportsAesAuth: true,
+    isNtag22x: true, hasStatusDetect: true, sigBytes: 48,
+  },
 };
 
 export const URI_PREFIXES = [

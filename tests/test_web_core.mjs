@@ -13,9 +13,9 @@ import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiibo
 import { createKeyVault, registerKeyProvider, getKeyProviders, KEY_VAULT_STORAGE_KEY } from '../js/key_vault.js';
 import { deriveBambuKeys, encodeBambuTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, detectFilamentTag } from '../js/filament_tags.js';
 import { CardEmulator } from '../js/emulator.js';
-import { describeType2Byte, describeMifareClassicByte } from '../js/memdocs.js';
+import { describeType2Byte, describeMifareClassicByte, getActiveType2MirrorLayout } from '../js/memdocs.js';
 import { renderMarkdown } from '../js/markdown.js';
-import { RECORD_DOCS, COMMON_FIELD_DOCS } from '../js/ndefdocs.js';
+import { RECORD_DOCS, COMMON_FIELD_DOCS, CHIP_DOCS } from '../js/ndefdocs.js';
 import { des3CbcEncrypt, des3CbcDecrypt, desRetailMac, ULTRALIGHT_C_DEFAULT_KEY } from '../js/des3.js';
 import { inspectDesfire, parseSunParameters, desfireAuthAes, desfireAuthLegacyDes3, desfireReadData, desfireWriteData, desfireGetValue, decodeDesfireKeySettings, verifyNtag424Sun, buildNtag424SdmSettings, configureNtag424Sdm } from '../js/desfire.js';
 import { decodeStatusWord, parseBerTlv, inspectEmvPpse, readEmvPublicData } from '../js/iso7816.js';
@@ -25,7 +25,14 @@ import {
   encodeAccessBits, buildSectorTrailer, computeMadCrc8, buildMad1NdefLayout, parseKeyDictionary,
   TRAILER_ACCESS_PRESETS, MIFARE_PUBLIC_KEY_LISTS, getBuiltInMifareKeyList, OTHER_CHIP_FACTORY_DEFAULTS, formatKeyListAsDic,
 } from '../js/mifare_tools.js';
-import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1, sha256Hex, sha1Hex, hmacSha256, deriveAn10922Aes128Key, deriveDiversifiedMifareKey } from '../js/crypto_extra.js';
+import { aes128EncryptBlock, aes128DecryptBlock, aes128CbcEncrypt, aes128Cmac, verifyEcdsaSecp128r1, verifyEcdsaSecp192r1, verifyNxpOriginalitySignature, sha256Hex, sha1Hex, hmacSha256, deriveAn10922Aes128Key, deriveDiversifiedMifareKey } from '../js/crypto_extra.js';
+import {
+  NTAG22X_ZERO_KEY_HEX, NTAG22X_CHIPS, identifyNtag22xFromVersion,
+  encodeNtag22xKeyPages, decodeNtag22xKeyPages, ntag224AuthAes,
+  decodeNtag22xTtStatus, parseNtag22xTtMirrorAscii, computeNtag22xSunCmac,
+  buildNtag22xSunTemplate, generateNtag22xSunTap, extractNtag22xSunFromUrl,
+  verifyNtag22xSunUrl, AN12998_DEMO_UID_HEX, AN12998_DEMO_SIG48_HEX, MockNTAG22xDNA,
+} from '../js/ntag22x.js';
 import { classifyIncomingApdu, parseResponderRules, summarizeReaderPosture, formatHoneypotReport, ReaderHoneypot } from '../js/reader_honeypot.js';
 import { FIELD532_VERSION, buildPcapFromLogs, buildSealedEvidenceBundle, verifySealedEvidenceBundle, analyzeBadgeFleet, runAirGapAudit } from '../js/forensics_lab.js';
 import { SEQUENCER_PRESETS, parseSequencerScript, runProtocolSequence, NDEF_BOUNDARY_VECTORS, buildNdefBoundaryVector } from '../js/sequencer.js';
@@ -4733,8 +4740,12 @@ describe('Suite 31: Type 2 Lock Control TLV (0x01) Detection, Prepending & Bit-L
     assert.equal(rWithLock.records[0].text, 'B');
     await drv.disconnect();
 
-    // 5. Custom Lock Control TLV value presets & 3-byte / 5-byte hex override (e.g. NTAG203 01 03 A0 10 44 forced onto NTAG215)
-    assert.equal(LOCK_CONTROL_TLV_PRESETS.length, 5);
+    // 5. Custom Lock Control TLV value presets & 3-byte / 5-byte hex override (incl. NTAG 224 DNA 01 03 E0 0A 44)
+    assert.equal(LOCK_CONTROL_TLV_PRESETS.length, 6);
+    const preset224 = decodeControlTlvValue(0x01, parseHex('E0 0A 44'));
+    assert.equal(preset224.byteAddr, 224); // Page 56 (0x38)
+    assert.equal(preset224.count, 10);
+    assert.equal(preset224.bytesPerLockBit, 16); // 4 pages per lock bit
     assert.equal(fmtHex(parseCustomLockControlTlv('A0 10 44')), '01 03 A0 10 44');
     assert.equal(fmtHex(parseCustomLockControlTlv('0103900A34')), '01 03 90 0A 34');
     assert.throws(() => parseCustomLockControlTlv('02 03 A0 10 44'), /begin with 01 03/i);
@@ -5219,5 +5230,1160 @@ describe('Suite 32: Comprehensive Lossless JSON Save/Import Across All Tag Famil
     const withRawBytes = { ...rehydrated, raw_extra_buf: new Uint8Array([0xCA, 0xFE, 0xBA, 0xBE]) };
     const safeLoaded = importTagJson(exportTagJson(withRawBytes));
     assert.equal(safeLoaded.raw_extra_buf, 'CA FE BA BE');
+  });
+});
+
+describe('Suite 33: Real NTAG 424 DNA EV2 Auth, Zero-Math SUN Provisioner, Replay Verifier & Tap Simulator', () => {
+  it('passes official NXP AN12196 & AN14137 test vectors (EV2 SV1/SV2, CommMode.Full 0x5F, ChangeKey 0xC4 JAMCRC32, and Table 2 PICCData)', async () => {
+    const {
+      jamCrc32, deriveEv2SessionKeys, computeEv2Iv, buildEv2FullCommand, verifyNtag424Sun,
+    } = await import('../js/desfire.js');
+
+    // 1. NXP AN14137 Table 41: EV2 SV1/SV2 session key derivation
+    const k0 = new Uint8Array(16);
+    const rndA = parseHex('E7 48 4A E2 23 1F 47 07 21 69 1D 51 40 6B 9A 3F');
+    // RndB reconstructed from AN14137 Step 27 SV1: RndA[2..7] ^ RndB[0..5] = 1A A8 D1 00 D7 07, RndB[6..15] = 5C 29 83 F4 B1 CC AA 3F E1 CB
+    const rndB0to5 = new Uint8Array(6);
+    const xorTarget = parseHex('1A A8 D1 00 D7 07');
+    for (let i = 0; i < 6; i++) rndB0to5[i] = rndA[2 + i] ^ xorTarget[i];
+    const rndB = new Uint8Array([...rndB0to5, ...parseHex('5C 29 83 F4 B1 CC AA 3F E1 CB')]);
+    const derived = deriveEv2SessionKeys(k0, rndA, rndB);
+    assert.equal(
+      fmtHex(derived.sv1).replace(/\s+/g, ''),
+      'A55A00010080E7481AA8D100D7075C2983F4B1CCAA3FE1CB21691D51406B9A3F',
+    );
+    assert.equal(
+      fmtHex(derived.sesAuthEncKey).replace(/\s+/g, ''),
+      '36420D4070FF7E44D35194907025F409',
+    );
+
+    // 2. NXP AN12196 Rev 2.0 Section 5.9: CommMode.Full ChangeFileSettings (0x5F) IVc, ciphertext, and CMACt
+    const sesEnc = parseHex('1309C877509E5A215007FF0ED19CA564');
+    const sesMac = parseHex('4C6626F5E72EA694202139295C7A7FC7');
+    const ti = parseHex('9D00C4DF');
+    const cmdData = parseHex('4000E0C1F121200000430000430000');
+    const ivc = computeEv2Iv(sesEnc, ti, 1, false);
+    assert.equal(fmtHex(ivc).replace(/\s+/g, ''), '3E27082AB2ACC1EF55C57547934E9962');
+    const framed5f = buildEv2FullCommand({
+      cmd: 0x5F,
+      cmdHeader: new Uint8Array([0x02]),
+      cmdData,
+      session: { sesAuthEncKey: sesEnc, sesAuthMacKey: sesMac, ti, cmdCtr: 1 },
+    });
+    assert.equal(fmtHex(framed5f.encCmdData).replace(/\s+/g, ''), '61B6D97903566E84C3AE5274467E89EA');
+    assert.equal(fmtHex(framed5f.fullMac).replace(/\s+/g, ''), '7BD75F991CB7A2C18DA09EEF047A8D04');
+    assert.equal(fmtHex(framed5f.macT).replace(/\s+/g, ''), 'D799B7C1A0EF7A04');
+    assert.equal(framed5f.apduPayload.length, 0x19);
+
+    // 3. NXP AN12196 Rev 2.0 Table 25: ChangeKey (0xC4) Case 1 JAMCRC-32 + CommMode.Full framing
+    const newKey2 = parseHex('F3847D627727ED3BC9C4CC050489B966');
+    const crc = jamCrc32(newKey2);
+    assert.equal(fmtHex(crc).replace(/\s+/g, ''), '789DFADC');
+    const ckPlain = new Uint8Array([...newKey2, 0x01, ...crc]);
+    const framedC4 = buildEv2FullCommand({
+      cmd: 0xC4,
+      cmdHeader: new Uint8Array([0x02]),
+      cmdData: ckPlain,
+      session: {
+        sesAuthEncKey: parseHex('4CF3CB41A22583A61E89B158D252FC53'),
+        sesAuthMacKey: parseHex('5529860B2FC5FB6154B7F28361D30BF9'),
+        ti: parseHex('7614281A'),
+        cmdCtr: 2,
+      },
+    });
+    assert.equal(
+      fmtHex(framedC4.encCmdData).replace(/\s+/g, ''),
+      '2CF362B7BF4311FF3BE1DAA295E8C68DE09050560D19B9E16C2393AE9CD1FAC7',
+    );
+    assert.equal(fmtHex(framedC4.macT).replace(/\s+/g, ''), '5D0CE20BCD1D06E6');
+
+    // 4. NXP AN12196 Table 2: PICCData decryption vector
+    const decPicc = verifyNtag424Sun({
+      piccDataHex: 'EF963FF7828658A599F3041510671E88',
+      sdmEncKeyHex: '00000000000000000000000000000000',
+    });
+    assert.equal(decPicc.piccDataTag, '0xC7');
+    assert.equal(decPicc.uidCompact, '04DE5F1EACC040');
+    assert.equal(decPicc.counter, 61);
+  });
+
+  it('computes exact File 02 byte offsets across URI prefixes and verifies generated SUN URLs + replay detection across all modes', async () => {
+    const {
+      buildNtag424SunTemplate, generateNtag424SunTap, verifyNtag424SunUrl,
+    } = await import('../js/desfire.js');
+
+    // 1. Standard https:// (8 chars -> 1B prefix 0x04): 2B NLEN + 4B SR header + 1B prefix + 18B "example.com/tap?p=" = offset 25
+    const tHttps = buildNtag424SunTemplate({
+      urlTemplate: 'https://example.com/tap?p={PICC}&c={CMAC}',
+      accessHex: '00E0',
+      macInputScope: 'dynamic_span',
+    });
+    assert.equal(tHttps.piccDataOffset, 25);
+    assert.equal(tHttps.sdmMacInputOffset, 25);
+    assert.equal(tHttps.sdmMacOffset, 60);
+    assert.equal(tHttps.fileSize, 76);
+
+    // 2. https://www. (12 chars -> 1B prefix 0x02): "example.com/tap?p=" is STILL 18B after prefix -> offset 25!
+    const tWww = buildNtag424SunTemplate({
+      urlTemplate: 'https://www.example.com/tap?p={PICC}&c={CMAC}',
+      accessHex: '00E0',
+      macInputScope: 'uri_body',
+    });
+    assert.equal(tWww.piccDataOffset, 25);
+    assert.equal(tWww.sdmMacInputOffset, 7);
+    assert.equal(tWww.sdmMacOffset, 60);
+
+    // 3. Generate & verify across all 3 MAC scopes + Plain {UID}/{CTR} MSB-ASCII vs LSB-SV2 mode + path-style URLs
+    const encKey = '101112131415161718191A1B1C1D1E1F';
+    const macKey = '202122232425262728292A2B2C2D2E2F';
+    for (const scope of ['dynamic_span', 'empty_sv2', 'uri_body']) {
+      const tap = generateNtag424SunTap({
+        urlTemplate: 'https://loyalty.app/redeem?p={PICC}&c={CMAC}',
+        uidHex: '04AABBCCDDEEFF',
+        counter: 42,
+        sdmEncKeyHex: encKey,
+        sdmMacKeyHex: macKey,
+        macInputScope: scope,
+      });
+      const v = verifyNtag424SunUrl(tap.url, { sdmEncKeyHex: encKey, sdmMacKeyHex: macKey });
+      assert.equal(v.cmacVerified, true, `Failed CMAC verification for scope=${scope}`);
+      assert.equal(v.matchedScope, scope);
+      assert.equal(v.uidCompact, '04AABBCCDDEEFF');
+      assert.equal(v.counter, 42);
+    }
+
+    // Plain {UID} + {CTR} + {CMAC} (MSB-first ASCII counter "000105" = 261, LSB-first SV2 = 05 01 00)
+    const plainTap = generateNtag424SunTap({
+      urlTemplate: 'https://loyalty.app/tap?uid={UID}&ctr={CTR}&c={CMAC}',
+      uidHex: '04112233445566',
+      counter: 0x000105,
+      sdmMacKeyHex: macKey,
+      sdmMetaReadKeyNo: 0x0E,
+      sdmFileReadKeyNo: 2,
+    });
+    assert.ok(plainTap.url.includes('ctr=000105'));
+    const vPlain = verifyNtag424SunUrl(plainTap.url, { sdmMacKeyHex: macKey });
+    assert.equal(vPlain.cmacVerified, true);
+    assert.equal(vPlain.counter, 0x000105);
+
+    // Path-style URL without query string + monotonic replay tracking + tamper rejection
+    const replayState = {};
+    const pathTap1 = generateNtag424SunTap({
+      urlTemplate: 'https://loyalty.app/s/{PICC}/{CMAC}',
+      uidHex: '04998877665544',
+      counter: 10,
+      sdmEncKeyHex: encKey,
+      sdmMacKeyHex: macKey,
+    });
+    const pathTap2 = generateNtag424SunTap({
+      urlTemplate: 'https://loyalty.app/s/{PICC}/{CMAC}',
+      uidHex: '04998877665544',
+      counter: 11,
+      sdmEncKeyHex: encKey,
+      sdmMacKeyHex: macKey,
+    });
+    assert.equal(verifyNtag424SunUrl(pathTap1.url, { sdmEncKeyHex: encKey, sdmMacKeyHex: macKey, replayState }).replayStatus, 'fresh_tap');
+    assert.equal(verifyNtag424SunUrl(pathTap2.url, { sdmEncKeyHex: encKey, sdmMacKeyHex: macKey, replayState }).replayStatus, 'fresh_tap');
+    assert.equal(verifyNtag424SunUrl(pathTap1.url, { sdmEncKeyHex: encKey, sdmMacKeyHex: macKey, replayState }).replayStatus, 'replay_blocked');
+    const tamperedUrl = pathTap2.url.slice(0, -1) + (pathTap2.url.endsWith('0') ? '1' : '0');
+    const vTampered = verifyNtag424SunUrl(tamperedUrl, { sdmEncKeyHex: encKey, sdmMacKeyHex: macKey, replayState });
+    assert.equal(vTampered.cmacVerified, false);
+    assert.equal(vTampered.replayStatus, 'invalid_mac');
+
+    // Template guardrails
+    assert.throws(() => buildNtag424SunTemplate({ urlTemplate: 'example.com/no-scheme?p={PICC}' }), /scheme/i);
+    assert.throws(() => buildNtag424SunTemplate({ urlTemplate: 'https://example.com/?c={CMAC}&p={PICC}' }), /after/i);
+    assert.throws(() => buildNtag424SunTemplate({ urlTemplate: 'https://example.com/?uid={UID}&c={CMAC}', sdmMetaReadKeyNo: 0x0E, macInputScope: 'empty_sv2' }), /Encrypted/i);
+  });
+
+  it('runs full hardware lifecycle (read, EV2 SUN provision, tap counter mirroring, key rotation 0xC4, EV2 writeNdef, JSON save/load & Tap Simulator)', async () => {
+    const fsNode = await import('node:fs');
+    const {
+      MockNTAG424DNA, verifyNtag424SunUrl, ntag424GetCardUid, generateNtag424SunTap,
+    } = await import('../js/desfire.js');
+
+    const mock424 = new MockNTAG424DNA(parseHex('04 24 42 11 22 33 44'));
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock424));
+    const mgr = new TagManager(drv);
+
+    // 1. Factory read detects NTAG 424 DNA with SDM disabled and open E0EE access
+    const initialTag = await mgr.readTag();
+    assert.equal(initialTag.chip, 'NTAG 424 DNA');
+    assert.equal(initialTag.desfire.ntag424.sdmEnabled, false);
+    assert.equal(initialTag.desfire.ntag424.ndefFileSettings.accessCompact, 'E0EE');
+
+    // 2. Provision Zero-Math SUN URL with Locked Write (00E0)
+    const prov = await mgr.provisionNtag424SunTag({
+      urlTemplate: 'https://loyalty.field532.dev/tap?p={PICC}&c={CMAC}',
+      authKeyHex: '00000000000000000000000000000000',
+      accessHex: '00E0',
+      sdmMetaReadKeyNo: 0,
+      sdmFileReadKeyNo: 0,
+      macInputScope: 'dynamic_span',
+    });
+    assert.equal(prov.ok, true);
+    assert.equal(prov.verifiedFileSettings.sdmEnabled, true);
+    assert.equal(prov.verifiedFileSettings.accessCompact, '00E0');
+
+    // 3. Consecutive reads yield genuine encrypted SUN URLs with incrementing counter (1 -> 2) & lossless JSON round-trip
+    const replayMap = {};
+    const tap1Tag = await mgr.readTag();
+    const tap2Tag = await mgr.readTag();
+    assert.equal(tap1Tag.password_protected, true);
+    assert.equal(tap1Tag.desfire.ntag424.sdmEnabled, true);
+    const v1 = verifyNtag424SunUrl(tap1Tag.records[0].full_uri, { replayState: replayMap });
+    const v2 = verifyNtag424SunUrl(tap2Tag.records[0].full_uri, { replayState: replayMap });
+    assert.equal(v1.cmacVerified, true);
+    assert.equal(v1.counter, 1);
+    assert.equal(v1.replayStatus, 'fresh_tap');
+    assert.equal(v2.cmacVerified, true);
+    assert.equal(v2.counter, 2);
+    assert.equal(v2.replayStatus, 'fresh_tap');
+
+    const jsonReloaded = importTagJson(exportTagJson(tap2Tag));
+    assert.deepStrictEqual(jsonReloaded.desfire.ntag424, tap2Tag.desfire.ntag424);
+    assert.deepStrictEqual(jsonReloaded.desfire.sun, tap2Tag.desfire.sun);
+
+    // 4. Rotate Key #2 (Case 1 JAMCRC32) and Key #0 (Case 2 AuthKey), verify GetCardUID (0x51), and re-provision under custom keys
+    const customK2 = 'A0A1A2A3A4A5A6A7A8A9AAABACADAEAF';
+    const customK0 = 'B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF';
+    await mgr.rotateNtag424Key({
+      keyNo: 2,
+      oldKeyHex: '00000000000000000000000000000000',
+      newKeyHex: customK2,
+      keyVersion: 2,
+      authKeyZeroHex: '00000000000000000000000000000000',
+    });
+    const rot0 = await mgr.rotateNtag424Key({
+      keyNo: 0,
+      oldKeyHex: '00000000000000000000000000000000',
+      newKeyHex: customK0,
+      keyVersion: 1,
+      authKeyZeroHex: '00000000000000000000000000000000',
+    });
+    assert.equal(rot0.sessionInvalidated, true);
+
+    const cardUidInfo = await ntag424GetCardUid(drv, 1, { keyNo: 0, keyHex: customK0 });
+    assert.equal(cardUidInfo.uidCompact, '04244211223344');
+
+    await mgr.provisionNtag424SunTag({
+      urlTemplate: 'https://loyalty.field532.dev/tap?p={PICC}&c={CMAC}',
+      authKeyHex: customK0,
+      accessHex: '00E0',
+      sdmMetaReadKeyNo: 2,
+      sdmFileReadKeyNo: 2,
+    });
+    const customTapTag = await mgr.readTag();
+    const vCustom = verifyNtag424SunUrl(customTapTag.records[0].full_uri, {
+      sdmEncKeyHex: customK2,
+      sdmMacKeyHex: customK2,
+    });
+    assert.equal(vCustom.cmacVerified, true);
+    assert.equal(vCustom.counter, 1);
+
+    // 5. Write-tab writeNdef onto 00E0 write-locked NTAG 424 DNA rejects missing/wrong key and succeeds with rotated ntag424KeyHex
+    await assert.rejects(
+      () => mgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'blocked.example' }]),
+      /EV2 authentication/i,
+    );
+    await mgr.disableNtag424SdmTag({ authKeyHex: customK0, accessHex: '00E0' });
+    const authedW = await mgr.writeNdef(
+      [{ kind: 'uri', prefix: 'https://', uri: 'updated.field532.dev/welcome' }],
+      { ntag424KeyHex: customK0 },
+    );
+    assert.equal(authedW.ev2_authed, true);
+    const afterAuthedWrite = await mgr.readTag();
+    assert.equal(afterAuthedWrite.records[0].full_uri, 'https://updated.field532.dev/welcome');
+    assert.equal(afterAuthedWrite.password_protected, true);
+    assert.equal(afterAuthedWrite.desfire.ntag424.sdmEnabled, false);
+
+    // Reopen File 02 to factory E0EE free write
+    await mgr.disableNtag424SdmTag({ authKeyHex: customK0, accessHex: 'E0EE' });
+    const afterDisable = await mgr.readTag();
+    assert.equal(afterDisable.desfire.ntag424.sdmEnabled, false);
+    assert.equal(afterDisable.password_protected, false);
+    await drv.disconnect();
+
+    // 6. Live Type 4 CardEmulator SUN Tap Simulator APDU cycle (counter increments & re-encrypts on each tap)
+    const simDrv = new PN532Driver();
+    const simTransport = new MockPN532Transport(new MockNTAG215());
+    await simDrv.connect(simTransport);
+    const emu = new CardEmulator(simDrv);
+    let simCtr = 10;
+    const makeTap = (c) => generateNtag424SunTap({
+      urlTemplate: 'https://sim.field532.dev/tap?p={PICC}&c={CMAC}',
+      uidHex: '04112233445566',
+      counter: c,
+      sdmEncKeyHex: customK2,
+      sdmMacKeyHex: customK2,
+    });
+    emu.ndefBytes = makeTap(simCtr).ndefBytes;
+    emu.onTapComplete = () => {
+      simCtr += 1;
+      return makeTap(simCtr).ndefBytes;
+    };
+    const readEmulatedUri = () => {
+      const st = { selected: null };
+      assert.deepEqual(emu.handleApdu(parseHex('00A4040007D276000085010100'), st), new Uint8Array([0x90, 0x00]));
+      assert.deepEqual(emu.handleApdu(parseHex('00A4000C02E104'), st), new Uint8Array([0x90, 0x00]));
+      const r = emu.handleApdu(parseHex('00B0000060'), st);
+      const body = r.slice(0, -2);
+      const nlen = (body[0] << 8) | body[1];
+      const recs = decodeRecords(body.slice(2, 2 + nlen));
+      emu.ndefBytes = emu.onTapComplete();
+      return recs[0].full_uri;
+    };
+    const simUrl1 = readEmulatedUri();
+    const simUrl2 = readEmulatedUri();
+    assert.notEqual(simUrl1, simUrl2);
+    assert.equal(verifyNtag424SunUrl(simUrl1, { sdmEncKeyHex: customK2, sdmMacKeyHex: customK2 }).counter, 10);
+    assert.equal(verifyNtag424SunUrl(simUrl2, { sdmEncKeyHex: customK2, sdmMacKeyHex: customK2 }).counter, 11);
+    await simDrv.disconnect();
+
+    // 7. UI Integrity: single consolidated Card #13 in Clone & Other (zero duplicate NTAG 424 cards) & Read-tab bridge
+    const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const card13Matches = html.match(/toggleCloneCard\('clone_ntag424'\)/g) || [];
+    assert.equal(card13Matches.length, 1, 'Expected exactly one consolidated NTAG 424 DNA card in Clone & Other');
+    assert.ok(html.includes('provisionNtag424Action()'));
+    assert.ok(html.includes('generateNtag424TestUrl()'));
+    assert.ok(html.includes('verifyNtag424UrlAction()'));
+    assert.ok(html.includes('toggleNtag424TapSimulator()'));
+    assert.ok(html.includes('openTagInNtag424Lab()'));
+  });
+});
+
+describe('Suite 34: Multi-Platform Memory Explorer (Type 4 / NTAG 424 DNA SDM, Type 3 FeliCa, RTD U/T/Sp/Crypto, CFG0 Mirror & Multi-Tag Isolation)', () => {
+  it('decodes Type 4 E103 23B CC, File 02h NLEN + NDEF + NTAG 424 DNA SDM byte spans, and 0xF5 FileSettings registers bit-by-bit', async () => {
+    const { MockNTAG424DNA } = await import('../js/desfire.js');
+    const { buildStructuredMemorySections, describeStructuredMemoryByte } = await import('../js/memdocs.js');
+
+    const mock424 = new MockNTAG424DNA(parseHex('04 24 42 AA BB CC DD'));
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock424));
+    const mgr = new TagManager(drv);
+
+    await mgr.provisionNtag424SunTag({
+      urlTemplate: 'https://loyalty.field532.dev/tap?p={PICC}&c={CMAC}',
+      authKeyHex: '00000000000000000000000000000000',
+      accessHex: '00E0',
+      sdmMetaReadKeyNo: 0,
+      sdmFileReadKeyNo: 0,
+      macInputScope: 'dynamic_span',
+    });
+
+    const tag424 = await mgr.readTag();
+    await drv.disconnect();
+
+    // Verify full 23-byte E103 CC read on NTAG 424 DNA (includes 0x05 E105 Proprietary File Control TLV)
+    assert.equal(parseHex(tag424.cc_hex).length, 23);
+
+    const secs = buildStructuredMemorySections(tag424);
+    assert.deepEqual(secs.map((s) => s.id), ['t4_cc', 't4_ndef', 't4_fsettings']);
+
+    // 1. E103 CC inspection (CCLEN=23, MappingVersion v2.0 bits, E104 TLV, E105 Proprietary TLV)
+    const ccLenDoc = describeStructuredMemoryByte(tag424, 't4_cc', 0, 1);
+    assert.ok(ccLenDoc.byteDesc.includes('23 bytes'));
+    const ccVerDoc = describeStructuredMemoryByte(tag424, 't4_cc', 0, 2);
+    assert.equal(ccVerDoc.bits.length, 2);
+    assert.ok(ccVerDoc.byteDesc.includes('2.0'));
+    const propTlvDoc = describeStructuredMemoryByte(tag424, 't4_cc', 1, 1); // offset 17 -> E105 FID MSB
+    assert.ok(propTlvDoc.byteDesc.includes('E105'));
+
+    // 2. File 02h (E104): NLEN (+0..+1), NDEF Header (+2), URI Prefix 0x04 = "https://" (+6), PICCDataOffset, MAC Input, and SDMMACOffset
+    const sdm = tag424.desfire.ntag424.ndefFileSettings.sdm;
+    const ndefSec = secs.find((s) => s.id === 't4_ndef');
+    assert.equal(ndefSec.sdmSpans.length, 3); // PICCData, MAC Input, SDMMAC
+
+    const nlenDoc = describeStructuredMemoryByte(tag424, 't4_ndef', 0, 1);
+    assert.ok(nlenDoc.byteName.includes('NLEN'));
+    assert.equal(nlenDoc.offsetBadge, 'File 02h +1 (0x01)');
+
+    const hdrDoc = describeStructuredMemoryByte(tag424, 't4_ndef', 0, 2);
+    assert.ok(hdrDoc.byteName.includes('NDEF Header'));
+    assert.equal(hdrDoc.bits.length, 6);
+
+    const pfxDoc = describeStructuredMemoryByte(tag424, 't4_ndef', 0, 6);
+    assert.ok(pfxDoc.byteName.includes('URI Identifier Code'));
+    assert.ok(pfxDoc.byteDesc.includes('https://'));
+
+    const piccRow = Math.floor(sdm.piccDataOffset / 16);
+    const piccCol = sdm.piccDataOffset % 16;
+    const piccDoc = describeStructuredMemoryByte(tag424, 't4_ndef', piccRow, piccCol);
+    assert.ok(piccDoc.byteName.includes('SDM PICCData'));
+    assert.ok(piccDoc.byteDesc.includes('Encrypted PICCData Mirror [0/32]'));
+
+    const sepOff = sdm.piccDataOffset + 32; // '&c=' static signed bytes inside SDMMACInputOffset..SDMMACOffset
+    const sepDoc = describeStructuredMemoryByte(tag424, 't4_ndef', Math.floor(sepOff / 16), sepOff % 16);
+    assert.ok(sepDoc.byteName.includes('SDM MAC Input'));
+    assert.ok(sepDoc.byteDesc.includes('Authenticated by NTAG 424 DNA SDMMAC'));
+
+    const macDoc = describeStructuredMemoryByte(tag424, 't4_ndef', Math.floor(sdm.sdmMacOffset / 16), sdm.sdmMacOffset % 16);
+    assert.ok(macDoc.byteName.includes('SDM SDMMAC'));
+    assert.ok(macDoc.byteDesc.includes('Truncated CMACt Mirror [0/16]'));
+
+    // 3. 0xF5 FileSettings register inspection (FileOption SDM bit, AccessRights nibbles, SDMOptions 6 bit-rows, 24-bit LE offsets)
+    const fOptDoc = describeStructuredMemoryByte(tag424, 't4_fsettings', 0, 1);
+    assert.ok(fOptDoc.bits.some((b) => b.name === 'SDM_EN' && b.active));
+    const acc1Doc = describeStructuredMemoryByte(tag424, 't4_fsettings', 0, 3);
+    assert.ok(acc1Doc.byteDesc.includes('Read=Free (0xE)') && acc1Doc.byteDesc.includes('Write=Key #0'));
+    const sdmOptDoc = describeStructuredMemoryByte(tag424, 't4_fsettings', 0, 7);
+    assert.equal(sdmOptDoc.bits.length, 6);
+    const piccOffRegDoc = describeStructuredMemoryByte(tag424, 't4_fsettings', 0, 10);
+    assert.ok(piccOffRegDoc.byteName.includes('PICCDataOffset[0]'));
+  });
+
+  it('decodes Type 3 FeliCa IDm/PMm timing bits, Block 00 AIB checksum validation, NDEF blocks & Service 0x090F transit blocks', async () => {
+    const { buildStructuredMemorySections, describeStructuredMemoryByte } = await import('../js/memdocs.js');
+
+    const ndefBytes = encodeRecords([{ kind: 'text', lang: 'en', encoding: 'utf-8', text: 'FeliCa!' }]);
+    const blk1 = new Uint8Array(16);
+    blk1.set(ndefBytes, 0);
+    const aib = new Uint8Array([0x10, 0x04, 0x01, 0x00, 0x0D, 0, 0, 0, 0, 0x00, 0x01, 0x00, 0x00, ndefBytes.length, 0, 0]);
+    let chk = 0;
+    for (let i = 0; i < 14; i++) chk = (chk + aib[i]) & 0xFFFF;
+    aib[14] = (chk >>> 8) & 0xFF;
+    aib[15] = chk & 0xFF;
+
+    // Suica 0x090F block: Date 2026-12-11 -> ((26 << 9) | (12 << 5) | 11) = 0x358B, Balance 1450 JPY -> LE 0xAA 0x05
+    const transitBlk = parseHex('16 01 00 02 35 8B 01 02 03 04 AA 05 00 00 2A 00');
+
+    const felicaTag = {
+      protocol: 'FeliCa (212 kbps)',
+      family: 'type3',
+      chip: 'NFC Forum Type 3 (FeliCa)',
+      uid: '01 FE 11 22 33 44 55 66',
+      uid_compact: '01FE112233445566',
+      cc_hex: fmtHex(aib),
+      ndef_hex: fmtHex(ndefBytes),
+      records: decodeRecords(ndefBytes),
+      pages: [],
+      sectors: [],
+      felica: {
+        idm: '01 FE 11 22 33 44 55 66',
+        pmm: '00 F1 FF FF FF FF FF FF',
+        polling_system_code: '12FC',
+        attribute_block_hex: fmtHex(aib),
+        ndef_blocks: [{ block: 1, hex: fmtHex(blk1), ascii: '................' }],
+        services: { '090F': [{ block: 0, hex: fmtHex(transitBlk), ascii: '................' }] },
+      },
+    };
+
+    const secs = buildStructuredMemorySections(felicaTag);
+    assert.deepEqual(secs.map((s) => s.id), ['t3_id', 't3_ndef', 't3_svc_090F']);
+
+    const icDoc = describeStructuredMemoryByte(felicaTag, 't3_id', 0, 9);
+    assert.ok(icDoc.byteDesc.includes('FeliCa Lite-S'));
+    const pmmTimeDoc = describeStructuredMemoryByte(felicaTag, 't3_id', 0, 10);
+    assert.equal(pmmTimeDoc.bits.length, 3);
+
+    const aibChkDoc = describeStructuredMemoryByte(felicaTag, 't3_ndef', 0, 14);
+    assert.ok(aibChkDoc.byteDesc.includes('VALID OK'));
+
+    // Corrupt AIB checksum -> detects MISMATCH FAIL
+    const badAib = new Uint8Array(aib);
+    badAib[15] ^= 0x01;
+    const badTag = { ...felicaTag, felica: { ...felicaTag.felica, attribute_block_hex: fmtHex(badAib) } };
+    assert.ok(describeStructuredMemoryByte(badTag, 't3_ndef', 0, 15).byteDesc.includes('MISMATCH FAIL'));
+
+    // Block 01 NDEF Type ('T' at +3), Text Status byte (+4), & trailing pad byte (+15)
+    const txtTypeDoc = describeStructuredMemoryByte(felicaTag, 't3_ndef', 1, 3);
+    assert.ok(txtTypeDoc.byteName.includes('Type String[0]'));
+    const txtStatusDoc = describeStructuredMemoryByte(felicaTag, 't3_ndef', 1, 4);
+    assert.ok(txtStatusDoc.byteName.includes('Text Status Byte'));
+    assert.equal(txtStatusDoc.bits.length, 3);
+    const padDoc = describeStructuredMemoryByte(felicaTag, 't3_ndef', 1, 15);
+    assert.ok(padDoc.byteName.includes('Padding Byte'));
+
+    // Service 0x090F transit date & Yen balance
+    const dateDoc = describeStructuredMemoryByte(felicaTag, 't3_svc_090F', 0, 4);
+    assert.ok(dateDoc.byteDesc.includes('2026-12-11'));
+    const yenDoc = describeStructuredMemoryByte(felicaTag, 't3_svc_090F', 0, 10);
+    assert.ok(yenDoc.byteDesc.includes('1450 JPY'));
+  });
+
+  it('decodes RTD Sp / field532:crypto payloads, NTAG21x CFG0 ASCII UID+Counter mirror spans, and isolates Multi-Tag / Smartcard visibility', async () => {
+    const fsNode = await import('node:fs');
+    const {
+      describeType2Byte, describeType2PageRole, getActiveType2MirrorLayout, buildStructuredMemorySections,
+    } = await import('../js/memdocs.js');
+
+    // 1. NTAG213 with Smart Poster + field532:crypto AND active CFG0 UID+Counter ASCII Mirror (MIRROR_CONF=3 at Page 7 Byte 1)
+    const recs = [
+      { kind: 'smart_poster', uri: 'https://field532.dev/u?m=00000000000000x000000', title: 'Tap', lang: 'en', action: '0' },
+      { kind: 'f532_crypto', card_type: 'public_key', alg: 'ed25519', password_protected: true, key_id: 'AABBCCDD', label: 'K1', data_hex: '11223344' },
+    ];
+    const tlv = wrapNdefTlv(encodeRecords(recs));
+    const pages = [];
+    const totalBytes = new Uint8Array(45 * 4);
+    totalBytes.set([0x04, 0x11, 0x22, 0xBB, 0x33, 0x44, 0x55, 0x66, 0x00, 0x48, 0x00, 0x00, 0xE1, 0x10, 0x12, 0x00], 0);
+    totalBytes.set(tlv.subarray(0, Math.min(tlv.length, 36 * 4)), 16);
+    // NTAG213 CFG0 is Page 41: MIRROR_CONF=3 (bits 7:6 = 11), MIRROR_BYTE=1 (bits 5:4 = 01) -> 0xD0, MIRROR_PAGE=7, AUTH0=0xFF
+    totalBytes.set([0xD0, 0x00, 0x07, 0xFF], 41 * 4);
+    for (let p = 0; p < 45; p++) {
+      const sl = totalBytes.subarray(p * 4, p * 4 + 4);
+      const region = p <= 1 ? 'uid' : (p === 2 || p === 40 ? 'lock' : (p === 3 ? 'cc' : (p <= 39 ? 'user' : 'config')));
+      pages.push({ page: p, hex: fmtHex(sl), ascii: '....', region });
+    }
+    const t2Tag = { chip: 'NTAG213', family: 'type2', pages, records: recs, used_bytes: tlv.length };
+
+    const mirror = getActiveType2MirrorLayout(t2Tag);
+    assert.ok(mirror);
+    assert.equal(mirror.mirrorConf, 3);
+    assert.equal(mirror.startUserOff, 13); // (7 - 4) * 4 + 1
+    assert.equal(mirror.totalLen, 21);     // 14B UID + 1B 'x' + 6B Counter
+    assert.equal(describeType2PageRole(t2Tag, 7, 'user'), 'user · UID+Ctr');
+
+    const mirroredByteDoc = describeType2Byte(t2Tag, 7, 1);
+    assert.equal(mirroredByteDoc.offsetBadge, 'User +13 (0x0D)');
+    assert.ok(mirroredByteDoc.byteName.includes('UID Mirror'));
+    assert.ok(mirroredByteDoc.title.includes('Smart Poster ->'));
+
+    // Find field532:crypto Flags byte inside the TLV stream and confirm PWD_PROT bitfield decoding
+    let foundCryptoFlags = false;
+    for (let uOff = 0; uOff < tlv.length; uOff++) {
+      const pg = 4 + Math.floor(uOff / 4);
+      const bi = uOff % 4;
+      const doc = describeType2Byte(t2Tag, pg, bi);
+      if (doc.title.includes('Field532 Crypto Security Flags')) {
+        foundCryptoFlags = true;
+        assert.ok(doc.bits.some((b) => b.name === 'PWD_PROT' && b.active));
+        break;
+      }
+    }
+    assert.equal(foundCryptoFlags, true, 'Expected Field532 Crypto Security Flags byte to decode in Memory Explorer');
+
+    // 2. Multi-Tag & Non-Memory Smartcard Isolation:
+    // Memory Explorer structured sections must be EMPTY for null, Type 2 (uses pages), MIFARE Classic (uses sectors),
+    // virtual NDEF profiles, EMV cards, FIDO2 YubiKeys, PIV, ePassports, bare non-NDEF DESFire, and 0-block FeliCa
+    assert.deepEqual(buildStructuredMemorySections(null), []);
+    assert.deepEqual(buildStructuredMemorySections(t2Tag), []);
+    assert.deepEqual(buildStructuredMemorySections({ family: 'mifare_classic', sectors: [{ sector: 0, authed: true, blocks: [] }] }), []);
+    assert.deepEqual(buildStructuredMemorySections({ family: 'ndef', protocol: 'NDEF', ndef_hex: 'D1 01 05 54 02 65 6E 48 69' }), []);
+    assert.deepEqual(buildStructuredMemorySections({ family: 'type4', chip: 'Contactless EMV / Smart Card', emv: { apps: [{ aid: 'A0000000031010' }] }, pages: [], sectors: [] }), []);
+    assert.deepEqual(buildStructuredMemorySections({ family: 'type4', chip: 'Yubico YubiKey 5 NFC', security_card: { fido2: { versions: ['FIDO_2_0'] } }, pages: [], sectors: [] }), []);
+    assert.deepEqual(buildStructuredMemorySections({ family: 'desfire', chip: 'MIFARE DESFire EV2 4K', desfire: { chip: 'MIFARE DESFire EV2 4K', applications: [] }, pages: [], sectors: [] }), []);
+    assert.deepEqual(buildStructuredMemorySections({ family: 'type3', protocol: 'FeliCa (212 kbps)', felica: { idm: '01 02 03 04 05 06 07 08', ndef_blocks: [] }, pages: [], sectors: [] }), []);
+
+    // 3. UI & Multi-Tag Guard Audit in index.html & js/app.js
+    const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const appJs = fsNode.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+    assert.ok(html.includes('x-show="hasMemoryExplorer(lastTag)"'));
+    assert.ok(html.includes('structuredMemorySections(lastTag)'));
+    assert.ok(html.includes('inspectNtag424FileOffset(sp.offset, true)'));
+    assert.ok(html.includes('inspectNtag424SdmStart()'));
+    assert.ok(appJs.includes('this._activateReadTag(null, { multiTargets: found })'));
+  });
+});
+
+describe('Suite 35: NTAG 424 DNA End-to-End UX Polish (Auto-SDM Clear on Static Write, Clone EV2 Key, GetCardUID 0x51 & UI/README Guards)', () => {
+  it('auto-clears active SDM mirroring when writing static NDEF via writeNdef (both 00E0 EV2 and E0EE open modes) and supports cloneTag + readNtag424CardUid', async () => {
+    const { MockNTAG424DNA } = await import('../js/desfire.js');
+
+    const customK0 = 'B0B1B2B3B4B5B6B7B8B9BABBBCBDBEBF';
+    const mock424 = new MockNTAG424DNA(parseHex('04 24 42 77 88 99 AA'));
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock424));
+    const mgr = new TagManager(drv);
+
+    // Rotate K0 to customK0 and provision locked 00E0 SUN URL
+    await mgr.rotateNtag424Key({
+      keyNo: 0,
+      oldKeyHex: '00000000000000000000000000000000',
+      newKeyHex: customK0,
+      keyVersion: 1,
+      authKeyZeroHex: '00000000000000000000000000000000',
+    });
+    await mgr.provisionNtag424SunTag({
+      urlTemplate: 'https://loyalty.field532.dev/tap?p={PICC}&c={CMAC}',
+      authKeyHex: customK0,
+      accessHex: '00E0',
+      sdmMetaReadKeyNo: 0,
+      sdmFileReadKeyNo: 0,
+    });
+
+    // 1. readNtag424CardUid (0x51) recovers real 7B UID over CommMode.Full
+    const uidRes = await mgr.readNtag424CardUid({ keyNo: 0, keyHex: customK0 });
+    assert.equal(uidRes.uidCompact, '042442778899AA');
+
+    // 2. Writing a long static NDEF URL onto an active-SDM 00E0 NTAG 424 DNA automatically clears SDM so bytes 25..75 are NOT overwritten on tap!
+    const longStaticUrl = 'exchange.field532.dev/static-welcome-page-without-any-sun-mirroring-corruption';
+    const wLocked = await mgr.writeNdef(
+      [{ kind: 'uri', prefix: 'https://', uri: longStaticUrl }],
+      { ntag424KeyHex: customK0 },
+    );
+    assert.equal(wLocked.ev2_authed, true);
+    assert.equal(wLocked.sdm_cleared, true);
+    const readStatic1 = await mgr.readTag();
+    assert.equal(readStatic1.desfire.ntag424.sdmEnabled, false);
+    assert.equal(readStatic1.desfire.ntag424.ndefFileSettings.accessCompact, '00E0');
+    assert.equal(readStatic1.records[0].full_uri, `https://${longStaticUrl}`);
+
+    // 3. Provision E0EE (Open Write) SUN URL, then write static NDEF via plain ISO UPDATE BINARY -> also clears SDM automatically!
+    await mgr.provisionNtag424SunTag({
+      urlTemplate: 'https://loyalty.field532.dev/tap?p={PICC}&c={CMAC}',
+      authKeyHex: customK0,
+      accessHex: 'E0EE',
+      sdmMetaReadKeyNo: 1,
+      sdmFileReadKeyNo: 1,
+    });
+    const wOpen = await mgr.writeNdef(
+      [{ kind: 'uri', prefix: 'https://', uri: longStaticUrl }],
+      { ntag424KeyHex: customK0 },
+    );
+    assert.equal(wOpen.sdm_cleared, true);
+    const readStatic2 = await mgr.readTag();
+    assert.equal(readStatic2.desfire.ntag424.sdmEnabled, false);
+    assert.equal(readStatic2.records[0].full_uri, `https://${longStaticUrl}`);
+
+    // 4. cloneTag forwards ntag424KeyHex onto a 00E0 write-protected NTAG 424 DNA target
+    await mgr.disableNtag424SdmTag({ authKeyHex: customK0, accessHex: '00E0' });
+    const cloneRes = await mgr.cloneTag(
+      { chip: 'NTAG213', records: [{ kind: 'text', lang: 'en', text: 'Cloned onto 00E0 424' }] },
+      { mode: 'ndef', ntag424KeyHex: customK0 },
+    );
+    assert.equal(cloneRes.ev2_authed, true);
+    const afterClone = await mgr.readTag();
+    assert.equal(afterClone.records[0].text, 'Cloned onto 00E0 424');
+    await drv.disconnect();
+  });
+
+  it('verifies Read/Write/Clone NTAG 424 DNA UI guards and README synchronization', async () => {
+    const fsNode = await import('node:fs');
+    const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const appJs = fsNode.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+    const readme = fsNode.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+
+    assert.ok(!html.includes('JSON.stringify(s.params)'), 'Raw JSON.stringify SUN dump must be replaced with structured live SUN readout');
+    assert.ok(!html.includes('Password (AUTH0=<span'), 'Protection pill must use context-aware readTagProtectionLabel');
+    assert.ok(html.includes('readTagProtectionLabel(lastTag)'));
+    assert.ok(html.includes('ntag424KeyVersionsSummary(lastTag)'));
+    assert.ok(html.includes('readSunPreview(lastTag)'));
+    assert.ok(html.includes('<option value="256">NTAG 424 DNA (256B File 02)</option>'));
+    assert.ok(html.includes('writeHasSunPlaceholders()'));
+    assert.ok(html.includes('openWriteRecordInSunProvisioner()'));
+    assert.ok(html.includes('readNtag424RealUidAction()'));
+    assert.ok(appJs.includes('readTagProtectionLabel(tag)'));
+    assert.ok(readme.includes('NTAG 424 DNA SUN Offsets, Endianness & Static Overwrites'));
+    assert.ok(readme.includes('GetCardUID 0x51'));
+  });
+});
+
+describe('Suite 36: Complete NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Crypto, Auth, SUN Provisioner, Memory Explorer & UI', () => {
+  it('verifies official NXP AN12998, AN12999 & NT2H2421S0 test vectors (SUN-CMAC, 48B secp192r1 signature, 0x1A AES-128 mutual auth, reversed keys & capacitive pF)', async () => {
+    // 1. GET_VERSION (0x60) silicon identification across all 4 variants
+    assert.equal(identifyNtag22xFromVersion(parseHex('00 04 04 02 04 00 0F 03')), 'NTAG 223 DNA');
+    assert.equal(identifyNtag22xFromVersion(parseHex('00 04 04 08 04 00 0F 03')), 'NTAG 223 DNA StatusDetect');
+    assert.equal(identifyNtag22xFromVersion(parseHex('00 04 04 02 05 00 10 03')), 'NTAG 224 DNA');
+    assert.equal(identifyNtag22xFromVersion(parseHex('00 04 04 08 05 00 10 03')), 'NTAG 224 DNA StatusDetect');
+
+    // 2. Reversed-byte 4-page AES-128 key encoding (K[15]..K[00] per NT2H2421S0 Tables 24-25 & 28-29)
+    const demoKey = '000102030405060708090A0B0C0D0E0F';
+    const keyPages = encodeNtag22xKeyPages(demoKey);
+    assert.equal(fmtHex(keyPages[0]), '0F 0E 0D 0C');
+    assert.equal(fmtHex(keyPages[1]), '0B 0A 09 08');
+    assert.equal(fmtHex(keyPages[2]), '07 06 05 04');
+    assert.equal(fmtHex(keyPages[3]), '03 02 01 00');
+    assert.equal(fmtHex(decodeNtag22xKeyPages(...keyPages)).replace(/\s+/g, ''), demoKey);
+
+    // 3. Official AN12998 Figure 2 & Figure 5 SUN-CMAC vector (UID=04AA2BD2335780, Ctr=000001, Key=00..00)
+    const fig5Vec = computeNtag22xSunCmac({
+      uidHex: '04AA2BD2335780',
+      counter: 1,
+      sunKeyHex: NTAG22X_ZERO_KEY_HEX,
+    });
+    assert.equal(fig5Vec.dynamicSunHex, '04AA2BD2335780000001');
+    assert.equal(fig5Vec.sunCmacHex, 'B188AC6F69140B92');
+
+    // 3b. Official AN12998 Section 5.3.2 Table 2 SUN-CMAC vector (UID=04C767F2066180, Ctr=000003, Key=00..00)
+    const tab2Vec = computeNtag22xSunCmac({
+      uidHex: '04C767F2066180',
+      counter: 3,
+      sunKeyHex: NTAG22X_ZERO_KEY_HEX,
+    });
+    assert.equal(tab2Vec.fullCmacHex, '4837F3791479D73D09FE865947213988');
+    assert.equal(tab2Vec.sunCmacHex, '3779793DFE592188');
+
+    // 4. Official NT2H2421S0 Table 23 15-byte StatusDetect DynamicSUNData suffix
+    const cmacSd = computeNtag22xSunCmac({
+      uidHex: '04AA2BD2335780',
+      counter: 3,
+      ttAscii: 'CO00000000',
+      sunKeyHex: demoKey,
+    });
+    assert.equal(cmacSd.dynamicSunHex, '04AA2BD23357800000033F00000000');
+
+    // 5. Official AN12998 Figure 1 Auto-Offset vector: https://ntag.nxp.com/22x?m={UID}x{CTR}x{CMAC} with Factory Lock TLV
+    const tplVec = buildNtag22xSunTemplate({
+      urlTemplate: 'https://ntag.nxp.com/22x?m={UID}x{CTR}x{CMAC}',
+      chip: 'NTAG 223 DNA',
+      prependLockTlv: true,
+    });
+    assert.equal(tplVec.mirrorPage, 0x0B);
+    assert.equal(tplVec.mirrorByte, 3);
+    assert.equal(tplVec.cfg0Bytes[0], 0x98); // Bit 7 MIRROR_EN=1, Bits 4:3 MIRROR_BYTE=3
+
+    // 6. Official AN12998 Table 6 48-byte secp192r1 NXP Originality Signature verification
+    const sigOk = verifyNxpOriginalitySignature(parseHex(AN12998_DEMO_UID_HEX), parseHex(AN12998_DEMO_SIG48_HEX));
+    assert.equal(sigOk.verified, true);
+    assert.equal(sigOk.curve, 'secp192r1');
+    const badSig = parseHex(AN12998_DEMO_SIG48_HEX);
+    badSig[10] ^= 0x01;
+    assert.equal(verifyNxpOriginalitySignature(parseHex(AN12998_DEMO_UID_HEX), badSig).verified, false);
+
+    // 7. Official AN12998 Section 7.2 Table 5 3-pass AES-128 mutual auth (0x1A 0x00, IV=0) & SV2 session key
+    const mock224 = new MockNTAG22xDNA('224', {
+      aesKeyHex: NTAG22X_ZERO_KEY_HEX,
+      fixedRndBHex: '629FB1507560F896DA308E90E1C16894',
+    });
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock224));
+    const tList = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 500);
+    const authRes = await ntag224AuthAes(drv, tList[0].tg, NTAG22X_ZERO_KEY_HEX, {
+      rndAOverride: '06B56B43FF20100549D4BB8609B1FAE7',
+    });
+    assert.equal(authRes.authenticated, true);
+    assert.equal(authRes.sesAuthMacKeyHex, 'ED03090FB065B64E512F50AB9B4DD317');
+    await drv.disconnect();
+
+    // 8. Official AN12999 Section 4.4.6 capacitive StatusDetect pF calculation (88 40 00 7E 33 -> 4.357 pF)
+    const ctt = decodeNtag22xTtStatus(parseHex('88 40 00 7E 33'));
+    assert.equal(ctt.mode, 'capacitive');
+    assert.equal(ctt.intact, true);
+    assert.equal(ctt.mirrorAscii, 'CC7E004088');
+    assert.equal(ctt.capacitive.counterValue2Ext, 504);
+    assert.equal(ctt.capacitive.capacitancePf, 4.358);
+  });
+
+  it('runs full TagManager lifecycle on NTAG 223 DNA StatusDetect (PWD_AUTH, 49B SUN+TT, permanent STORE_TT_STATUS latch & Lab #15 0xA4)', async () => {
+    const mock = new MockNTAG22xDNA('223_sd');
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock));
+    const mgr = new TagManager(drv);
+
+    const initial = await mgr.readTag();
+    assert.equal(initial.chip, 'NTAG 223 DNA StatusDetect');
+    assert.equal(initial.user_bytes, 144);
+    assert.equal(initial.pages.length, 60);
+    assert.equal(initial.signature_verified, true);
+    assert.equal(initial.signature_curve, 'secp192r1');
+    assert.equal(initial.tamper_status.intact, true);
+
+    const customSunKey = 'A0A1A2A3A4A5A6A7A8A9AAABACADAEAF';
+    const prov = await mgr.provisionNtag22xSunTag({
+      urlTemplate: 'https://seal.field532.dev/v?m={UID}x{CTR}x{TT}x{CMAC}',
+      prependLockTlv: true,
+      newSunKeyHex: customSunKey,
+      newPasswordHex: 'CAFEBABE',
+      newPackHex: '5320',
+      auth0: 4,
+      protectRead: false,
+      storeTtStatus: true,
+    });
+    assert.equal(prov.chip, 'NTAG 223 DNA StatusDetect');
+    assert.equal(prov.mirrorLen, 49);
+
+    // Physical loop opens in RF field -> live='O' and stored latches permanently to 'O' (OO00000000)
+    mock.setTamperOpen(true);
+    const tap1 = await mgr.readTag();
+    assert.equal(tap1.tlv_layout.has_lock_control, true);
+    assert.equal(tap1.tlv_layout.lock_control_hex, '01 03 A0 0C 34');
+    assert.equal(tap1.tamper_status.intact, false);
+    const replayMap = {};
+    const v1 = verifyNtag22xSunUrl(tap1.records[0].full_uri, {
+      sunKeyHex: customSunKey,
+      replayState: replayMap,
+      updateReplayState: true,
+    });
+    assert.equal(v1.cmacVerified, true);
+    assert.equal(v1.statusDetect, true);
+    assert.equal(v1.ttAscii, 'OO00000000');
+    assert.equal(v1.replayStatus, 'fresh_tap');
+
+    // Attacker reseals wire -> live='C', but STORE_TT_STATUS keeps stored='O' (OC00000000 -> everOpened=true!)
+    mock.setTamperOpen(false);
+    const tap2 = await mgr.readTag();
+    const v2 = verifyNtag22xSunUrl(tap2.records[0].full_uri, {
+      sunKeyHex: customSunKey,
+      replayState: replayMap,
+      updateReplayState: true,
+    });
+    assert.equal(v2.cmacVerified, true);
+    assert.equal(v2.ttAscii, 'OC00000000');
+    assert.equal(v2.ttDecoded.everOpened, true);
+    assert.equal(v2.ttDecoded.intact, false);
+    assert.ok(v2.counter > v1.counter);
+
+    // Replaying tap1 URL is blocked by monotonic counter tracking
+    const replayCheck = verifyNtag22xSunUrl(tap1.records[0].full_uri, {
+      sunKeyHex: customSunKey,
+      replayState: replayMap,
+      updateReplayState: true,
+    });
+    assert.equal(replayCheck.replayStatus, 'replay_blocked');
+
+    // Lab #15 readTagTamperStatus decodes 5-byte StatusDetect response
+    const lab15 = await readTagTamperStatus(drv);
+    assert.equal(lab15.chip, 'NTAG 223 DNA StatusDetect');
+    assert.equal(lab15.intact, false);
+    assert.equal(lab15.statusDetect.mirrorAscii, 'OC00000000');
+    await drv.disconnect();
+  });
+
+  it('runs full TagManager lifecycle on NTAG 224 DNA StatusDetect (0x1A AES-128 auth, key locks, auto-MIRROR_EN clear on static write & clone)', async () => {
+    const mock = new MockNTAG22xDNA('224_sd');
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock));
+    const mgr = new TagManager(drv);
+
+    const customSunKey = '11223344556677889900AABBCCDDEEFF';
+    const customAesKey = 'FFEEDDCCBBAA00998877665544332211';
+
+    const prov = await mgr.provisionNtag22xSunTag({
+      urlTemplate: 'https://auth224.field532.dev/t?s={UID}x{CTR}x{CMAC}',
+      prependLockTlv: true,
+      newSunKeyHex: customSunKey,
+      newAesKeyHex: customAesKey,
+      auth0: 4,
+      protectRead: false,
+      lockSunKey: true,
+    });
+    assert.equal(prov.chip, 'NTAG 224 DNA StatusDetect');
+    assert.equal(prov.mirrorLen, 49); // Auto-upgraded {UID}x{CTR}x{CMAC} -> {UID}x{CTR}x{TT}x{CMAC} on SD silicon!
+    assert.equal(prov.keyCfgLocked, true);
+
+    // Standalone 0x1A mutual auth test passes with customAesKey and rejects wrong key
+    const authOk = await mgr.testNtag224AesAuth({ keyHex: customAesKey });
+    assert.equal(authOk.authenticated, true);
+    await assert.rejects(() => mgr.testNtag224AesAuth({ keyHex: NTAG22X_ZERO_KEY_HEX }));
+
+    // Unauthenticated phone tap reads 208B tag, verifies Lock TLV E0 0A 44, and write-only key pages read as 00 00 00 00
+    const tapped = await mgr.readTag();
+    assert.equal(tapped.user_bytes, 208);
+    assert.equal(tapped.pages.length, 76);
+    assert.equal(tapped.tlv_layout.lock_control_hex, '01 03 E0 0A 44');
+    assert.equal(tapped.ntag22x.sunKeyLocked, true);
+    assert.equal(tapped.pages[0x40].hex, '00 00 00 00');
+    assert.equal(tapped.pages[0x44].hex, '00 00 00 00');
+    const ver = verifyNtag22xSunUrl(tapped.records[0].full_uri, { sunKeyHex: customSunKey });
+    assert.equal(ver.cmacVerified, true);
+
+    // Locked SUNCMAC_KEY rejects overwrite attempts
+    await assert.rejects(() => mgr.provisionNtag22xSunTag({
+      urlTemplate: 'https://auth224.field532.dev/t?s={UID}x{CTR}x{TT}x{CMAC}',
+      currentAesKeyHex: customAesKey,
+      newSunKeyHex: NTAG22X_ZERO_KEY_HEX,
+    }));
+
+    // Unauthenticated static writeNdef fails (AUTH0=4), while authenticated writeNdef succeeds and auto-clears MIRROR_EN!
+    await assert.rejects(() => mgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'static.field532.dev/clean' }]));
+    const staticWrite = await mgr.writeNdef(
+      [{ kind: 'uri', prefix: 'https://', uri: 'static.field532.dev/clean-payload-over-previous-mirror-area' }],
+      { ntag224KeyHex: customAesKey },
+    );
+    assert.equal(staticWrite.mirror_cleared, true);
+
+    const afterStatic = await mgr.readTag();
+    assert.equal(afterStatic.ntag22x.mirrorEnabled, false);
+    assert.equal(afterStatic.records[0].full_uri, 'https://static.field532.dev/clean-payload-over-previous-mirror-area');
+
+    // Clone onto AUTH0-protected NTAG 224 DNA succeeds when ntag224KeyHex is supplied
+    const cloneRes = await mgr.cloneTag(
+      { chip: 'NTAG213', records: [{ kind: 'text', lang: 'en', text: 'Cloned onto AES-protected NTAG 224 DNA' }] },
+      { mode: 'ndef', ntag224KeyHex: customAesKey },
+    );
+    assert.equal(cloneRes.chip, 'NTAG 224 DNA StatusDetect');
+    const afterClone = await mgr.readTag();
+    assert.equal(afterClone.records[0].text, 'Cloned onto AES-protected NTAG 224 DNA');
+    await drv.disconnect();
+  });
+
+  it('round-trips NTAG 223/224 DNA across Lossless JSON, Flipper .nfc, Raw .bin (240B/304B) and bit-level Memory Explorer', async () => {
+    const mock = new MockNTAG22xDNA('224');
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mock));
+    const mgr = new TagManager(drv);
+
+    await mgr.provisionNtag22xSunTag({
+      urlTemplate: 'https://mem.field532.dev/u?m={UID}x{CTR}x{CMAC}',
+      auth0: 16,
+    });
+    const tag = await mgr.readTag();
+    await drv.disconnect();
+
+    // 1. Lossless JSON round-trip
+    const fromJson = importTagJson(exportTagJson(tag));
+    assert.equal(fromJson.chip, 'NTAG 224 DNA');
+    assert.equal(fromJson.ntag22x.mirrorEnabled, true);
+    assert.equal(fromJson.ntag22x.mirrorLen, 38);
+
+    // 2. Flipper .nfc round-trip (76 pages)
+    const flpText = exportFlipperNfc(tag);
+    assert.ok(flpText.includes('Pages total: 76'));
+    const fromFlp = importFlipperNfc(flpText);
+    assert.equal(fromFlp.chip, 'NTAG 224 DNA');
+    assert.equal(fromFlp.user_bytes, 208);
+    assert.equal(fromFlp.ntag22x.mirrorEnabled, true);
+
+    // 3. Raw binary .bin round-trip (304B = 76p NTAG 224 DNA; 240B = 60p NTAG 223 DNA)
+    const raw304 = exportRawBinary(tag);
+    assert.equal(raw304.length, 304);
+    const fromBin304 = importRawBinary(raw304, 'ntag224.bin');
+    assert.equal(fromBin304.chip, 'NTAG 224 DNA');
+    assert.equal(fromBin304.ntag22x.mirrorEnabled, true);
+
+    const mock223 = new MockNTAG22xDNA('223');
+    const drv223 = new PN532Driver();
+    await drv223.connect(new MockPN532Transport(mock223));
+    const tag223 = await new TagManager(drv223).readTag();
+    await drv223.disconnect();
+    const raw240 = exportRawBinary(tag223);
+    assert.equal(raw240.length, 240);
+    assert.equal(importRawBinary(raw240, 'ntag223.bin').chip, 'NTAG 223 DNA');
+
+    // 4. Memory Explorer bit-level inspection for NTAG 224 DNA
+    const mirrorLayout = getActiveType2MirrorLayout(tag);
+    assert.ok(mirrorLayout);
+    assert.equal(mirrorLayout.totalLen, 38);
+    assert.ok(mirrorLayout.modeLabel.includes('SUNCMAC'));
+
+    const dLockDesc = describeType2Byte(tag, 0x38, 0);
+    assert.ok(dLockDesc.title.includes('Dynamic Lock'));
+    assert.ok(dLockDesc.pageDesc.includes('4 pages per bit'));
+
+    const cfg0B0 = describeType2Byte(tag, 0x39, 0);
+    assert.ok(cfg0B0.bits.some((b) => b.name === 'MIRROR_EN' && b.active));
+    assert.ok(cfg0B0.bits.some((b) => b.name.includes('MIRROR_BYTE')));
+
+    const cfg0Auth0 = describeType2Byte(tag, 0x39, 3);
+    assert.ok(cfg0Auth0.byteDesc.includes('Pages 16'));
+
+    const keyCfgDesc = describeType2Byte(tag, 0x3D, 0);
+    assert.ok(keyCfgDesc.title.includes('KEY_CFG'));
+
+    const cntLimDesc = describeType2Byte(tag, 0x3F, 0);
+    assert.ok(cntLimDesc.title.includes('NFC_CNT_LIM'));
+
+    const aesKeyDesc = describeType2Byte(tag, 0x40, 0);
+    assert.ok(aesKeyDesc.title.includes('AES_KEY'));
+    assert.ok(aesKeyDesc.byteName.includes('K15'));
+
+    const sunKeyDesc = describeType2Byte(tag, 0x44, 0);
+    assert.ok(sunKeyDesc.title.includes('SUNCMAC_KEY'));
+
+    const mirroredUserByte = describeType2Byte(tag, tag.ntag22x.mirrorPage, tag.ntag22x.mirrorByte);
+    assert.ok(mirroredUserByte.byteDesc.includes('Dynamic UID ASCII Mirror'));
+  });
+
+  it('enforces UI, README & Service Worker completeness, zero duplicate cards, Multi-Tag isolation, version 1.3.8 & zero new emojis', async () => {
+    const fsNode = await import('node:fs');
+    const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const appJs = fsNode.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
+    const ntag22xJs = fsNode.readFileSync(new URL('../js/ntag22x.js', import.meta.url), 'utf8');
+    const swJs = fsNode.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+    const buildPy = fsNode.readFileSync(new URL('../build_singlefile.py', import.meta.url), 'utf8');
+    const readme = fsNode.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
+
+    // Version & offline caches untouched at 1.3.8 while registering js/ntag22x.js
+    assert.equal(FIELD532_VERSION, '1.3.8');
+    assert.ok(swJs.includes("const CACHE_NAME = 'field532-v1.3.8';"));
+    assert.ok(swJs.includes("'./js/ntag22x.js'"));
+    assert.ok(buildPy.includes('"js/ntag22x.js"'));
+
+    // CHIP_DOCS present for all 4 NTAG 223/224 DNA variants
+    for (const chipName of NTAG22X_CHIPS) {
+      assert.ok(CHIP_DOCS[chipName], `Missing CHIP_DOCS for ${chipName}`);
+    }
+
+    // Read, Write, Clone #6 & Lab #15 hooks and Multi-Tag isolation (lastTag && lastTag.ntag22x)
+    assert.ok(html.includes('x-show="lastTag && lastTag.ntag22x"'));
+    assert.ok(html.includes('<option value="208">NTAG 224 DNA (208B)</option>'));
+    assert.ok(html.includes("mirrorCardMode === 'ntag22x'"));
+    assert.ok(html.includes('provisionNtag22xAction()'));
+    assert.ok(html.includes('verifyNtag22xUrlAction()'));
+    assert.ok(html.includes('toggleNtag22xTapSimulator()'));
+    assert.ok(appJs.includes('writeSunPlaceholderTarget()'));
+
+    // Exactly 14 Clone & Other numbered cards (no duplicate overlapping cards added!)
+    const cloneSection = html.split('<!-- ==================== CLONE & OTHER TAB ==================== -->')[1]
+      .split('<!-- ==================== EMULATE TAB ==================== -->')[0];
+    const cardTitles = [...cloneSection.matchAll(/class="lab-head-title"[^>]*>\s*(?:<span>\s*)?(\d+)\./g)].map((m) => Number(m[1]));
+    assert.deepEqual(cardTitles, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+
+    // Zero emoji characters in newly added js/ntag22x.js
+    assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(ntag22xJs), false);
+
+    // README documents NTAG 223/224 DNA (StatusDetect) and ntag22x.js
+    assert.ok(readme.includes('NTAG 223 DNA / NTAG 224 DNA'));
+    assert.ok(readme.includes('ntag22x.js'));
+  });
+});
+describe('Suite 37: Wild Flipper .nfc Edge Cases (Single-Nibble Hex, Partial Trailers, FeliCa v1-v4, Type 2/NTAG 22x Aliases & Type 5 SLIX)', () => {
+  it('normalizes single-nibble hex bytes (1 or 2 per line) and partial ?? sector trailers in MIFARE Classic dumps', () => {
+    const skylandersLikeNfc = [
+      'Filetype: Flipper NFC device',
+      'Version: 3',
+      'Device type: Mifare Classic',
+      'UID: E6 CC A9 5',
+      'ATQA: 0 4',
+      'SAK: 8',
+      'Mifare Classic type: 1K',
+      'Data format version: 2',
+      'Block 0: E6 CC A9 05 8A 08 04 00 C4 03 00 00 00 00 00 12',
+      'Block 1: 4 0 00 00 4A 9F 8E BF 07 05 01 00 00 00 A9 9',
+      'Block 2: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00',
+      // Key A known, Key B masked as ?? -> trailer must be preserved without fabricating Key B
+      'Block 3: 4B 0B 20 10 7C CB 7F 07 88 40 ?? ?? ?? ?? ?? ??',
+      'Block 4: ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??',
+      'Block 7: ?? ?? ?? ?? ?? ?? 78 77 88 C1 B0 B1 B2 B3 B4 B5',
+    ].join('\n');
+
+    const tag = importFlipperNfc(skylandersLikeNfc);
+    assert.equal(tag.family, 'mifare_classic');
+    assert.equal(tag.chip, 'MIFARE Classic 1K');
+    assert.equal(tag.uid, 'E6 CC A9 05');
+    assert.equal(tag.atqa, '00 04');
+    assert.equal(tag.sak, '0x08');
+    // Block 1 had three single-nibble tokens (4, 0, 9) — must align to 16 exact bytes, never drop or shift!
+    assert.equal(tag.sectors[0].blocks[1].hex, '04 00 00 00 4A 9F 8E BF 07 05 01 00 00 00 A9 09');
+    assert.equal(tag.sectors[0].key_a, '4B0B20107CCB');
+    assert.equal(tag.sectors[0].key_b || '', '');
+    // Sector 1 had unread Block 4 (all ??) + Key-B-only trailer on Block 7
+    assert.equal(tag.sectors[1].authed, true);
+    assert.equal(tag.sectors[1].key_a, '');
+    assert.equal(tag.sectors[1].key_b, 'B0B1B2B3B4B5');
+    assert.equal(tag.sectors[1].key_type, 'B');
+  });
+
+  it('parses Flipper FeliCa Data format v1 (18B status+block) and v2/v3/v4 service tables + Type 3 NDEF AIB', () => {
+    const felicaV1 = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: FeliCa',
+      'UID: 29 9F FA 53 AB 75 87 6E',
+      'Data format version: 1',
+      'Manufacture id: 29 9F FA 53 AB 75 87 6E',
+      'Manufacture parameter: 00 F1 00 00 00 01 43 00',
+      'Blocks total: 2',
+      'Blocks read: 2',
+      'Block 0: 00 00 DE AD BE EF 00 00 00 00 00 00 00 00 DE AD BE EF',
+      'Block 1: 00 00 00 11 22 33 44 55 66 77 88 99 AA BB CC DD EE FF',
+    ].join('\n');
+    const tV1 = importFlipperNfc(felicaV1);
+    assert.equal(tV1.family, 'type3');
+    assert.equal(tV1.protocol, 'FeliCa');
+    assert.equal(tV1.sectors.length, 0);
+    assert.equal(tV1.felica.idm, '29 9F FA 53 AB 75 87 6E');
+    assert.equal(tV1.felica.last_service_result.blocks[0].hex, 'DE AD BE EF 00 00 00 00 00 00 00 00 DE AD BE EF');
+
+    // Construct v3 FeliCa dump with a valid NFC Forum Type 3 NDEF Attribute Info Block on Service 000B
+    const ndefBytes = encodeRecords([{ kind: 'uri', prefix: 'https://', uri: 'f532.io' }]);
+    const aib = new Uint8Array([0x10, 0x04, 0x01, 0x00, 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, ndefBytes.length, 0x00, 0x00]);
+    let sum = 0;
+    for (let i = 0; i < 14; i++) sum += aib[i];
+    aib[14] = (sum >> 8) & 0xFF;
+    aib[15] = sum & 0xFF;
+    const blk1 = new Uint8Array(16);
+    blk1.set(ndefBytes.slice(0, 16), 0);
+
+    const felicaV3 = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: FeliCa',
+      'UID: 01 12 34 56 78 9A BC DE',
+      'Data format version: 3',
+      'Manufacture id: 01 12 34 56 78 9A BC DE',
+      'Manufacture parameter: 0B 0B 08 20 20 20 FF FF',
+      'IC Type: FeliCa Standard RC-S9X4, Japan Transit IC',
+      'System 00: 12FC | Key version 0001 |',
+      'Service 000: | Code 0009 | Attrib. 09 | Public  | Random | Read/Write | Key version 0003 |',
+      'Service 001: | Code 000B | Attrib. 0B | Public  | Random | Read Only  | Key version 0004 |',
+      `Block 0000: | Service code 000B | Block index 00 | Data: ${fmtHex(aib)} |`,
+      `Block 0001: | Service code 000B | Block index 01 | Data: ${fmtHex(blk1)} |`,
+    ].join('\n');
+
+    const tV3 = importFlipperNfc(felicaV3);
+    assert.equal(tV3.family, 'type3');
+    assert.equal(tV3.chip, 'FeliCa Standard RC-S9X4, Japan Transit IC');
+    assert.deepEqual(tV3.felica.system_codes, ['12FC']);
+    assert.equal(tV3.user_bytes, 208);
+    assert.equal(tV3.records.length, 1);
+    assert.equal(tV3.records[0].full_uri, 'https://f532.io');
+
+    // Verify FeliCa Flipper .nfc export -> import round-trip
+    const rtFelica = importFlipperNfc(exportFlipperNfc(tV3));
+    assert.equal(rtFelica.family, 'type3');
+    assert.equal(rtFelica.records[0].full_uri, 'https://f532.io');
+  });
+
+  it('maps Flipper Ultralight 11/21/C & NTAG 22x aliases, out-of-order pages, lock/AUTH0 flags, SLIX Type 5 dumps, and rejects non-tag .nfc resources', () => {
+    const ul11Lines = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: Mifare Ultralight 11',
+      'UID: 04 11 22 33 44 55 66',
+      'ATQA: 00 44',
+      'SAK: 00',
+      'Page 3: E1 10 06 00',
+      'Page 0: 04 11 22 BD',
+      'Page 1: 33 44 55 66',
+      'Page 2: 00 48 0F 00',
+      'Page 4: 03 00 FE 00',
+    ];
+    for (let p = 5; p < 16; p++) ul11Lines.push(`Page ${p}: 00 00 00 00`);
+    ul11Lines.push('Page 16: 04 00 00 04'); // CFG0 AUTH0 = page 4
+    for (let p = 17; p < 20; p++) ul11Lines.push(`Page ${p}: 00 00 00 00`);
+
+    const ul11 = importFlipperNfc(ul11Lines.join('\r\n'));
+    assert.equal(ul11.chip, 'MIFARE Ultralight EV1 (48B)');
+    assert.equal(ul11.user_bytes, 48);
+    assert.equal(ul11.locked, true);
+    assert.equal(ul11.password_protected, true);
+    assert.equal(ul11.auth0, 4);
+    assert.equal(ul11.pages[16].region, 'config');
+
+    // NTAG 223 DNA Flipper alias + 60-page geometry + NTAG 22x config summary
+    const n223Lines = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: NTAG/Ultralight',
+      'NTAG/Ultralight type: NTAG 223 DNA',
+      'UID: 04 1A 2B 3C 4D 5E 6F',
+      'ATQA: 00 44',
+      'SAK: 00',
+      'Mifare version: 00 04 04 02 01 00 11 03',
+      'Page 0: 04 1A 2B 00',
+      'Page 1: 3C 4D 5E 6F',
+      'Page 2: 00 00 00 00',
+      'Page 3: E1 10 12 00',
+      'Page 4: 03 00 FE 00',
+    ];
+    for (let p = 5; p < 60; p++) n223Lines.push(`Page ${p}: 00 00 00 00`);
+    const n223 = importFlipperNfc(n223Lines.join('\n'));
+    assert.equal(n223.chip, 'NTAG 223 DNA');
+    assert.equal(n223.user_bytes, 144);
+    assert.ok(n223.ntag22x);
+
+    const slixNfc = [
+      'Filetype: Flipper NFC device',
+      'Version: 4',
+      'Device type: SLIX',
+      'UID: E0 04 01 50 AA BB CC DD',
+      'Block Count: 4',
+      'Block Size: 04',
+      'Data Content: E1 40 04 00 03 08 D1 01 04 54 02 65 6E 4F FE 00',
+      'Security Status: 00 00 00 01',
+    ].join('\n');
+    const slix = importFlipperNfc(slixNfc);
+    assert.equal(slix.family, 'type5');
+    assert.equal(slix.protocol, 'ISO15693-3');
+    assert.equal(slix.user_bytes, 16);
+    assert.equal(slix.locked, true);
+    assert.equal(slix.pages.length, 0);
+    assert.equal(slix.records.length, 1);
+    assert.equal(slix.records[0].text, 'O');
+
+    assert.throws(() => importFlipperNfc('Filetype: Flipper EMV resources\nVersion: 1\nA0000000031010: VISA'), /Unsupported Flipper file type/);
+    assert.throws(() => importFlipperNfc('# Default keys\nFFFFFFFFFFFF\nA0A1A2A3A4A5\n'), /key dictionary/i);
   });
 });

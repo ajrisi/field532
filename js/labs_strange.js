@@ -371,8 +371,9 @@ export async function scanSmartcardAppletsAndForensics(drv) {
     try {
       const sig = await drv.inDataExchange(t.tg, new Uint8Array([NTAG_CMD_READ_SIG, 0x00]), 600);
       if (sig.status === 0 && sig.data.length >= 32) {
-        const v = verifyNxpOriginalitySignature(t.uid, sig.data.slice(0, 32));
-        findings.push(v.verified ? `Genuine NXP Silicon (${v.keyName})` : 'READ_SIG present but unverified (possible compatible/clone)');
+        const sigSlice = sig.data.length >= 48 ? sig.data.slice(0, 48) : sig.data.slice(0, 32);
+        const v = verifyNxpOriginalitySignature(t.uid, sigSlice);
+        findings.push(v.verified ? `Genuine NXP Silicon (${v.keyName})` : `READ_SIG (${sigSlice.length}B) present but unverified (possible compatible/clone)`);
       }
     } catch {}
   } else if ([0x08, 0x18].includes(sak)) {

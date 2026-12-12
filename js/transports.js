@@ -410,14 +410,20 @@ export class MockPN532Transport extends BufferedTransport {
         this._enqueue(cmd, new Uint8Array([0x00]));
       } else {
         this.tag.authenticated = false;
+        if (typeof this.tag.onResetSelection === 'function') this.tag.onResetSelection();
         const u = this.tag.uid;
-        this._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x00, 0x44, 0x00, u.length]), u));
+        const atqa = this.tag.atqa || new Uint8Array([0x00, 0x44]);
+        const sak = this.tag.sak ?? 0x00;
+        const ats = this.tag.ats || new Uint8Array(0);
+        this._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, atqa[0], atqa[1], sak, u.length]), u, ats));
       }
     } else if (cmd === CMD_IN_AUTO_POLL) {
       if (!this.tag) this._enqueue(cmd, new Uint8Array([0x00]));
       else {
         const u = this.tag.uid;
-        const inner = concatBytes(new Uint8Array([0x01, 0x00, 0x44, 0x00, u.length]), u);
+        const atqa = this.tag.atqa || new Uint8Array([0x00, 0x44]);
+        const sak = this.tag.sak ?? 0x00;
+        const inner = concatBytes(new Uint8Array([0x01, atqa[0], atqa[1], sak, u.length]), u);
         this._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x00, inner.length]), inner));
       }
     } else if (cmd === CMD_IN_DATA_EXCHANGE) {

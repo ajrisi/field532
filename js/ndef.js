@@ -171,10 +171,15 @@ export const FACTORY_LOCK_CONTROL_TLVS = {
   'NTAG I2C Plus 2K': new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
   'MIFARE Ultralight EV1 (128B)': new Uint8Array([0x01, 0x03, 0x90, 0x0A, 0x34]),
   'MIFARE Ultralight C': new Uint8Array([0x01, 0x03, 0xA0, 0x10, 0x44]),
+  'NTAG 223 DNA': new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
+  'NTAG 223 DNA StatusDetect': new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
+  'NTAG 224 DNA': new Uint8Array([0x01, 0x03, 0xE0, 0x0A, 0x44]),
+  'NTAG 224 DNA StatusDetect': new Uint8Array([0x01, 0x03, 0xE0, 0x0A, 0x44]),
 };
 
 export const LOCK_CONTROL_TLV_PRESETS = [
-  { valueHex: 'A0 0C 34', fullHex: '01 03 A0 0C 34', label: 'NTAG213 (01 03 A0 0C 34)' },
+  { valueHex: 'A0 0C 34', fullHex: '01 03 A0 0C 34', label: 'NTAG213 / 223 DNA (01 03 A0 0C 34)' },
+  { valueHex: 'E0 0A 44', fullHex: '01 03 E0 0A 44', label: 'NTAG 224 DNA (01 03 E0 0A 44)' },
   { valueHex: '88 0A 66', fullHex: '01 03 88 0A 66', label: 'NTAG215 (01 03 88 0A 66)' },
   { valueHex: 'E8 0E 66', fullHex: '01 03 E8 0E 66', label: 'NTAG216 / I2C+ (01 03 E8 0E 66)' },
   { valueHex: '90 0A 34', fullHex: '01 03 90 0A 34', label: 'NTAG212 / UL EV1 128B (01 03 90 0A 34)' },
@@ -215,6 +220,7 @@ export function getFactoryLockControlTlv(chipOrCapacity = 'NTAG213', customHex =
     if (chipOrCapacity <= 48) return null;
     if (chipOrCapacity <= 128) return FACTORY_LOCK_CONTROL_TLVS.NTAG212.slice();
     if (chipOrCapacity <= 144) return FACTORY_LOCK_CONTROL_TLVS.NTAG213.slice();
+    if (chipOrCapacity <= 208) return FACTORY_LOCK_CONTROL_TLVS['NTAG 224 DNA'].slice();
     if (chipOrCapacity <= 504) return FACTORY_LOCK_CONTROL_TLVS.NTAG215.slice();
     return FACTORY_LOCK_CONTROL_TLVS.NTAG216.slice();
   }

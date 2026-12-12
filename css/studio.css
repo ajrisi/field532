@@ -176,3 +176,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
 .kp-res-box { border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; font-size: 12px; }
 .kp-res-ok { background: rgba(22, 163, 74, 0.14); border: 1px solid var(--green); }
 .kp-res-err { background: rgba(220, 38, 38, 0.14); border: 1px solid var(--red); }
+.byte-pill-pinned { outline: 2px solid var(--accent); background: rgba(249, 115, 22, 0.20); font-weight: 700; }
+.byte-t4-nlen { background: rgba(124, 58, 237, 0.13); color: var(--purple); border-color: rgba(124, 58, 237, 0.28); font-weight: 600; }
+.byte-sdm-picc { background: rgba(37, 99, 235, 0.14); color: var(--blue); border-color: rgba(37, 99, 235, 0.34); font-weight: 600; }
+.byte-sdm-uid { background: rgba(37, 99, 235, 0.12); color: var(--blue); border-color: rgba(37, 99, 235, 0.28); font-weight: 600; }
+.byte-sdm-ctr { background: rgba(217, 119, 6, 0.15); color: var(--amber); border-color: rgba(217, 119, 6, 0.35); font-weight: 600; }
+.byte-sdm-macin { border-bottom: 2px dashed var(--amber); border-radius: 4px 4px 2px 2px; }
+.byte-sdm-mac { background: rgba(22, 163, 74, 0.15); color: var(--green); border-color: rgba(22, 163, 74, 0.36); font-weight: 600; }
+.byte-t2-mirror { background: rgba(37, 99, 235, 0.13); color: var(--blue); border-color: rgba(37, 99, 235, 0.32); font-weight: 600; }
+.grid-kv .kv-val.kv-val-wrap { white-space: normal; word-break: break-word; }
