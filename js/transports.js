@@ -175,6 +175,7 @@ export class PythonBridgeTransport extends BufferedTransport {
     super('Python Serial Bridge');
     this.baseUrl = baseUrl;
     this._es = null;
+    this._pendingFlush = false;
     this.usbInfo = { vid: '', pid: '' };
     this.boardProfile = { ...BOARD_PROFILES.generic };
     this.baudRate = 115200;
@@ -204,6 +205,7 @@ export class PythonBridgeTransport extends BufferedTransport {
     this.label = this.boardProfile.isNulllab
       ? `Python Bridge (NULLLAB CH343P · ${data.port})`
       : `Python Bridge (${data.port})`;
+    this._pendingFlush = false;
     this.connected = true;
 
     this._es = new EventSource(`${this.baseUrl}/bridge/stream`);
@@ -218,16 +220,20 @@ export class PythonBridgeTransport extends BufferedTransport {
   async flushInput() {
     await super.flushInput();
     if (this.connected) {
-      await fetch(`${this.baseUrl}/bridge/flush`, { method: 'POST' }).catch(() => {});
+      this._pendingFlush = true;
     }
   }
 
   async write(bytes) {
     if (!this.connected) throw new Error('Python Bridge not connected');
+    const flush = this._pendingFlush;
+    this._pendingFlush = false;
+    if (flush) this._buf.length = 0;
+    const payload = flush ? { hex: fmtHexCompact(bytes), flush: true } : { hex: fmtHexCompact(bytes) };
     const r = await fetch(`${this.baseUrl}/bridge/write`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hex: fmtHexCompact(bytes) }),
+      body: JSON.stringify(payload),
     });
     const data = await r.json();
     if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge write failed');
@@ -247,6 +253,7 @@ export class PythonBridgeTransport extends BufferedTransport {
 
   async close() {
     this.connected = false;
+    this._pendingFlush = false;
     if (this._es) { this._es.close(); this._es = null; }
     await fetch(`${this.baseUrl}/bridge/close`, { method: 'POST' }).catch(() => {});
   }

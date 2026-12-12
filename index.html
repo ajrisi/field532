@@ -45,13 +45,15 @@
         <option :value="p.device" x-text="p.device"></option>
       </template>
     </select>
-    <select x-model.number="baudrate" :disabled="connected" style="width:104px" title="PN532 High-Speed UART (HSU) baud rate in bps (115200 is the NXP hardware power-on default; Field532 also auto-recovers active 230.4k–1.288M Turbo sessions on reconnect).">
+    <select x-model.number="baudrate" :disabled="connected" style="width:112px" title="Active PN532 High-Speed UART (HSU) baud rate in bps (115200 is the NXP power-on default; NULLLAB CH343P modules auto-negotiate 1,288,000 bps Turbo HSU on connect and update this selector to display the live verified link rate).">
       <option value="115200">115200</option>
       <option value="230400">230400</option>
       <option value="460800">460800</option>
       <option value="921600">921600</option>
       <option value="1288000">1288000</option>
       <option value="57600">57600</option>
+      <option value="38400">38400</option>
+      <option value="19200">19200</option>
       <option value="9600">9600</option>
     </select>
     <button class="btn-primary" @click="connected ? disconnect() : connect()" :disabled="busy" x-text="connected ? 'Disconnect' : 'Connect'" title="Open or close the selected PN532 serial transport (runs wakeup + SAMConfiguration + GetFirmwareVersion)."></button>
@@ -97,7 +99,7 @@
       <h3>
         <span>Scan &amp; Inspect Tag</span>
         <div class="row">
-          <label class="row" style="font-size:12.5px" title="Continuously poll every 500ms and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
+          <label class="row" style="font-size:12.5px" title="Continuously poll at high cadence (~20 Hz ISO 14443-A with interleaved FeliCa, ISO 14443-B, and Jewel/Topaz probes) and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:180px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x / NTAG 223 DNA PWD_AUTH (0x1B) password for reading password-protected Type 2 tags.">
           <button type="button" class="btn-sm" :class="ntag22xForm.activeForReadWrite ? 'btn-blue' : ''" @click="ntag22xForm.activeForReadWrite = !ntag22xForm.activeForReadWrite" title="Enable automatic 3-pass AES-128 mutual authentication (0x1A 0x00) when reading or modifying protected NTAG 224 DNA or MIFARE Ultralight AES (including CMAC_PROT) tags.">224/UL AES</button>
           <input type="text" x-show="ntag22xForm.activeForReadWrite" x-model="ntag22xForm.aesKeyHex" placeholder="224 / UL-AES Key (32 hex)" style="width:210px" class="mono" title="16-byte (32 hex char) AES-128 key used for NTAG 224 DNA AES_KEY or MIFARE Ultralight AES DataProtKey 3-pass mutual authentication (0x1A 0x00 + CMAC_PROT) when 224/UL AES is active.">
@@ -111,7 +113,20 @@
         </div>
       </h3>
 
-      <template x-if="!lastTag && !multiTargets.length && !importedBundle">
+      <div class="kv" x-show="detectingTag" style="display:none;margin-bottom:12px;border-left:3px solid var(--accent)" title="Live target activation state: UID and modulation have been captured by InListPassiveTarget while full memory and applet contents are being read.">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div>
+            <b style="color:var(--accent)">Tag Detected - Reading Memory...</b>
+            <span class="mono" style="margin-left:8px" x-text="detectingTag ? ('UID: ' + (detectingTag.uid || '-')) : ''"></span>
+          </div>
+          <div class="row" style="gap:6px">
+            <span class="pill pill-blue" x-text="detectingTag ? (detectingTag.family_hint || detectingTag.protocol) : ''" title="Provisional protocol / SAK classification captured during RF anti-collision before full memory inspection completes."></span>
+            <span class="pill pill-amber" x-show="detectingTag && detectingTag.multi_count > 1" x-text="detectingTag ? (detectingTag.multi_count + ' targets on coil') : ''" title="Multiple passive targets responded during RF anti-collision."></span>
+          </div>
+        </div>
+      </div>
+
+      <template x-if="!lastTag && !multiTargets.length && !importedBundle && !detectingTag">
         <div class="muted" style="padding:28px 0;text-align:center">
           <span x-show="!connected">Connect your PN532 (or switch to <b>Simulator Mode</b> to try it immediately), tap a tag, and click <b>Tap &amp; Read Tag</b>.</span>
           <span x-show="connected && busy" style="color:var(--accent);font-weight:600">◉ Waiting for tag - hold an NFC tag or card against the PN532 reader…</span>
@@ -2718,7 +2733,7 @@
         <div class="field" style="margin-top:12px">
           <label class="tip-label" title="Sends PN532 SetSerialBaudRate (0x10, up to 1,288,000 bps code 0x08 on WCH CH343P / NULLLAB) and verifies link margin with 3x 16-byte Diagnose (0x00) loopback bursts.">High-Speed &amp; Turbo HSU Baud Rate (SetSerialBaudRate 0x10)</label>
           <div class="kv" x-show="boardProfile && boardProfile.isNulllab" style="margin-bottom:8px;border-left:3px solid var(--green);font-size:11.5px">
-            <b>NULLLAB Hardware Profile Detected (<span class="mono" x-text="(boardProfile && boardProfile.vid) ? (boardProfile.vid + ':' + boardProfile.pid) : '1a86:55d3'"></span> · WCH CH343P 6 Mbps):</b> Supports native <b>1,288,000 bps (11.2x Turbo HSU)</b>. Click <b>Auto-Turbo</b> to negotiate and loopback-verify the fastest zero-error rate against any cable loading on <code>J2</code>.
+            <b>NULLLAB Hardware Profile Detected (<span class="mono" x-text="(boardProfile && boardProfile.vid) ? (boardProfile.vid + ':' + boardProfile.pid) : '1a86:55d3'"></span> · WCH CH343P 6 Mbps):</b> Automatically negotiates native <b>1,288,000 bps (11.2x Turbo HSU)</b> on connect with 3-burst loopback verification (stepping down cleanly if cable loading on <code>J2</code> introduces bit errors) and updates the baud selector to show the live link speed.
           </div>
           <div class="kv" x-show="!boardProfile || !boardProfile.isNulllab" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
             <b>Device Warning:</b> Switching baud rate takes effect immediately on the PN532. Use <b>Auto-Turbo</b> to step down safely with loopback verification; unplug and replug USB to reset to 115,200 bps if needed.
@@ -2730,6 +2745,10 @@
               <option value="460800">460,800 bps (4x)</option>
               <option value="921600">921,600 bps (8x Standard Max)</option>
               <option value="1288000">1,288,000 bps (11.2x CH343P / NULLLAB Turbo)</option>
+              <option value="57600">57,600 bps (0.5x)</option>
+              <option value="38400">38,400 bps</option>
+              <option value="19200">19,200 bps</option>
+              <option value="9600">9,600 bps</option>
             </select>
             <button class="btn-sm btn-primary" @click="autoNegotiateTurboBaud()" :disabled="!connected || busy" title="Automatically test from highest supported Turbo baud (1.288 Mbps on NULLLAB CH343P) downward with 3x 16-byte Diagnose (0x00) loopback bursts.">Auto-Turbo</button>
             <button class="btn-sm btn-danger" @click="applyHighSpeedBaud()" :disabled="!connected || busy" title="Switch PN532 and host serial transport directly to the selected baud rate and verify link integrity with 3x 16-byte Diagnose (0x00) loopback bursts.">Switch Baud</button>

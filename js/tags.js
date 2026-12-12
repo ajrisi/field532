@@ -741,46 +741,71 @@ export class TagManager {
     return true;
   }
 
+  _getSavedPassiveRetries() {
+    return (this.drv && Number.isInteger(this.drv.passiveActivationRetries))
+      ? this.drv.passiveActivationRetries
+      : 0x20;
+  }
+
+  async _applyPassiveRetries(passiveRetries, { quiet = true } = {}) {
+    if (!this.drv) return;
+    if (typeof this.drv.ensurePassiveRetries === 'function') {
+      await this.drv.ensurePassiveRetries(passiveRetries, { quiet });
+    } else if (typeof this.drv.setMaxRetries === 'function') {
+      await this.drv.setMaxRetries(0x20, 0x01, passiveRetries);
+    }
+  }
+
   /**
    * Poll for a passive NFC target up to timeoutMs.
-   * For short timeouts (<= 800ms, e.g. Auto-Scan) performs a single snappy sweep.
-   * For interactive clicks (e.g. 8000ms) repeatedly polls until a tag is tapped or deadline expires.
+   * Restores the caller's prior MxRtyPassiveActivation on exit so active background loops are never clobbered.
    */
-  async pollForTarget(timeoutMs = 8000, { multiProtocol = true, maxTg = 1, manageRetries = true } = {}) {
-    const deadline = Date.now() + Math.max(250, timeoutMs);
+  async pollForTarget(timeoutMs = 8000, { multiProtocol = true, maxTg = 1, manageRetries = true, quietEmpty = false } = {}) {
+    const deadline = Date.now() + Math.max(120, timeoutMs);
     const singleShot = timeoutMs <= 800;
     const extraBrTy = multiProtocol ? [0x01, 0x02, 0x03, 0x04] : [];
-    // With MaxTg=2, MxRtyPassiveActivation=0x03 discovers BOTH stacked cards in ~42ms (0x00 stops after 1 card!)
+    const prevPassiveRetries = this._getSavedPassiveRetries();
+    // Lower passive retries for both single-target (0x02, ~15ms) and dual-target (0x03, ~42ms) sweeps
     let loweredRetries = false;
-    if (manageRetries && maxTg > 1) {
-      try { await this.drv.setMaxRetries(0x20, 0x01, 0x03); loweredRetries = true; } catch {}
+    if (manageRetries && (maxTg > 1 || multiProtocol)) {
+      const targetRetries = maxTg > 1 ? 0x03 : 0x02;
+      try {
+        await this._applyPassiveRetries(targetRetries, { quiet: true });
+        loweredRetries = true;
+      } catch {}
     }
 
     try {
       while (true) {
         const rem = deadline - Date.now();
-        const stepTimeout = Math.min(Math.max(rem, 300), 1200);
+        const stepTimeout = Math.min(Math.max(rem, maxTg > 1 ? 240 : 180), 500);
         let targets = [];
         try {
-          targets = await this.drv.inListPassiveTarget(maxTg, 0x00, new Uint8Array(0), stepTimeout);
+          targets = await this.drv.inListPassiveTarget(maxTg, 0x00, new Uint8Array(0), stepTimeout, {
+            quietEmpty,
+            quietTimeout: quietEmpty,
+          });
         } catch {}
         if (targets.length) return targets;
 
         if (extraBrTy.length) {
           for (const brTy of extraBrTy) {
-            if (!singleShot && Date.now() >= deadline) break;
+            if (Date.now() >= deadline && !singleShot) break;
             try {
-              targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 250);
+              targets = await this.drv.inListPassiveTarget(1, brTy, new Uint8Array(0), 140, {
+                quietEmpty,
+                quietTimeout: true,
+              });
               if (targets.length) return targets;
             } catch {}
           }
         }
 
         if (singleShot || Date.now() >= deadline) return [];
-        await new Promise((r) => setTimeout(r, Math.min(60, Math.max(10, deadline - Date.now()))));
+        await new Promise((r) => setTimeout(r, Math.min(25, Math.max(8, deadline - Date.now()))));
       }
     } finally {
-      if (loweredRetries) await this.drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+      if (loweredRetries) await this._applyPassiveRetries(prevPassiveRetries, { quiet: true }).catch(() => {});
     }
   }
 
@@ -788,45 +813,60 @@ export class TagManager {
    * Re-select an ISO 14443-A card (required on real MIFARE Classic silicon after any failed Auth,
    * because failed authentication immediately transitions the card into HALT state).
    */
-  async _reselectIso14443A(timeoutMs = 450) {
+  async _reselectIso14443A(timeoutMs = 180) {
     try {
-      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs, {
+        quietEmpty: true,
+        quietTimeout: true,
+      });
       if (targets.length) return targets[0];
     } catch {}
     // Fallback: brief RF field cycle wakes cards that ignore REQA in HALT state
     try {
-      await this.drv.setRfField(false);
-      await new Promise((r) => setTimeout(r, 15));
+      await this.drv.setRfField(false, false, { quiet: true });
+      await new Promise((r) => setTimeout(r, 12));
     } catch {}
     finally {
-      await this.drv.setRfField(true).catch(() => {});
+      await this.drv.setRfField(true, false, { quiet: true }).catch(() => {});
     }
     try {
-      await new Promise((r) => setTimeout(r, 10));
-      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs);
+      await new Promise((r) => setTimeout(r, 8));
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs, {
+        quietEmpty: true,
+        quietTimeout: true,
+      });
       if (targets.length) return targets[0];
     } catch {}
     return null;
   }
 
   /**
-   * Authenticate a MIFARE Classic sector trying candidate keys (Key A then Key B),
-   * properly re-selecting the card after every failed attempt so the card never stays stuck in HALT.
+   * Authenticate a MIFARE Classic sector trying all candidate Key A values first, then Key B values.
+   * Re-selects the card after each failed Crypto1 auth and aborts immediately if the card leaves the coil.
    */
-  async _authMifareSector(tgRef, firstBlk, uid4, keyHexList) {
+  async _authMifareSector(tgRef, firstBlk, uid4, keyHexList, { tryKeyB = true } = {}) {
+    const parsedKeys = [];
     for (const kHex of keyHexList) {
       const key = parseHex(kHex);
-      if (key.length !== 6) continue;
-      for (const [kType, kCmd] of [['A', MIFARE_CMD_AUTH_A], ['B', MIFARE_CMD_AUTH_B]]) {
+      if (key.length === 6) parsedKeys.push([kHex, key]);
+    }
+    const modes = tryKeyB
+      ? [['A', MIFARE_CMD_AUTH_A], ['B', MIFARE_CMD_AUTH_B]]
+      : [['A', MIFARE_CMD_AUTH_A]];
+    for (const [kType, kCmd] of modes) {
+      for (const [kHex, key] of parsedKeys) {
         const res = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([kCmd, firstBlk]), key, uid4));
         if (res.status === 0) {
-          return { authed: true, keyHex: kHex, keyType: kType };
+          return { authed: true, keyHex: kHex, keyType: kType, cardLost: false };
         }
-        const re = await this._reselectIso14443A(450);
-        if (re) tgRef.tg = re.tg;
+        const re = await this._reselectIso14443A(180);
+        if (!re) {
+          return { authed: false, keyHex: '', keyType: 'A', cardLost: true };
+        }
+        tgRef.tg = re.tg;
       }
     }
-    return { authed: false, keyHex: '', keyType: 'A' };
+    return { authed: false, keyHex: '', keyType: 'A', cardLost: false };
   }
 
   /**
@@ -886,9 +926,10 @@ export class TagManager {
     const tgRef = { tg: t.tg };
     const t0 = Date.now();
 
+    const prevPassiveRetries = this._getSavedPassiveRetries();
     let loweredRetries = false;
     try {
-      await this.drv.setMaxRetries(0x20, 0x01, 0x04);
+      await this._applyPassiveRetries(0x04, { quiet: true });
       loweredRetries = true;
     } catch {}
 
@@ -964,7 +1005,7 @@ export class TagManager {
       }
     } finally {
       if (loweredRetries) {
-        await this.drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        await this._applyPassiveRetries(prevPassiveRetries, { quiet: true }).catch(() => {});
       }
     }
 
@@ -992,17 +1033,17 @@ export class TagManager {
   async readTag({
     passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '', customKeys = [],
     timeoutMs = 8000, resetRf = false, preselectedTargets = null, targetUidCompact = '',
-    probeThru = undefined, picopassKeyHex = '',
+    probeThru = undefined, picopassKeyHex = '', onDetected = null,
   } = {}) {
     const coldRfReset = async () => {
       try {
-        await this.drv.setRfField(false);
-        await new Promise((r) => setTimeout(r, 45));
+        await this.drv.setRfField(false, false, { quiet: true });
+        await new Promise((r) => setTimeout(r, 25));
       } catch {}
       finally {
-        await this.drv.setRfField(true).catch(() => {});
+        await this.drv.setRfField(true, false, { quiet: true }).catch(() => {});
       }
-      await new Promise((r) => setTimeout(r, 15));
+      await new Promise((r) => setTimeout(r, 10));
     };
 
     let targets = Array.isArray(preselectedTargets) && preselectedTargets.length ? preselectedTargets : null;
@@ -1085,6 +1126,8 @@ export class TagManager {
     }
     const uid = t.uid || new Uint8Array(0);
     const sak = t.sak ?? 0;
+    const sakHex = `0x${sak.toString(16).toUpperCase().padStart(2, '0')}`;
+    const protoLabel = t.protocol || 'ISO14443-A';
     const coDetected = targets.length > 1
       ? targets.map((x) => ({
         tg: x.tg,
@@ -1095,6 +1138,28 @@ export class TagManager {
         sak: `0x${(x.sak ?? 0).toString(16).toUpperCase().padStart(2, '0')}`,
       })).sort((a, b) => a.uid_compact.localeCompare(b.uid_compact))
       : [];
+    if (typeof onDetected === 'function') {
+      let familyHint = protoLabel;
+      if (protoLabel === 'ISO14443-A') {
+        if (sak === 0x00) familyHint = 'Type 2 (NTAG / Ultralight)';
+        else if (sak === 0x09) familyHint = 'MIFARE Classic Mini';
+        else if (sak === 0x08 || sak === 0x88) familyHint = 'MIFARE Classic 1K';
+        else if (sak === 0x18) familyHint = 'MIFARE Classic 4K';
+        else if (sak & 0x20) familyHint = 'ISO 14443-4 (Type 4 / DESFire / Smartcard)';
+        else familyHint = `ISO 14443-A (SAK ${sakHex})`;
+      }
+      try {
+        onDetected({
+          protocol: protoLabel,
+          uid: fmtHex(uid),
+          uid_compact: fmtHexCompact(uid),
+          atqa: fmtHex(t.atqa),
+          sak: sakHex,
+          family_hint: familyHint,
+          multi_count: targets.length,
+        }, coDetected);
+      } catch {}
+    }
     const result = {
       protocol: t.protocol || 'ISO14443-A',
       uid: fmtHex(uid),
@@ -1484,34 +1549,38 @@ export class TagManager {
           result.locked = neverW;
           result.password_protected = !freeW && !neverW;
         }
+        // Confirmed NXP DESFire / NTAG 424 DNA silicon: skip 17 unrelated EMV & smartcard AID probes
+        return;
       }
     } catch {}
     try {
       const emv = await inspectEmvPpse(this.drv, tg);
       if (emv) {
         result.emv = emv;
-        if (!result.desfire) result.chip = 'Contactless EMV / Smart Card';
+        result.chip = 'Contactless EMV / Smart Card';
+        // Confirmed EMV payment card: skip 16 unrelated FIDO2/PIV/OpenPGP/ePassport/transit probes
+        return;
       }
     } catch {}
     try {
       const sakNum = parseInt(String(result.sak || '0x20'), 16) || 0x20;
-      const sec = await inspectSecurityCardDeep(this.drv, tg, sakNum);
+      const sec = await inspectSecurityCardDeep(this.drv, tg, sakNum, {
+        skipMifarePlus: Boolean(result.type4),
+      });
       if (sec) {
         result.security_card = sec;
-        if (!result.desfire && !result.emv) {
-          if (sec.epassport) result.chip = 'ICAO 9303 ePassport / eMRTD';
-          else if (sec.fido2) result.chip = sec.fido2.hardwareModel || 'FIDO2 / YubiKey Security Key';
-          else if (sec.openpgp) result.chip = 'OpenPGP Smartcard';
-          else if (sec.piv) result.chip = 'NIST PIV Smartcard';
-          else if (sec.seos) result.chip = 'HID iCLASS SEOS Access Card';
-          else if (sec.cipurse) result.chip = 'OSPT CIPURSE Transit Smartcard';
-          else if (sec.apple_vas) result.chip = 'Apple Wallet VAS Pass (OSE.VAS.01)';
-          else if (sec.smart_tap) result.chip = 'Google Wallet Smart Tap 2.1';
-          else if (sec.cepas) result.chip = 'Singapore CEPAS 2.0 Card (EZ-Link / NETS)';
-          else if (sec.tmoney) result.chip = 'Korea T-money Transit Card (KS X 6924)';
-          else if (sec.calypso) result.chip = 'Calypso Transit Smartcard';
-          else if (sec.mifare_plus) result.chip = `MIFARE Plus (${sec.mifare_plus.securityLevel})`;
-        }
+        if (sec.epassport) result.chip = 'ICAO 9303 ePassport / eMRTD';
+        else if (sec.fido2) result.chip = sec.fido2.hardwareModel || 'FIDO2 / YubiKey Security Key';
+        else if (sec.openpgp) result.chip = 'OpenPGP Smartcard';
+        else if (sec.piv) result.chip = 'NIST PIV Smartcard';
+        else if (sec.seos) result.chip = 'HID iCLASS SEOS Access Card';
+        else if (sec.cipurse) result.chip = 'OSPT CIPURSE Transit Smartcard';
+        else if (sec.apple_vas) result.chip = 'Apple Wallet VAS Pass (OSE.VAS.01)';
+        else if (sec.smart_tap) result.chip = 'Google Wallet Smart Tap 2.1';
+        else if (sec.cepas) result.chip = 'Singapore CEPAS 2.0 Card (EZ-Link / NETS)';
+        else if (sec.tmoney) result.chip = 'Korea T-money Transit Card (KS X 6924)';
+        else if (sec.calypso) result.chip = 'Calypso Transit Smartcard';
+        else if (sec.mifare_plus) result.chip = `MIFARE Plus (${sec.mifare_plus.securityLevel})`;
       }
     } catch {}
   }
@@ -1523,16 +1592,26 @@ export class TagManager {
     result.chip = is4k ? 'MIFARE Classic 4K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K');
     result.user_bytes = is4k ? 3440 : (isMini ? 192 : 752);
 
-    // Deduplicate candidate keys (custom keys first, then well-known defaults)
+    // Deduplicate user custom keys and built-in factory/MAD/NDEF defaults separately
+    const cleanCustomKeys = [];
     const baseKeys = [];
     const seen = new Set();
-    for (const raw of [...customKeys, ...DEFAULT_MIFARE_KEYS]) {
+    for (const raw of customKeys) {
+      const clean = String(raw || '').replace(/\s+/g, '').toUpperCase();
+      if (/^[0-9A-F]{12}$/.test(clean) && !seen.has(clean)) {
+        seen.add(clean);
+        cleanCustomKeys.push(clean);
+        baseKeys.push(clean);
+      }
+    }
+    for (const raw of DEFAULT_MIFARE_KEYS) {
       const clean = String(raw || '').replace(/\s+/g, '').toUpperCase();
       if (/^[0-9A-F]{12}$/.test(clean) && !seen.has(clean)) {
         seen.add(clean);
         baseKeys.push(clean);
       }
     }
+    const universalSectorKeys = ['FFFFFFFFFFFF', 'D3F7D3F7D3F7', '000000000000'];
     const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
     const totalSectors = is4k ? 40 : (isMini ? 5 : 16);
     const tgRef = { tg };
@@ -1540,33 +1619,62 @@ export class TagManager {
     // Pre-derive Bambu Lab HKDF-SHA256 Sector Key A values from 4-byte UID (MIFARE Classic 1K)
     let bambuKeysA = null;
     let bambuDetected = false;
+    let madDetected = false;
+    let cardLost = false;
     if (!is4k && uid4.length === 4) {
       try { bambuKeysA = deriveBambuKeys(uid4).keysA; } catch {}
     }
 
-    // Lower passive retry count briefly so re-selects after failed auth are fast
+    // Lower passive retry count briefly (and restore prior value on exit) so re-selects after failed auth are fast
+    const prevPassiveRetries = this._getSavedPassiveRetries();
     let loweredRetries = false;
     try {
-      await this.drv.setMaxRetries(0x20, 0x01, 0x04);
+      await this._applyPassiveRetries(0x03, { quiet: true });
       loweredRetries = true;
     } catch {}
 
     try {
       for (let sec = 0; sec < totalSectors; sec++) {
+        if (cardLost) {
+          result.sectors.push({ sector: sec, authed: false, key_a: '', key_type: 'A', blocks: [] });
+          continue;
+        }
         const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
         const blkCount = sec < 32 ? 4 : 16;
 
-        // Try previously-matched keys first (or Bambu UID-derived sector key if Sector 0 matched Bambu)
+        // Prioritize Bambu UID-derived key (Sector 0 or confirmed Bambu spool), MAD/NDEF keys, and matched keys
         const bambuSecKey = bambuKeysA && sec < 16 ? bambuKeysA[sec] : null;
         const orderedKeys = [];
-        if (bambuDetected && bambuSecKey) orderedKeys.push(bambuSecKey);
-        for (const k of matchedKeys) if (!orderedKeys.includes(k)) orderedKeys.push(k);
-        for (const k of baseKeys) if (!orderedKeys.includes(k)) orderedKeys.push(k);
-        if (!bambuDetected && bambuSecKey && !orderedKeys.includes(bambuSecKey)) orderedKeys.push(bambuSecKey);
-        const auth = await this._authMifareSector(tgRef, firstBlk, uid4, orderedKeys);
+        const pushUnique = (k) => { if (k && !orderedKeys.includes(k)) orderedKeys.push(k); };
+
+        if (bambuDetected && bambuSecKey) pushUnique(bambuSecKey);
+        for (const k of cleanCustomKeys) pushUnique(k);
+        if ((sec === 0 || sec === 16) && seen.has('A0A1A2A3A4A5')) pushUnique('A0A1A2A3A4A5');
+        if (sec > 0 && madDetected && seen.has('D3F7D3F7D3F7')) pushUnique('D3F7D3F7D3F7');
+        for (const k of matchedKeys) pushUnique(k);
+
+        // Probe the full extended vendor default table on Sectors 0 & 1 (and MAD2 Sector 16);
+        // on Sectors 2+ when no custom keys are loaded, stick to matchedKeys + universal factory/NDEF keys
+        // so encrypted non-default cards do not stall across hundreds of doomed vendor-key reselects.
+        if (sec <= 1 || sec === 16) {
+          for (const k of baseKeys) pushUnique(k);
+        } else {
+          for (const k of universalSectorKeys) if (seen.has(k)) pushUnique(k);
+        }
+        if (sec === 0 && !bambuDetected && bambuSecKey) pushUnique(bambuSecKey);
+
+        const auth = await this._authMifareSector(tgRef, firstBlk, uid4, orderedKeys, {
+          tryKeyB: sec <= 1 || sec === 16 || cleanCustomKeys.length > 0 || matchedKeys.length > 0,
+        });
+        if (auth.cardLost) {
+          cardLost = true;
+          result.sectors.push({ sector: sec, authed: false, key_a: '', key_type: 'A', blocks: [] });
+          continue;
+        }
         if (auth.authed && auth.keyHex) {
           if (bambuSecKey && auth.keyHex === bambuSecKey) bambuDetected = true;
           else if (!matchedKeys.includes(auth.keyHex)) matchedKeys.unshift(auth.keyHex);
+          if (sec === 0 && auth.keyHex === 'A0A1A2A3A4A5') madDetected = true;
         }
 
         const blocks = [];
@@ -1587,8 +1695,9 @@ export class TagManager {
               });
             } else {
               // Recover if a single block read fails (e.g. read-protected block)
-              const re = await this._reselectIso14443A(400);
-              if (re) tgRef.tg = re.tg;
+              const re = await this._reselectIso14443A(180);
+              if (!re) { cardLost = true; break; }
+              tgRef.tg = re.tg;
             }
           }
         }
@@ -1602,7 +1711,7 @@ export class TagManager {
       }
     } finally {
       if (loweredRetries) {
-        await this.drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        await this._applyPassiveRetries(prevPassiveRetries, { quiet: true }).catch(() => {});
       }
     }
 

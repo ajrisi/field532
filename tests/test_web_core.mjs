@@ -7793,6 +7793,39 @@ describe('Suite 44: NULLLAB CH343P Hardware Profile, 1.288 Mbps Turbo HSU Auto-N
     assert.equal(fw.ic, 0x32);
     assert.equal(drvReload.currentBaudRate, 1288000);
     await drvReload.disconnect();
+
+    // 5. Attaching a NULLLAB device with autoTurbo: true (UI connect() default) auto-negotiates 1,288,000 bps and syncs dropdown options
+    const fs = await import('node:fs');
+    const { BAUD_RATE_CODES } = await import('../js/constants.js');
+    const tAttach = new MockPN532Transport(new MockNTAG215());
+    const drvAttach = new PN532Driver();
+    await drvAttach.connect(tAttach, { baudrate: 115200, autoTurbo: true, usbInfo: { vid: 0x1a86, pid: 0x55d3 } });
+    assert.equal(drvAttach.boardProfile.isNulllab, true);
+    assert.equal(drvAttach.currentBaudRate, 1288000);
+    assert.ok(drvAttach.lastTurboResult);
+    assert.equal(drvAttach.lastTurboResult.baud, 1288000);
+    await drvAttach.disconnect();
+    assert.equal(drvAttach.currentBaudRate, 115200);
+    assert.equal(drvAttach.lastTurboResult, null);
+
+    // Non-NULLLAB boards keep 115,200 bps on default connect even when autoTurbo: true is passed
+    const tGeneric = new MockPN532Transport(new MockNTAG215());
+    const drvGeneric = new PN532Driver();
+    await drvGeneric.connect(tGeneric, { baudrate: 115200, autoTurbo: true, usbInfo: { vid: 0x10c4, pid: 0xea60 } });
+    assert.equal(drvGeneric.boardProfile.isNulllab, false);
+    assert.equal(drvGeneric.currentBaudRate, 115200);
+    assert.equal(drvGeneric.lastTurboResult, null);
+    await drvGeneric.disconnect();
+
+    // Verify both HTML baud dropdowns (<select x-model.number="baudrate"> and <select x-model.number="hsBaud">) contain all 9 PN532 baud values
+    const htmlSrc = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const topSelect = htmlSrc.match(/<select[^>]*x-model\.number="baudrate"[\s\S]*?<\/select>/);
+    const hwSelect = htmlSrc.match(/<select[^>]*x-model\.number="hsBaud"[\s\S]*?<\/select>/);
+    assert.ok(topSelect && hwSelect, 'Both top baudrate and Hardware hsBaud dropdowns must exist');
+    for (const baudKey of Object.keys(BAUD_RATE_CODES)) {
+      assert.ok(topSelect[0].includes(`value="${baudKey}"`), `Top baudrate dropdown missing option ${baudKey}`);
+      assert.ok(hwSelect[0].includes(`value="${baudKey}"`), `Hardware hsBaud dropdown missing option ${baudKey}`);
+    }
   });
 });
 describe('Suite 45: 100% Lossless JSON Save/Load, Underlying Raw Wire Preservation & External Format Fidelity', () => {
@@ -8199,5 +8232,272 @@ describe('Suite 45: 100% Lossless JSON Save/Load, Underlying Raw Wire Preservati
     assert.deepStrictEqual(liveT4Df.desfire.aids, ['112233']);
     assert.equal(liveT4Df.desfire.applications[0].files[0].data_hex, fmtHex(bigDfFile), 'Full 140B plain DESFire file must be captured without 96B truncation');
     assertFirstPassCanonicalLossless(liveT4Df, 'Live Type 4 + Full 140B DESFire File');
+  });
+});
+
+describe('Suite 46: Low-Latency Tag Detection, Retry Preservation, Fast Smartcard/MIFARE Read & Atomic Bridge Streaming', () => {
+  it('tracks MxRtyPassiveActivation across operations, restores background Auto-Scan retries without clobbering, and suppresses empty-poll log churn', async () => {
+    const retryFrames = [];
+    const t = new MockPN532Transport(new MockNTAG215());
+    const origWrite = t.write.bind(t);
+    let cardPresent = false;
+    t.write = async (bytes) => {
+      const cmd = bytes[6];
+      if (cmd === 0x32 && bytes[7] === 0x05) {
+        retryFrames.push(bytes[10]);
+      }
+      if (cmd === 0x4A && !cardPresent) {
+        t._enqueue(0x4A, new Uint8Array([0x00]));
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    assert.equal(drv.passiveActivationRetries, 0x20);
+    retryFrames.length = 0;
+
+    // 1. Simulate Auto-Scan setting MxRtyPassiveActivation = 0x01; repeated ensurePassiveRetries(0x01) must be 0-byte no-ops
+    const changed1 = await drv.ensurePassiveRetries(0x01, { quiet: true });
+    const changed2 = await drv.ensurePassiveRetries(0x01, { quiet: true });
+    assert.equal(changed1, true);
+    assert.equal(changed2, false);
+    assert.deepEqual(retryFrames, [0x01]);
+    assert.equal(drv.passiveActivationRetries, 0x01);
+
+    // 2. Empty quiet polls must produce zero new InteractionLog entries, while real target hits still log
+    const logCountBefore = drv.log.entries.length;
+    const emptyRes = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 150, { quietEmpty: true, quietTimeout: true });
+    assert.equal(emptyRes.length, 0);
+    assert.equal(drv.log.entries.length, logCountBefore, 'Empty quiet Auto-Scan polls must not spam InteractionLog');
+
+    cardPresent = true;
+    const hitRes = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 150, { quietEmpty: true, quietTimeout: true });
+    assert.equal(hitRes.length, 1);
+    assert.equal(drv.log.entries.length, logCountBefore + 1, 'Actual target detections must still be recorded in InteractionLog');
+
+    // 3. Intervening pollForTarget(maxTg=2) must restore 0x01 (not clobber back to 0x20!)
+    const mgr = new TagManager(drv);
+    retryFrames.length = 0;
+    const polled = await mgr.pollForTarget(300, { multiProtocol: true, maxTg: 2 });
+    assert.equal(polled.length, 1);
+    assert.equal(drv.passiveActivationRetries, 0x01, 'pollForTarget must restore prior Auto-Scan 0x01 retry count');
+    assert.equal(retryFrames[0], 0x03);
+    assert.equal(retryFrames[retryFrames.length - 1], 0x01);
+
+    await drv.disconnect();
+  });
+
+  it('fires onDetected before memory-read APDUs and short-circuits 17 redundant EMV/smartcard probes on confirmed DESFire & Type 4 cards', async () => {
+    const ndefPayload = encodeRecords([{ kind: 'uri', prefix: 'https://', uri: 'field532.local/fast' }]);
+    const rawE104 = concatBytes(new Uint8Array([0x00, ndefPayload.length]), ndefPayload);
+    const cc15 = parseHex('00 0F 20 00 3B 00 34 04 06 E1 04 01 00 00 00');
+    const ver28 = parseHex('04 01 01 12 00 18 05 04 01 01 02 00 18 05 04 11 22 33 44 55 66 AA BB CC DD EE 12 24');
+    let selectedEf = '';
+    let dfStep = 0;
+    const apduLog = [];
+    const events = [];
+
+    const t = new MockPN532Transport(new MockNTAG215());
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      const cmd = bytes[6];
+      if (cmd === 0x4A) {
+        t._enqueue(cmd, parseHex('01 01 03 44 20 07 04 AA BB CC DD 11 22 05 78 80 71 02'));
+        return;
+      }
+      if (cmd === 0x40) {
+        const apdu = bytes.slice(8, -2);
+        const hex = fmtHexCompact(apdu);
+        apduLog.push(hex);
+        events.push(`apdu:${hex}`);
+        const reply = (body) => t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), body));
+        if (hex === '00A4040007D276000085010100') { reply(parseHex('9000')); return; }
+        if (hex === '00A4000C02E103') { selectedEf = 'E103'; reply(parseHex('9000')); return; }
+        if (hex === '00A4000C02E104') { selectedEf = 'E104'; reply(parseHex('9000')); return; }
+        if (apdu[0] === 0x00 && apdu[1] === 0xB0) {
+          const off = (apdu[2] << 8) | apdu[3];
+          const le = apdu[4];
+          const src = selectedEf === 'E103' ? cc15 : rawE104;
+          reply(concatBytes(src.slice(off, off + le), parseHex('9000')));
+          return;
+        }
+        const ins = apdu[0] === 0x90 ? apdu[1] : apdu[0];
+        if (ins === 0x60) { dfStep = 1; reply(concatBytes(ver28.slice(0, 7), parseHex('91AF'))); return; }
+        if (ins === 0xAF && dfStep === 1) { dfStep = 2; reply(concatBytes(ver28.slice(7, 14), parseHex('91AF'))); return; }
+        if (ins === 0xAF && dfStep === 2) { dfStep = 0; reply(concatBytes(ver28.slice(14, 28), parseHex('9100'))); return; }
+        if (ins === 0x6E) { reply(parseHex('00 10 00 91 00')); return; }
+        if (ins === 0x45) { reply(parseHex('0F 01 91 00')); return; }
+        if (ins === 0x6A) { reply(parseHex('9100')); return; }
+        reply(parseHex('6A82'));
+        return;
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const mgr = new TagManager(drv);
+    let detectedMeta = null;
+    const tag = await mgr.readTag({
+      onDetected: (det) => {
+        detectedMeta = det;
+        events.push(`detected:${det.uid_compact}`);
+      },
+    });
+    await drv.disconnect();
+
+    assert.ok(detectedMeta, 'onDetected callback must fire as soon as InListPassiveTarget isolates the target');
+    assert.equal(detectedMeta.uid_compact, '04AABBCCDD1122');
+    assert.ok(detectedMeta.family_hint.includes('ISO 14443-4'));
+    assert.equal(events[0], 'detected:04AABBCCDD1122', 'onDetected must fire before the very first memory-read APDU');
+    assert.ok(tag.desfire, 'DESFire inspection succeeded');
+    // Confirm zero EMV PPSE (32504159...) or FIDO2 (A0000006472F0001) or raw 0x70 MIFARE Plus probes were wasted
+    assert.equal(apduLog.some((h) => h.includes('325041592E535953')), false, 'Must skip EMV PPSE probe after DESFire match');
+    assert.equal(apduLog.some((h) => h.includes('A0000006472F0001')), false, 'Must skip FIDO2/smartcard sweep after DESFire match');
+    assert.equal(apduLog.some((h) => h.startsWith('70')), false, 'Must skip raw 0x70 MIFARE Plus probe after DESFire match');
+  });
+
+  it('unlocks MAD/NDEF MIFARE Classic sectors Key-A-first, aborts immediately on card removal, and restores background retries', async () => {
+    let cardOnCoil = true;
+    const authAttempts = [];
+    const t = new MockPN532Transport(new MockNTAG215());
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      const cmd = bytes[6];
+      if (cmd === 0x4A) {
+        if (!cardOnCoil) {
+          t._enqueue(cmd, new Uint8Array([0x00]));
+          return;
+        }
+        t._enqueue(cmd, parseHex('01 01 00 04 08 04 DE AD BE EF'));
+        return;
+      }
+      if (cmd === 0x40) {
+        const sub = bytes[8];
+        if (sub === 0x60 || sub === 0x61) {
+          const blk = bytes[9];
+          const keyHex = fmtHexCompact(bytes.slice(10, 16));
+          authAttempts.push({ blk, type: sub === 0x60 ? 'A' : 'B', keyHex });
+          // Sector 0 uses MAD Key A (A0A1A2A3A4A5); simulate user lifting the card when Sector 1 starts!
+          if (blk === 0 && sub === 0x60 && keyHex === 'A0A1A2A3A4A5') {
+            t._enqueue(cmd, new Uint8Array([0x00]));
+            return;
+          }
+          if (blk >= 4) {
+            cardOnCoil = false;
+          }
+          t._enqueue(cmd, new Uint8Array([0x14]));
+          return;
+        }
+        if (sub === 0x30) {
+          const blk = bytes[9];
+          const blockData = new Uint8Array(16);
+          if (blk === 0) blockData.set(parseHex('DE AD BE EF 2C 08 04 00 01 02 03 04 05 06 07 08'));
+          if (blk === 3) blockData.set(parseHex('A0 A1 A2 A3 A4 A5 78 77 88 C1 00 00 00 00 00 00'));
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), blockData));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    await drv.ensurePassiveRetries(0x01, { quiet: true });
+    const mgr = new TagManager(drv);
+    const tag = await mgr.readTag();
+    assert.equal(drv.passiveActivationRetries, 0x01, '_readMifareClassic must restore background 0x01 retry count');
+    await drv.disconnect();
+
+    assert.equal(tag.sectors.length, 16);
+    assert.equal(tag.sectors[0].authed, true);
+    assert.equal(tag.sectors[0].key_a, 'A0A1A2A3A4A5');
+    assert.equal(authAttempts[0].blk, 0);
+    assert.equal(authAttempts[0].type, 'A');
+    assert.equal(authAttempts[0].keyHex, 'A0A1A2A3A4A5', 'Sector 0 must try MAD Key A first without failing FFFFFFFFFFFF A+B first');
+    // Once cardOnCoil became false on Sector 1's first failed auth, _readMifareClassic must abort immediately!
+    assert.equal(authAttempts.length, 2, 'Card removal mid-read must abort immediately after 1 failed Sector 1 auth instead of hammering Sectors 2..15');
+  });
+
+  it('piggybacks atomic flush onto PythonBridgeTransport /bridge/write and streams short PN532 frames in <15ms in pn532_bridge.py', async () => {
+    const { PythonBridgeTransport } = await import('../js/transports.js');
+    const cpNode = await import('node:child_process');
+
+    // 1. Verify JS PythonBridgeTransport batches flushInput() + write() into a single POST /bridge/write
+    const origFetch = globalThis.fetch;
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      return { ok: true, async json() { return { ok: true }; } };
+    };
+    try {
+      const bt = new PythonBridgeTransport('http://127.0.0.1:8765');
+      bt.connected = true;
+      bt._pushBytes(new Uint8Array([0xAA, 0xBB]));
+      await bt.flushInput();
+      assert.equal(bt._buf.length, 0);
+      assert.equal(calls.length, 0, 'flushInput() must not issue a standalone blocking HTTP POST');
+      await bt.write(new Uint8Array([0x00, 0x00, 0xFF, 0x02, 0xFE, 0xD4, 0x02, 0x2A, 0x00]));
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].url, 'http://127.0.0.1:8765/bridge/write');
+      assert.equal(calls[0].body.flush, true);
+      assert.equal(calls[0].body.hex, '0000FF02FED4022A00');
+      // Subsequent write without flushInput() omits flush flag
+      await bt.write(new Uint8Array([0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00]));
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1].body.flush, undefined);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // 2. Verify pn532_bridge.py SerialBridge atomic flush+write and non-blocking read(1)+in_waiting loop
+    const repoRoot = new URL('..', import.meta.url).pathname;
+    const pyScript = [
+      'import sys, types, threading, time',
+      'sys.modules.setdefault("serial", types.ModuleType("serial"))',
+      'sys.modules.setdefault("serial.tools", types.ModuleType("serial.tools"))',
+      'sys.modules.setdefault("serial.tools.list_ports", types.ModuleType("serial.tools.list_ports"))',
+      'import pn532_bridge',
+      'ACK = bytes.fromhex("0000ff00ff00")',
+      'CMD = bytes.fromhex("d402")',
+      'class FakeSer:',
+      '    def __init__(self):',
+      '        self.is_open = True',
+      '        self.buf = bytearray(ACK)',
+      '        self.events = []',
+      '    @property',
+      '    def in_waiting(self): return len(self.buf)',
+      '    def reset_input_buffer(self): self.events.append("flush")',
+      '    def write(self, d): self.events.append(("write", bytes(d)))',
+      '    def flush(self): self.events.append("ser_flush")',
+      '    def read(self, n=1):',
+      '        if not self.buf:',
+      '            time.sleep(0.015)',
+      '            return b""',
+      '        out = bytes(self.buf[:n])',
+      '        del self.buf[:n]',
+      '        return out',
+      'b = pn532_bridge.SerialBridge()',
+      'fs = FakeSer()',
+      'b._ser = fs',
+      'q = b.subscribe()',
+      'stop = threading.Event()',
+      't0 = time.monotonic()',
+      'th = threading.Thread(target=b._read_loop, args=(fs, stop), daemon=True)',
+      'th.start()',
+      'got = q.get(timeout=0.5)',
+      'dt_ms = (time.monotonic() - t0) * 1000.0',
+      'stop.set()',
+      'th.join(timeout=0.2)',
+      'assert got == ACK, got',
+      'assert dt_ms < 12.0, f"Expected immediate <12ms stream drain, took {dt_ms:.2f}ms"',
+      'b.write(CMD, flush=True)',
+      'assert fs.events == ["flush", ("write", CMD), "ser_flush"], fs.events',
+      'print("BRIDGE_OK")',
+    ].join('\n');
+    const pyCheck = cpNode.execFileSync('python3', ['-c', pyScript], { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(pyCheck.trim(), 'BRIDGE_OK');
   });
 });

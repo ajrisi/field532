@@ -104,7 +104,10 @@ export class PN532Driver {
     this.firmwareInfo = null;
     this.boardProfile = { ...BOARD_PROFILES.generic };
     this.currentBaudRate = 115200;
+    this.lastTurboResult = null;
     this.rfFieldOn = true;
+    this.passiveActivationRetries = 0x20;
+    this._maxRetries = { atr: 0x20, psl: 0x01, passiveActivation: 0x20 };
     this._mutex = Promise.resolve();
   }
 
@@ -121,6 +124,7 @@ export class PN532Driver {
   async connect(transport, opts = {}) {
     await this.disconnect();
     this.transport = transport;
+    this.lastTurboResult = null;
     const initialBaud = Number(opts.baudrate) || 115200;
     try {
       await this.transport.open(opts);
@@ -175,8 +179,17 @@ export class PN532Driver {
       const fw = await this.getFirmwareVersion();
       this.firmwareInfo = fw;
       await this.setMaxRetries(0x20, 0x01, 0x20);
+      if (
+        opts.autoTurbo
+        && this.boardProfile
+        && this.boardProfile.isNulllab
+        && this.currentBaudRate === 115200
+        && typeof this.transport.setBaudRate === 'function'
+      ) {
+        this.lastTurboResult = await this.negotiateTurboBaud({ bursts: 3 }).catch(() => null);
+      }
       this.log.add(
-        `PN532 ready - ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')})`,
+        `PN532 ready - ${fw.icName} FW ${fw.firmware} (${fw.protocols.join(', ')}) @ ${this.currentBaudRate.toLocaleString()} bps`,
         { level: 'info', category: 'pn532', details: fw },
       );
       return fw;
@@ -195,6 +208,9 @@ export class PN532Driver {
       this.firmwareInfo = null;
       this.boardProfile = { ...BOARD_PROFILES.generic };
       this.currentBaudRate = 115200;
+      this.lastTurboResult = null;
+      this.passiveActivationRetries = 0x20;
+      this._maxRetries = { atr: 0x20, psl: 0x01, passiveActivation: 0x20 };
       this.log.add(`Disconnected from ${label}`, { level: 'info', category: 'serial' });
     }
   }
@@ -296,7 +312,17 @@ export class PN532Driver {
     return { raw, ...parsed };
   }
 
-  async sendCommand(cmd, params = new Uint8Array(0), { timeoutMs = 1200, expectResponse = true, logSummary = null, category = 'pn532', afterResponse = null, prependBytes = null } = {}) {
+  async sendCommand(cmd, params = new Uint8Array(0), {
+    timeoutMs = 1200,
+    expectResponse = true,
+    logSummary = null,
+    category = 'pn532',
+    afterResponse = null,
+    prependBytes = null,
+    quiet = false,
+    quietEmptyTarget = false,
+    quietTimeout = false,
+  } = {}) {
     return this._withLock(async () => {
       this._ensureConnected();
       const t0 = Date.now();
@@ -313,12 +339,16 @@ export class PN532Driver {
       try {
         ack = await this._readAck(deadline);
       } catch (e) {
-        this.log.add(`${logSummary || cmdName} - ${e.message}`, { level: 'error', category, tx: frame, ms: Date.now() - t0 });
+        if (!(quietTimeout && e.message && e.message.includes('Timeout'))) {
+          this.log.add(`${logSummary || cmdName} - ${e.message}`, { level: 'error', category, tx: frame, ms: Date.now() - t0 });
+        }
         throw e;
       }
 
       if (!expectResponse) {
-        this.log.add(logSummary || `${cmdName} (ACK only)`, { level: 'tx', category, tx: frame, rx: ack, ms: Date.now() - t0 });
+        if (!quiet) {
+          this.log.add(logSummary || `${cmdName} (ACK only)`, { level: 'tx', category, tx: frame, rx: ack, ms: Date.now() - t0 });
+        }
         return new Uint8Array(0);
       }
 
@@ -327,17 +357,20 @@ export class PN532Driver {
         resp = await this._readResponseFrame(deadline);
       } catch (e) {
         // Per NXP UM0701-02 §6.2.1.3 & libnfc: abort any stuck blocking command on timeout by sending ACK
-        if (e.message && e.message.includes('Timeout') && this.connected) {
+        const isTimeout = Boolean(e.message && e.message.includes('Timeout'));
+        if (isTimeout && this.connected) {
           try {
             await this.transport.write(ACK_FRAME);
             await sleep(15);
             await this.transport.flushInput();
           } catch {}
         }
-        this.log.add(`${logSummary || cmdName} - ${e.message}`, {
-          level: e.message.includes('Timeout') ? 'warn' : 'error',
-          category, tx: frame, rx: ack, ms: Date.now() - t0,
-        });
+        if (!(quietTimeout && isTimeout)) {
+          this.log.add(`${logSummary || cmdName} - ${e.message}`, {
+            level: isTimeout ? 'warn' : 'error',
+            category, tx: frame, rx: ack, ms: Date.now() - t0,
+          });
+        }
         throw e;
       }
 
@@ -358,9 +391,12 @@ export class PN532Driver {
 
       const data = resp.payload.slice(1);
       if (typeof afterResponse === 'function') await afterResponse(data);
-      this.log.add(logSummary || `${cmdName} -> OK (${data.length}B)`, {
-        level: 'rx', category, tx: frame, rx: fullRx, ms: Date.now() - t0,
-      });
+      const skipEmptyTargetLog = quietEmptyTarget && (!data.length || data[0] === 0);
+      if (!quiet && !skipEmptyTargetLog) {
+        this.log.add(logSummary || `${cmdName} -> OK (${data.length}B)`, {
+          level: 'rx', category, tx: frame, rx: fullRx, ms: Date.now() - t0,
+        });
+      }
       return data;
     });
   }
@@ -625,19 +661,44 @@ export class PN532Driver {
   }
 
   // --- RF Communication Commands ---
-  async rfConfiguration(cfgItem, cfgData) {
+  async rfConfiguration(cfgItem, cfgData, { quiet = false } = {}) {
     await this.sendCommand(CMD_RF_CONFIGURATION, concatBytes(new Uint8Array([cfgItem]), cfgData), {
       logSummary: `RFConfiguration (item=0x${cfgItem.toString(16).toUpperCase().padStart(2, '0')}, ${fmtHex(cfgData)})`,
+      quiet,
     });
     if (cfgItem === 0x01 && cfgData.length) this.rfFieldOn = Boolean(cfgData[0] & 0x01);
+    if (cfgItem === 0x05 && cfgData.length >= 3) {
+      this._maxRetries = {
+        atr: cfgData[0] & 0xFF,
+        psl: cfgData[1] & 0xFF,
+        passiveActivation: cfgData[2] & 0xFF,
+      };
+      this.passiveActivationRetries = this._maxRetries.passiveActivation;
+    }
   }
 
-  async setRfField(on, autoRfca = false) {
-    await this.rfConfiguration(0x01, new Uint8Array([(autoRfca ? 0x02 : 0x00) | (on ? 0x01 : 0x00)]));
+  async setRfField(on, autoRfca = false, { quiet = false } = {}) {
+    await this.rfConfiguration(0x01, new Uint8Array([(autoRfca ? 0x02 : 0x00) | (on ? 0x01 : 0x00)]), { quiet });
   }
 
-  async setMaxRetries(atr = 0x20, psl = 0x01, passiveActivation = 0x20) {
-    await this.rfConfiguration(0x05, new Uint8Array([atr & 0xFF, psl & 0xFF, passiveActivation & 0xFF]));
+  async setMaxRetries(atr = 0x20, psl = 0x01, passiveActivation = 0x20, { quiet = false } = {}) {
+    await this.rfConfiguration(0x05, new Uint8Array([atr & 0xFF, psl & 0xFF, passiveActivation & 0xFF]), { quiet });
+  }
+
+  async ensurePassiveRetries(passiveActivation = 0x20, { atr = 0x20, psl = 0x01, quiet = true } = {}) {
+    const wantAtr = atr & 0xFF;
+    const wantPsl = psl & 0xFF;
+    const wantPassive = passiveActivation & 0xFF;
+    if (
+      this._maxRetries
+      && this.passiveActivationRetries === wantPassive
+      && this._maxRetries.atr === wantAtr
+      && this._maxRetries.psl === wantPsl
+    ) {
+      return false;
+    }
+    await this.setMaxRetries(wantAtr, wantPsl, wantPassive, { quiet });
+    return true;
   }
 
   async rfRegulationTest(txMode) {
@@ -647,7 +708,7 @@ export class PN532Driver {
   }
 
   // --- Initiator Commands ---
-  async inListPassiveTarget(maxTg = 1, brTy = 0x00, initiatorData = new Uint8Array(0), timeoutMs = 1200) {
+  async inListPassiveTarget(maxTg = 1, brTy = 0x00, initiatorData = new Uint8Array(0), timeoutMs = 1200, { quietEmpty = false, quietTimeout = false } = {}) {
     // Per NXP UM0701-02 §7.3.5: Type B (0x03) requires 1B AFI, and FeliCa (0x01/0x02) requires 5B Polling payload
     let initData = initiatorData instanceof Uint8Array ? initiatorData : new Uint8Array(initiatorData || []);
     if (!initData.length) {
@@ -657,7 +718,13 @@ export class PN532Driver {
     const r = await this.sendCommand(
       CMD_IN_LIST_PASSIVE_TARGET,
       concatBytes(new Uint8Array([maxTg, brTy]), initData),
-      { timeoutMs, logSummary: `InListPassiveTarget (BrTy=0x${brTy.toString(16).padStart(2, '0')})`, category: 'tag' },
+      {
+        timeoutMs,
+        logSummary: `InListPassiveTarget (BrTy=0x${brTy.toString(16).padStart(2, '0')})`,
+        category: 'tag',
+        quietEmptyTarget: quietEmpty,
+        quietTimeout,
+      },
     );
     if (!r.length || r[0] === 0) return [];
     const nbTg = r[0];

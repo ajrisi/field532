@@ -1090,7 +1090,7 @@ export async function authenticateEPassportBac(drv, tg, { docNumber, dob, expiry
 /**
  * Run all read-only cryptographic & access-control smartcard inspectors on the selected ISO 14443-4 target.
  */
-export async function inspectSecurityCardDeep(drv, tg, sak = 0x20) {
+export async function inspectSecurityCardDeep(drv, tg, sak = 0x20, { skipMifarePlus = false } = {}) {
   const fido2 = await inspectFido2Card(drv, tg).catch(() => null);
   const openpgp = await inspectOpenPgpCard(drv, tg).catch(() => null);
   const piv = await inspectPivCard(drv, tg).catch(() => null);
@@ -1102,8 +1102,15 @@ export async function inspectSecurityCardDeep(drv, tg, sak = 0x20) {
   const smart_tap = await inspectGoogleSmartTapCard(drv, tg).catch(() => null);
   const cepas = await inspectCepasCard(drv, tg).catch(() => null);
   const tmoney = await inspectKoreaTmoneyCard(drv, tg).catch(() => null);
-  const mifare_plus = await inspectMifarePlusLevel(drv, tg, sak).catch(() => null);
-  if (!fido2 && !openpgp && !piv && !epassport && !seos && !calypso && !cipurse && !apple_vas && !smart_tap && !cepas && !tmoney && !mifare_plus) {
+  const anyIso7816Applet = Boolean(
+    fido2 || openpgp || piv || epassport || seos || calypso || cipurse || apple_vas || smart_tap || cepas || tmoney
+  );
+  // Skip raw non-7816 FirstAuth (0x70) when a standard ISO 7816-4 applet or Type 4 NDEF file already responded,
+  // avoiding PICC state disruption or FWT stalls on non-MIFARE-Plus ISO-DEP smartcards.
+  const mifare_plus = (!skipMifarePlus && !anyIso7816Applet)
+    ? await inspectMifarePlusLevel(drv, tg, sak).catch(() => null)
+    : null;
+  if (!anyIso7816Applet && !mifare_plus) {
     return null;
   }
   return { fido2, openpgp, piv, epassport, seos, calypso, cipurse, apple_vas, smart_tap, cepas, tmoney, mifare_plus };

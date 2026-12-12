@@ -45,7 +45,7 @@ Field532 talks directly to the PN532 over HSU serial with no installation or dri
 
 ## 2. Hardware Setup
 
-Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART serial bridge (such as the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, **WCH CH343/CH9102**, **CH340/CH341**, **Silicon Labs CP2102**, **FTDI FT232**, or **Prolific PL2303**). Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect.
+Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART serial bridge (such as the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, **WCH CH343/CH9102**, **CH340/CH341**, **Silicon Labs CP2102**, **FTDI FT232**, or **Prolific PL2303**). Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, auto-negotiates **1,288,000 bps Turbo HSU** on NULLLAB CH343P modules, and updates the top baud dropdown to reflect the active verified link speed.
 
 1. **Set the PN532 interface switches to HSU (UART) mode:**
    * `SEL0 = 0` (`OFF` / `L`)

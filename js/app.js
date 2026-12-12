@@ -125,6 +125,7 @@ window.pn532App = function () {
 
     // Read tab
     lastTag: null,
+    detectingTag: null,
     keyVaultEntries: [],
     showKeyVaultPanel: false,
     showDecryptedPages: false,
@@ -632,7 +633,17 @@ window.pn532App = function () {
     async init() {
       if (this._initialized) return;
       this._initialized = true;
-      log.subscribe(() => { this.logs = [...log.entries]; });
+      let logSyncPending = false;
+      log.subscribe(() => {
+        if (logSyncPending) return;
+        logSyncPending = true;
+        const flushLogs = () => {
+          logSyncPending = false;
+          this.logs = [...log.entries];
+        };
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(flushLogs);
+        else setTimeout(flushLogs, 16);
+      });
       emulator.onUpdate = (st) => { this.emulation = st; };
       honeypot.onUpdate = (st) => { this.honeypotState = st; };
       this.loadProfiles();
@@ -748,11 +759,12 @@ window.pn532App = function () {
         try {
           const granted = await navigator.serial.getPorts();
           const prefVids = new Set([0x1a86, 0x10c4, 0x0403, 0x067b]);
-          const sorted = [...granted].sort((a, b) => {
-            const av = prefVids.has(a.getInfo?.().usbVendorId) ? 0 : 1;
-            const bv = prefVids.has(b.getInfo?.().usbVendorId) ? 0 : 1;
-            return av - bv;
-          });
+          const rankPort = (p) => {
+            const info = p.getInfo?.() || {};
+            if (info.usbVendorId === 0x1a86 && info.usbProductId === 0x55d3) return 0;
+            return prefVids.has(info.usbVendorId) ? 1 : 2;
+          };
+          const sorted = [...granted].sort((a, b) => rankPort(a) - rankPort(b));
           for (const port of sorted) {
             this.transportMode = 'webserial';
             await this.connect(port, true);
@@ -834,7 +846,8 @@ window.pn532App = function () {
       this.busy = true;
       try {
         let transport;
-        let opts = { baudrate: this.baudrate };
+        const requestedBaud = Number(this.baudrate) || 115200;
+        let opts = { baudrate: requestedBaud, autoTurbo: requestedBaud === 115200 };
         if (this.transportMode !== 'mock') {
           await this._claimHardwareFromOtherTabs();
         }
@@ -848,18 +861,33 @@ window.pn532App = function () {
           transport = new MockPN532Transport(new MockNTAG215());
         }
         const fw = await driver.connect(transport, opts);
-        this.connected = true;
-        this.dismissWelcome();
-        this.firmware = fw;
         this.boardProfile = driver.boardProfile || transport.boardProfile || { ...BOARD_PROFILES.generic };
-        this.baudrate = driver.currentBaudRate || this.baudrate;
-        this.hsBaud = this.boardProfile.maxRecommendedBaud || this.baudrate;
-        this.lastBaudCheck = null;
+        let turboRes = driver.lastTurboResult || null;
+        if (
+          !turboRes
+          && requestedBaud !== 115200
+          && driver.currentBaudRate !== requestedBaud
+          && typeof transport.setBaudRate === 'function'
+        ) {
+          turboRes = await driver.negotiateTurboBaud({
+            candidates: [requestedBaud, driver.currentBaudRate, 115200],
+            bursts: 3,
+          }).catch(() => null);
+        }
+        const activeBaud = Number(driver.currentBaudRate) || requestedBaud;
+        this.baudrate = activeBaud;
+        this.hsBaud = activeBaud;
+        this.lastBaudCheck = turboRes
+          ? { baud: turboRes.baud, speedup: turboRes.speedup, ...turboRes.loopback }
+          : null;
         if (this.boardProfile.isNulllab && (!this.gpioRule.pin || this.gpioRule.pin === 'P32')) {
           this.gpioRule.pin = 'P71';
         }
+        this.firmware = fw;
         this.connectionLabel = transport.label;
         this.rfFieldOn = driver.rfFieldOn;
+        this.connected = true;
+        this.dismissWelcome();
         const baudNote = this.baudrate > 115200 ? ` @ ${(this.baudrate / 1000000 >= 1 ? (this.baudrate / 1000000).toFixed(3) + ' Mbps' : (this.baudrate / 1000).toFixed(1) + ' kbps')}` : '';
         this.notify(`Connected: ${fw.icName} FW ${fw.firmware} (${transport.label}${baudNote})`);
         if (this.autoRead) this.toggleAutoRead();
@@ -946,6 +974,8 @@ window.pn532App = function () {
       this.connected = false;
       this.firmware = null;
       this.boardProfile = { ...BOARD_PROFILES.generic };
+      this.baudrate = 115200;
+      this.hsBaud = 115200;
       this.lastBaudCheck = null;
       this.connectionLabel = '';
       this.notify('Disconnected', 'info');
@@ -1048,6 +1078,7 @@ window.pn532App = function () {
       this.importedBundle = null;
       this.bundleSearch = '';
       this.lastTag = null;
+      this.detectingTag = null;
       this.inspected = null;
       this._lastInspectedPage = null;
       this._lastInspectedByte = null;
@@ -1087,6 +1118,12 @@ window.pn532App = function () {
           customKeys: this.customKeys,
           timeoutMs: silent ? 1500 : 8000,
           resetRf: !silent,
+          onDetected: (det, coTargets) => {
+            this.detectingTag = det;
+            if (Array.isArray(coTargets) && coTargets.length > 1) {
+              this.multiTargets = coTargets;
+            }
+          },
         });
         const nextMulti = (tag.co_detected_targets && tag.co_detected_targets.length > 1) ? tag.co_detected_targets : [];
         this._activateReadTag(tag, { multiTargets: nextMulti });
@@ -1102,6 +1139,7 @@ window.pn532App = function () {
         if (!silent) this.notify(e.message, 'err');
         return null;
       } finally {
+        this.detectingTag = null;
         if (!silent) this.busy = false;
       }
     },
@@ -1432,39 +1470,55 @@ window.pn532App = function () {
       this._autoReadActive = true;
       let failedPresentKey = '';
       let idleTicks = 0;
-      let pollTicks = 0;
+      let holdTicks = 0;
+      let cardHeldOnCoil = false;
+      let secondaryIdx = 0;
       let singleWhileMultiTicks = 0;
-      let lowered = false;
+      const secondaryBrTys = [0x01, 0x02, 0x03, 0x04];
+      const prevRetries = Number.isInteger(driver.passiveActivationRetries) ? driver.passiveActivationRetries : 0x20;
       const coldWake = async () => {
-        try { await driver.setRfField(false); await sleep(45); } catch {}
-        finally { await driver.setRfField(true).catch(() => {}); }
-        await sleep(15);
+        try { await driver.setRfField(false, false, { quiet: true }); await sleep(25); } catch {}
+        finally { await driver.setRfField(true, false, { quiet: true }).catch(() => {}); }
+        await sleep(10);
       };
       try {
-        // MxRtyPassiveActivation = 0x03 discovers BOTH stacked cards in ~42ms (0x00 stops after 1 card!)
-        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
         while (this.autoRead && this.connected) {
+          let loopDelayMs = 35;
           if (!this.busy && !emulator.running && !this._hasActiveBackgroundLoop()) {
             try {
-              pollTicks++;
-              // Every ~4 ticks (~500ms) when <=1 tag is tracked, power-cycle RF for 45ms so any
-              // newly stacked or HALTed 2nd card wakes in IDLE and is discovered by InListPassiveTarget(2).
-              if (this.multiTargets.length <= 1 && pollTicks % 4 === 0) {
+              let found = [];
+              const multiActive = this.multiTargets.length > 1;
+              // Only probe MaxTg=2 + cold RF wake when a card is ALREADY held on the coil
+              // (to co-detect a newly stacked 2nd card or recover when 1 of 2 stacked cards leaves).
+              // While the coil is empty, keep RF carrier steady and poll MaxTg=1 @ MxRty=0x01 (~10ms).
+              const probeMulti = multiActive || (cardHeldOnCoil && (holdTicks === 0 || holdTicks % 5 === 0));
+              if (cardHeldOnCoil && !multiActive && (holdTicks === 0 || holdTicks % 5 === 0)) {
                 await coldWake();
               }
-              let found = [];
+              await driver.ensurePassiveRetries(probeMulti ? 0x03 : 0x01, { quiet: true });
               try {
-                found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+                found = await driver.inListPassiveTarget(
+                  probeMulti ? 2 : 1,
+                  0x00,
+                  new Uint8Array(0),
+                  probeMulti ? 260 : 160,
+                  { quietEmpty: true, quietTimeout: true },
+                );
               } catch {}
+
               // If 2 tags were previously on the coil and one was just removed,
-              // the remaining tag may still be in HALT — do an immediate 45ms cold RF wake to detect it!
-              if (this.multiTargets.length > 1 && found.length < 2) {
+              // the remaining tag may still be in HALT — run an immediate cold RF wake to detect it.
+              if (multiActive && found.length < 2) {
                 singleWhileMultiTicks++;
                 if (found.length === 0 || singleWhileMultiTicks >= 2) {
                   singleWhileMultiTicks = 0;
                   await coldWake();
+                  await driver.ensurePassiveRetries(0x03, { quiet: true });
                   try {
-                    found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+                    found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 260, {
+                      quietEmpty: true,
+                      quietTimeout: true,
+                    });
                   } catch {}
                   if (found.length < 2) {
                     this.multiTargets = [];
@@ -1473,14 +1527,32 @@ window.pn532App = function () {
               } else {
                 singleWhileMultiTicks = 0;
               }
-              if (!found.length && idleTicks % 5 === 4) {
-                found = await tags.pollForTarget(280, { multiProtocol: true, maxTg: 1, manageRetries: false });
+
+              // Interleave ONE secondary modulation (FeliCa 212k/424k, Type B, Jewel/Topaz) every 2nd empty tick
+              // so Type-A detection stays under ~50ms continuously without any 1.2-second multi-protocol stall.
+              if (!found.length && !cardHeldOnCoil && idleTicks % 2 === 1) {
+                const secBrTy = secondaryBrTys[secondaryIdx++ % secondaryBrTys.length];
+                await driver.ensurePassiveRetries(0x01, { quiet: true });
+                try {
+                  found = await driver.inListPassiveTarget(1, secBrTy, new Uint8Array(0), 120, {
+                    quietEmpty: true,
+                    quietTimeout: true,
+                  });
+                } catch {}
               }
+
               if (!found.length) {
                 failedPresentKey = '';
+                cardHeldOnCoil = false;
+                holdTicks = 0;
                 idleTicks++;
               } else {
                 idleTicks = 0;
+                const wasHeld = cardHeldOnCoil;
+                cardHeldOnCoil = true;
+                holdTicks = wasHeld ? (holdTicks + 1) : 0;
+                loopDelayMs = 85;
+
                 const uids = found.map((x) => fmtHex(x.uid).replace(/\s+/g, ''));
                 const presentKey = [...uids].sort().join(',');
                 const coTargets = found.length > 1
@@ -1500,32 +1572,44 @@ window.pn532App = function () {
                 if (alreadyShowing) {
                   failedPresentKey = '';
                 } else if (presentKey !== failedPresentKey || !this.lastTag) {
-                  // Displayed tag is no longer on the coil (or nothing read yet) — read the active/remaining tag!
-                  const t = await tags.readTag({
-                    passwordHex: this.readPassword,
-                    ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
-                    ntag224KeyHex: this.activeNtag224KeyHex(),
-                    customKeys: this.customKeys,
-                    preselectedTargets: found,
-                  });
-                  if (t) {
-                    failedPresentKey = '';
-                    this._activateReadTag(t, { multiTargets: coTargets.length > 1 ? coTargets : [] });
-                    const multiNote = this.multiTargets.length > 1 ? ` · ${this.multiTargets.length} tags on coil!` : '';
-                    this.notify(`Auto-read ${t.chip} (${t.uid}${multiNote})`, 'info');
-                  } else {
-                    failedPresentKey = presentKey;
+                  try {
+                    const t = await tags.readTag({
+                      passwordHex: this.readPassword,
+                      ulcKeyHex: (this.ulcForm.activeForReadWrite && this.ulcForm.mode !== 'ulaes') ? this.ulcForm.keyHex : '',
+                      ntag224KeyHex: this.activeNtag224KeyHex(),
+                      customKeys: this.customKeys,
+                      preselectedTargets: found,
+                      onDetected: (det) => {
+                        this.detectingTag = det;
+                      },
+                    });
+                    if (t) {
+                      failedPresentKey = '';
+                      holdTicks = 0; // Trigger stacked-card co-detection check on the next holding tick
+                      loopDelayMs = 20;
+                      this._activateReadTag(t, { multiTargets: coTargets.length > 1 ? coTargets : [] });
+                      const multiNote = this.multiTargets.length > 1 ? ` · ${this.multiTargets.length} tags on coil!` : '';
+                      this.notify(`Auto-read ${t.chip} (${t.uid}${multiNote})`, 'info');
+                    } else {
+                      failedPresentKey = presentKey;
+                    }
+                  } finally {
+                    this.detectingTag = null;
                   }
                 }
               }
             } catch {
+              this.detectingTag = null;
               failedPresentKey = '';
             }
+          } else {
+            loopDelayMs = 100;
           }
-          await sleep(120);
+          await sleep(loopDelayMs);
         }
       } finally {
-        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        this.detectingTag = null;
+        await driver.ensurePassiveRetries(prevRetries, { quiet: true }).catch(() => {});
         this._autoReadActive = false;
       }
     },
@@ -5659,17 +5743,17 @@ window.pn532App = function () {
       this.notify('Dual-Card UID Lockout ARMED — waiting for simultaneous stack', 'info');
       let ticks = 0;
       let wasUnlocked = false;
-      let lowered = false;
+      const prevRetries = Number.isInteger(driver.passiveActivationRetries) ? driver.passiveActivationRetries : 0x20;
       try {
-        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
         while (this.launchArmed && this.connected) {
           ticks++;
           try {
-            if (ticks % 4 === 0) {
-              try { await driver.setRfField(false); await sleep(45); } catch {}
-              finally { await driver.setRfField(true).catch(() => {}); }
-              await sleep(15);
+            if (this.launchResult && this.launchResult.presentUids && this.launchResult.presentUids.length > 0 && ticks % 4 === 0) {
+              try { await driver.setRfField(false, false, { quiet: true }); await sleep(25); } catch {}
+              finally { await driver.setRfField(true, false, { quiet: true }).catch(() => {}); }
+              await sleep(10);
             }
+            await driver.ensurePassiveRetries(0x03, { quiet: true });
             const res = await checkDualLaunchKey(driver, this.launchKeyA, this.launchKeyB);
             this.launchResult = res;
             if (res.unlocked) {
@@ -5698,7 +5782,7 @@ window.pn532App = function () {
           await sleep(160);
         }
       } finally {
-        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        await driver.ensurePassiveRetries(prevRetries, { quiet: true }).catch(() => {});
         this.launchArmed = false;
         this.launchWatchState = 'idle';
       }
@@ -6203,17 +6287,18 @@ window.pn532App = function () {
           decoded: d,
         };
       };
+      const prevRetries = Number.isInteger(driver.passiveActivationRetries) ? driver.passiveActivationRetries : 0x20;
       try {
-        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
         while (!this.kp.scanAbort && this.connected && (this.kp.scanning || this.kp.webhookArmed)) {
           ticks++;
           try {
-            if (ticks % 4 === 0) {
-              try { await driver.setRfField(false); await sleep(45); } catch {}
-              finally { await driver.setRfField(true).catch(() => {}); }
-              await sleep(15);
+            if (lastSeenKey && ticks % 4 === 0) {
+              try { await driver.setRfField(false, false, { quiet: true }); await sleep(25); } catch {}
+              finally { await driver.setRfField(true, false, { quiet: true }).catch(() => {}); }
+              await sleep(10);
             }
-            const targets = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+            await driver.ensurePassiveRetries(0x03, { quiet: true });
+            const targets = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 260, { quietEmpty: true, quietTimeout: true });
             if (!targets.length) {
               lastSeenKey = '';
               if (continuousArmed && this.kp.webhookArmed) this.kp.webhookState = 'running';
@@ -6286,7 +6371,7 @@ window.pn532App = function () {
           await sleep(160);
         }
       } finally {
-        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        await driver.ensurePassiveRetries(prevRetries, { quiet: true }).catch(() => {});
         this.kp.scanning = false;
         this.kp.webhookArmed = false;
         this.kp.webhookState = 'idle';
@@ -6488,21 +6573,24 @@ window.pn532App = function () {
       this.hooks.watchState = 'running';
       this.notify(`Activated ${enabledCount} Tag Webhook(s) — listening for taps`, 'info');
 
-      let lowered = false;
       let ticks = 0;
       let lastPresentUid = '';
       const lastFiredByUid = new Map();
+      const prevRetries = Number.isInteger(driver.passiveActivationRetries) ? driver.passiveActivationRetries : 0x20;
       try {
-        try { await driver.setMaxRetries(0x20, 0x01, 0x03); lowered = true; } catch {}
         while (this.hooks.active && this.connected) {
           ticks++;
           try {
-            if (ticks % 4 === 0) {
-              try { await driver.setRfField(false); await sleep(45); } catch {}
-              finally { await driver.setRfField(true).catch(() => {}); }
-              await sleep(15);
+            if (lastPresentUid && ticks % 4 === 0) {
+              try { await driver.setRfField(false, false, { quiet: true }); await sleep(25); } catch {}
+              finally { await driver.setRfField(true, false, { quiet: true }).catch(() => {}); }
+              await sleep(10);
             }
-            const targets = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+            await driver.ensurePassiveRetries(lastPresentUid ? 0x03 : 0x01, { quiet: true });
+            const targets = await driver.inListPassiveTarget(lastPresentUid ? 2 : 1, 0x00, new Uint8Array(0), 220, {
+              quietEmpty: true,
+              quietTimeout: true,
+            });
             if (!targets.length) {
               lastPresentUid = '';
               if (this.hooks.active) this.hooks.watchState = 'running';
@@ -6536,10 +6624,10 @@ window.pn532App = function () {
               }
             }
           } catch {}
-          await sleep(140);
+          await sleep(lastPresentUid ? 90 : 40);
         }
       } finally {
-        if (lowered) await driver.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+        await driver.ensurePassiveRetries(prevRetries, { quiet: true }).catch(() => {});
         this.hooks.active = false;
         this.hooks.watchState = 'idle';
       }

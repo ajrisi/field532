@@ -81,6 +81,7 @@ export async function runTimingProfiler(drv, { samples = 30, probeMode = 'poll',
   const uids = new Set();
   let failures = 0;
 
+  const prevPassive = Number.isInteger(drv.passiveActivationRetries) ? drv.passiveActivationRetries : 0x20;
   let lowered = false;
   try { await drv.setMaxRetries(0x20, 0x01, 0x04); lowered = true; } catch {}
 
@@ -111,7 +112,7 @@ export async function runTimingProfiler(drv, { samples = 30, probeMode = 'poll',
       }
     }
   } finally {
-    if (lowered) await drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+    if (lowered) await drv.setMaxRetries(0x20, 0x01, prevPassive).catch(() => {});
   }
 
   const stats = computeTimingStats(rtts);
@@ -147,6 +148,7 @@ export async function runRfShmooPlot(drv, {
   const origCw = saved[PROF_CIU_CW_GSP] ?? 0x3F;
   const origGain = saved[CIU_RF_CFG] ?? 0x48;
 
+  const prevPassive = Number.isInteger(drv.passiveActivationRetries) ? drv.passiveActivationRetries : 0x20;
   let lowered = false;
   try { await drv.setMaxRetries(0x20, 0x01, 0x02); lowered = true; } catch {}
 
@@ -190,7 +192,7 @@ export async function runRfShmooPlot(drv, {
     }
   } finally {
     await drv.writeRegister([[PROF_CIU_CW_GSP, origCw], [CIU_RF_CFG, origGain]]).catch(() => {});
-    if (lowered) await drv.setMaxRetries(0x20, 0x01, 0x20).catch(() => {});
+    if (lowered) await drv.setMaxRetries(0x20, 0x01, prevPassive).catch(() => {});
   }
 
   const marginPct = totalCells > 0 ? Math.round((passCells / totalCells) * 100) : 0;

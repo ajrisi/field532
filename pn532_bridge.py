@@ -76,7 +76,7 @@ class SerialBridge:
             target = port or self.auto_detect()
             if not target:
                 raise RuntimeError("No serial port found")
-            ser = serial.Serial(target, baudrate=baudrate, timeout=0.05)
+            ser = serial.Serial(target, baudrate=baudrate, timeout=0.015)
             stop_ev = threading.Event()
             self._ser = ser
             self.port = target
@@ -111,10 +111,12 @@ class SerialBridge:
         if old_thread is not None and old_thread.is_alive():
             old_thread.join(timeout=0.5)
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes, flush: bool = False) -> None:
         with self._lock:
             if self._ser is None or not self._ser.is_open:
                 raise RuntimeError("Serial port is not open")
+            if flush:
+                self._ser.reset_input_buffer()
             self._ser.write(data)
             self._ser.flush()
 
@@ -139,7 +141,12 @@ class SerialBridge:
             if ser is None or not ser.is_open:
                 break
             try:
-                chunk = ser.read(256)
+                first = ser.read(1)
+                if not first:
+                    continue
+                waiting = ser.in_waiting
+                rest = ser.read(min(waiting, 512)) if waiting else b""
+                chunk = first + rest
             except Exception:
                 break
             if chunk:
@@ -242,7 +249,7 @@ def make_handler(bridge: SerialBridge, web_dir: str):
                     })
                     return
                 if self.path == "/bridge/write":
-                    bridge.write(bytes.fromhex(body.get("hex", "")))
+                    bridge.write(bytes.fromhex(body.get("hex", "")), flush=bool(body.get("flush", False)))
                     self._send_json({"ok": True})
                     return
                 if self.path == "/bridge/flush":
