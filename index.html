@@ -151,6 +151,7 @@
               <span class="pill" :class="lastTag.decrypted_data && lastTag.decrypted_data.verified === true ? 'pill-green' : (lastTag.decrypted_data && lastTag.decrypted_data.status === 'hmac_failed' ? 'pill-red' : 'pill-amber')" x-show="lastTag.decrypted_data" x-text="lastTag.decrypted_data ? (lastTag.decrypted_data.verified === true ? 'Decrypted (HMAC Verified)' : (lastTag.decrypted_data.status === 'hmac_failed' ? 'Decryption HMAC Failed' : (lastTag.decrypted_data.status === 'unsupported_v3_2k' ? 'v3 / 2K Crypto Unsupported' : 'Key Pending'))) : ''" title="Automatic local decryption using key file(s) saved in Decryption Keys."></span>
               <span class="pill pill-purple" x-show="lastTag.mifare" x-text="lastTag.mifare ? (lastTag.mifare.unlocked_sectors + '/' + lastTag.mifare.total_sectors + ' Sectors Unlocked') : ''" title="Number of MIFARE Classic sectors unlocked with default or custom keys during this scan."></span>
               <span class="pill" :class="lastTag.locked ? 'pill-red' : 'pill-green'" x-text="lastTag.locked ? (lastTag.mifare && lastTag.mifare.unlocked_sectors > 0 ? 'Read-Only with Found Keys' : 'Read-Only (Locked)') : 'Writable'"></span>
+              <span class="pill pill-blue" x-show="lastTag.tlv_layout && lastTag.tlv_layout.has_lock_control" :title="lastTag.tlv_layout ? ('Factory Lock Control TLV (' + lastTag.tlv_layout.lock_control_hex + ') at Page 4 shifts the 0x03 NDEF TLV by +' + lastTag.tlv_layout.prefix_bytes + 'B (Page ' + lastTag.tlv_layout.ndef_start_page + ', Byte ' + lastTag.tlv_layout.ndef_start_byte + '). Dynamic lock area: Page ' + lastTag.tlv_layout.lock_page + ' (' + lastTag.tlv_layout.lock_bits + ' bits x ' + lastTag.tlv_layout.bytes_per_lock_bit + 'B). Effective max NDEF = ' + lastTag.tlv_layout.effective_max_ndef_bytes + 'B.') : ''" x-text="lastTag.tlv_layout ? ('Lock TLV 0x01 (+' + lastTag.tlv_layout.prefix_bytes + 'B · ' + lastTag.tlv_layout.effective_max_ndef_bytes + 'B max NDEF)') : ''"></span>
               <span class="pill pill-amber" x-show="lastTag.password_protected">Password (AUTH0=<span x-text="lastTag.auth0"></span>)</span>
               <span class="pill pill-green" x-show="lastTag.signature_verified === true" :title="'ECDSA secp128r1 verified against ' + (lastTag.signature_key_name || 'NXP Originality Key')">✓ Genuine NXP Silicon</span>
               <span class="pill pill-amber" x-show="lastTag.signature && lastTag.signature_verified === false" title="32-byte READ_SIG did not match NXP published secp128r1 originality keys (possible compatible/clone chip).">Unverified Sig</span>
@@ -843,7 +844,7 @@
           <button class="btn-sm" @click="saveTemplate()" :disabled="!writeRecords.length">Save JSON</button>
           <button class="btn-sm" @click="exportRawNdef()" :disabled="!writeRecords.length">Raw .ndef</button>
           <label class="btn btn-sm" style="margin:0" title="Load a previously exported Field532 NDEF record layout (.json) into the Write editor.">Load JSON<input type="file" accept=".json" @change="loadTemplate($event)" style="display:none"></label>
-          <button class="btn-sm" @click="writeRecords=[]; updateNdefSize()" x-show="writeRecords.length">Clear All</button>
+          <button class="btn-sm" @click="clearWriteRecords()" x-show="writeRecords.length">Clear All</button>
         </div>
       </h3>
       <div class="picker-grid">
@@ -861,8 +862,8 @@
       <h3>
         <span>Tag Record Layout (Drag to Reorder)</span>
         <div class="row">
-          <span class="mono muted" style="font-size:12px" x-text="ndefSize.ndef_bytes + 'B NDEF (' + ndefSize.tlv_bytes + 'B on tag)'"></span>
-          <select x-model.number="targetCapacity" style="font-size:12px;padding:4px 8px" title="Select target tag user-memory capacity (bytes) to preview how much space the current NDEF layout consumes.">
+          <span class="mono muted" style="font-size:12px" x-text="ndefSize.ndef_bytes + 'B NDEF (' + ndefSize.tlv_bytes + 'B on tag' + (ndefSize.lock_tlv_bytes ? (' · +' + ndefSize.lock_tlv_bytes + 'B Lock TLV 0x01') : '') + ')'"></span>
+          <select x-model.number="targetCapacity" @change="updateNdefSize()" style="font-size:12px;padding:4px 8px" title="Select target tag user-memory capacity (bytes) to preview how much space the current NDEF layout consumes.">
             <option value="144">NTAG213 (144B)</option>
             <option value="504">NTAG215 (504B)</option>
             <option value="888">NTAG216 (888B)</option>
@@ -925,10 +926,11 @@
         </div>
       </div>
 
-      <div class="row" style="margin-top:14px;justify-content:space-between">
-        <div class="row">
+      <div class="row" style="margin-top:14px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+        <div class="row" style="flex-wrap:wrap;gap:10px">
           <input type="text" x-model="writePassword" placeholder="Optional PWD (8 hex)" style="width:165px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password if writing to a password-protected tag.">
           <label class="row" style="font-size:12.5px" title="Read back written pages after programming and verify every byte matches the intended NDEF payload."><input type="checkbox" x-model="writeVerify"> Verify read-back</label>
+          <label class="row" style="font-size:12.5px" title="Prepend the 5-byte NFC Forum / NXP factory Lock Control TLV (0x01 0x03 ...) at Page 4 before the 0x03 NDEF TLV on Type 2 tags with dynamic lock bytes (NTAG203/212/213/215/216, Ultralight EV1 128B, Ultralight C). Off by default to maximize NDEF capacity; enable for embedded readers that hardcode factory +5-byte NDEF page offsets (such as 137B-formatted NTAG213 tags). Auto-enabled when loading a tag with an existing 0x01 TLV via Edit in Write."><input type="checkbox" x-model="writePrependLockTlv" @change="updateNdefSize()"> Prepend Factory Lock Control TLV (0x01)</label>
         </div>
         <div class="row">
           <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length">Emulate</button>

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
-import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
+import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, inspectType2TlvLayout, getFactoryLockControlTlv, decodeControlTlvValue, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
 import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiiboUid, deriveNtag215Password, computeBcc, parseDecryptedAmiibo, AMIIBO_APP_NAMES } from '../js/amiibo_crypto.js';
 import { createKeyVault, registerKeyProvider, getKeyProviders, KEY_VAULT_STORAGE_KEY } from '../js/key_vault.js';
@@ -4648,5 +4648,544 @@ describe('Suite 30: Lazy Multi-Tag Bundle Indexing & Key Vault Tag Switching', (
     assert.equal(kv.applyToTag(osTag), null);
     assert.equal(osTag.proprietary_tag, null);
     assert.equal(osTag.filament_tag.format, 'openspool');
+  });
+});
+
+describe('Suite 31: Type 2 Lock Control TLV (0x01) Detection, Prepending & Bit-Level Memory Explorer', () => {
+  it('detects factory Lock Control TLV (0x01), computes 137B NTAG213 effective max NDEF, writes chip-matched 0x01 prefix, and decodes bitfields in Memory Explorer', async () => {
+    const { describeType2PageRole } = await import('../js/memdocs.js');
+
+    // 1. Reproduce the 8B Text "A" NTAG213 factory-formatted sticker (8 / 137B) vs phone-rewritten (8 / 144B)
+    const ndefA = encodeRecords([{ kind: 'text', text: 'A', lang: 'en', encoding: 'utf-8' }]);
+    assert.equal(ndefA.length, 8);
+    const factoryTlv = wrapNdefTlv(ndefA, { prependLockTlv: true, chip: 'NTAG213' });
+    assert.equal(fmtHex(factoryTlv.slice(0, 5)), '01 03 A0 0C 34');
+    assert.equal(factoryTlv.length, 16); // 5B Lock TLV + 2B (03 08) + 8B NDEF + 1B (FE)
+
+    const ntag213Dump = new Uint8Array(180); // 45 pages x 4B
+    const uid = parseHex('04 11 22 33 44 55 66');
+    const { bcc0, bcc1 } = computeBcc(uid);
+    ntag213Dump.set([uid[0], uid[1], uid[2], bcc0, uid[3], uid[4], uid[5], uid[6], bcc1, 0x48, 0x00, 0x00], 0);
+    ntag213Dump.set([0xE1, 0x10, 0x12, 0x00], 12); // NTAG213 CC = 144B
+    ntag213Dump.set(factoryTlv, 16); // Page 4..7
+    // Verify 'A' (0x41) sits at Page 7, Byte 2 (offset 16 + 14 = 30 -> Page 7 byte 2)
+    assert.equal(ntag213Dump[7 * 4 + 2], 0x41);
+
+    const parsedTag = importRawBinary(ntag213Dump, 'fridge_magnet_A.bin');
+    assert.equal(parsedTag.chip, 'NTAG213');
+    assert.equal(parsedTag.used_bytes, 8);
+    assert.equal(parsedTag.records[0].text, 'A');
+    assert.ok(parsedTag.tlv_layout);
+    assert.equal(parsedTag.tlv_layout.has_lock_control, true);
+    assert.equal(parsedTag.tlv_layout.lock_control_hex, '01 03 A0 0C 34');
+    assert.equal(parsedTag.tlv_layout.lock_byte_addr, 160);
+    assert.equal(parsedTag.tlv_layout.lock_page, 40);
+    assert.equal(parsedTag.tlv_layout.lock_bits, 12);
+    assert.equal(parsedTag.tlv_layout.bytes_per_lock_bit, 8);
+    assert.equal(parsedTag.tlv_layout.prefix_bytes, 5);
+    assert.equal(parsedTag.tlv_layout.ndef_start_page, 5);
+    assert.equal(parsedTag.tlv_layout.ndef_start_byte, 1);
+    assert.equal(parsedTag.tlv_layout.effective_max_ndef_bytes, 137);
+
+    // 2. Memory Explorer role labels and bit-by-bit inspector on every byte of 01 03 A0 0C 34
+    assert.equal(describeType2PageRole(parsedTag, 4, 'user'), 'user · Lock TLV');
+    assert.equal(describeType2PageRole(parsedTag, 5, 'user'), 'user · Lock+NDEF');
+    assert.ok(describeType2Byte(parsedTag, 4, 0).title.includes('Lock Control TLV (0x01)'));
+    assert.ok(describeType2Byte(parsedTag, 4, 1).byteDesc.includes('3-byte Lock Control descriptor'));
+    const posDoc = describeType2Byte(parsedTag, 4, 2); // 0xA0
+    assert.ok(posDoc.byteDesc.includes('Page 40'));
+    assert.equal(posDoc.bits.length, 2); // PagesAddr, ByteOffset
+    const sizeDoc = describeType2Byte(parsedTag, 4, 3); // 0x0C
+    assert.ok(sizeDoc.byteDesc.includes('12 dynamic lock bits'));
+    const ctrlDoc = describeType2Byte(parsedTag, 5, 0); // 0x34
+    assert.equal(ctrlDoc.bits.length, 2); // BytesLockedPerBit, BytesPerPage
+    assert.ok(ctrlDoc.byteDesc.includes('8 bytes'));
+    // Page 5 Byte 1 is the shifted NDEF Message TLV (0x03)!
+    assert.ok(describeType2Byte(parsedTag, 5, 1).title.includes('NDEF Message TLV (0x03)'));
+
+    // 3. Chip-specific factory Lock Control TLV resolution (48B Ultralight returns null; NTAG215 -> Page 130; NTAG216 -> Page 226)
+    assert.equal(getFactoryLockControlTlv('NTAG210'), null);
+    assert.equal(getFactoryLockControlTlv(48), null);
+    const d215 = decodeControlTlvValue(0x01, getFactoryLockControlTlv('NTAG215').slice(2));
+    assert.equal(d215.page, 130);
+    const d216 = decodeControlTlvValue(0x01, getFactoryLockControlTlv('NTAG216').slice(2));
+    assert.equal(d216.page, 226);
+
+    // 4. End-to-end hardware writeNdef + readTag round-trip on MockNTAG215 with prependLockTlv: true vs false
+    const mockCard = new MockNTAG215();
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(mockCard));
+    const tm = new TagManager(drv);
+
+    const wDefault = await tm.writeNdef([{ kind: 'text', text: 'B', lang: 'en' }]);
+    assert.equal(wDefault.lock_tlv_bytes, 0);
+    const rDefault = await tm.readTag();
+    assert.equal(rDefault.tlv_layout.has_lock_control, false);
+    assert.equal(rDefault.tlv_layout.ndef_tlv_offset, 0);
+
+    const wWithLock = await tm.writeNdef([{ kind: 'text', text: 'B', lang: 'en' }], { prependLockTlv: true });
+    assert.equal(wWithLock.lock_tlv_bytes, 5);
+    assert.equal(wWithLock.lock_tlv_hex, '01 03 88 0A 66');
+    const rWithLock = await tm.readTag();
+    assert.equal(rWithLock.tlv_layout.has_lock_control, true);
+    assert.equal(rWithLock.tlv_layout.lock_page, 130);
+    assert.equal(rWithLock.tlv_layout.ndef_tlv_offset, 5);
+    assert.equal(rWithLock.records[0].text, 'B');
+    await drv.disconnect();
+  });
+});
+
+describe('Suite 32: Comprehensive Lossless JSON Save/Import Across All Tag Families, Features & Underlying Data', () => {
+  function assertNoNonJsonTypes(val, path = 'tag') {
+    if (val === null || val === undefined) return;
+    assert.notEqual(typeof val, 'bigint', `${path} must not be BigInt`);
+    assert.notEqual(typeof val, 'function', `${path} must not be Function`);
+    if (typeof val === 'number') assert.ok(Number.isFinite(val), `${path} must be finite`);
+    assert.equal(ArrayBuffer.isView(val), false, `${path} must not be TypedArray`);
+    assert.equal(val instanceof ArrayBuffer, false, `${path} must not be ArrayBuffer`);
+    assert.equal(val instanceof Map, false, `${path} must not be Map`);
+    assert.equal(val instanceof Set, false, `${path} must not be Set`);
+    if (Array.isArray(val)) {
+      val.forEach((v, i) => assertNoNonJsonTypes(v, `${path}[${i}]`));
+    } else if (typeof val === 'object') {
+      for (const [k, v] of Object.entries(val)) assertNoNonJsonTypes(v, `${path}.${k}`);
+    }
+  }
+
+  function assertNoMangledTypedArraysInParsedJson(val, path = 'json') {
+    if (val === null || val === undefined) return;
+    assertNoNonJsonTypes(val, path);
+    if (Array.isArray(val)) {
+      val.forEach((v, i) => assertNoMangledTypedArraysInParsedJson(v, `${path}[${i}]`));
+    } else if (typeof val === 'object') {
+      const keys = Object.keys(val);
+      if (keys.length >= 4 && keys.every((k, idx) => k === String(idx) && typeof val[k] === 'number')) {
+        assert.fail(`${path} was serialized as a mangled numeric-key TypedArray object instead of hex`);
+      }
+      for (const [k, v] of Object.entries(val)) assertNoMangledTypedArraysInParsedJson(v, `${path}.${k}`);
+    }
+  }
+
+  function assertLosslessJsonRoundTrip(tag, label = 'tag') {
+    const json = exportTagJson(tag);
+    const rawParsed = JSON.parse(json);
+    assert.equal(rawParsed.schema, 'field532-tag-dump-v2');
+    assert.equal(rawParsed.schema_version, 2);
+    assertNoMangledTypedArraysInParsedJson(rawParsed, label);
+    const reloaded = importTagJson(json);
+    for (const [key, expectedVal] of Object.entries(tag)) {
+      if (expectedVal === undefined) continue;
+      assert.deepStrictEqual(reloaded[key], expectedVal, `${label}: key "${key}" lost or altered during JSON round-trip`);
+    }
+    return reloaded;
+  }
+
+  it('losslessly round-trips every tag family and underlying RF/silicon handshake field (Type 1, Type 2, Type 3 FeliCa, Type 4A ATS, Type 4B ATQB, MIFARE Mini/1K/4K, DESFire/424, EMV, all 7 Security Cards)', async () => {
+    // 1. Live Type 1 Jewel/Topaz 96 read captures hr_hex, all 30 4-byte pages, NDEF, and round-trips JSON + 120B raw .bin
+    const t1Mem = new Uint8Array(120);
+    t1Mem.set(parseHex('11223344'), 0);
+    const t1Transport = new MockPN532Transport(null);
+    const origT1W = t1Transport.write.bind(t1Transport);
+    t1Transport.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origT1W(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        t1Transport._enqueue(cmd, p.payload[2] === 0x04
+          ? concatBytes(new Uint8Array([0x01, 0x01, 0x0C, 0x00]), parseHex('11223344'))
+          : new Uint8Array([0x00]));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[0] === 0x53) { t1Mem[d[1]] = d[2]; t1Transport._enqueue(cmd, new Uint8Array([0x00])); return; }
+        if (d[0] === 0x00) { t1Transport._enqueue(cmd, concatBytes(new Uint8Array([0x00, 0x11, 0x00]), t1Mem)); return; }
+      }
+      return origT1W(bytes);
+    };
+    const t1Drv = new PN532Driver();
+    await t1Drv.connect(t1Transport);
+    const t1Mgr = new TagManager(t1Drv);
+    await t1Mgr.writeNdef([{ kind: 'text', lang: 'en', text: 'Topaz96' }]);
+    const liveTopaz = await t1Mgr.readTag();
+    await t1Drv.disconnect();
+    assert.equal(liveTopaz.hr_hex, '11 00');
+    assert.equal(liveTopaz.pages.length, 30);
+    const reloadedTopaz = assertLosslessJsonRoundTrip(liveTopaz, 'Live Type 1 Topaz 96');
+    const topazRaw = exportRawBinary(reloadedTopaz);
+    assert.equal(topazRaw.length, 120);
+    const topazFromBin = importRawBinary(topazRaw, 'topaz96.bin');
+    assert.equal(topazFromBin.family, 'type1');
+    assert.equal(topazFromBin.records[0].text, 'Topaz96');
+
+    // 2. Live Type 3 FeliCa read captures IDm, PMm, polling system code, AIB, NDEF service blocks, and custom service reads
+    const fBlocks = Array.from({ length: 8 }, () => new Uint8Array(16));
+    const idm = parseHex('0102030405060708');
+    const pmm = parseHex('00F1000000014300');
+    const sysCode = parseHex('12FC');
+    const fTransport = new MockPN532Transport(null);
+    const origFW = fTransport.write.bind(fTransport);
+    fTransport.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origFW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
+        if (p.payload[2] === 0x01) {
+          const polRes = concatBytes(new Uint8Array([20, 0x01]), idm, pmm, sysCode);
+          fTransport._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01]), polRes));
+        } else fTransport._enqueue(cmd, new Uint8Array([0x00]));
+        return;
+      }
+      if (cmd === CMD_IN_DATA_EXCHANGE) {
+        const d = p.payload.slice(2);
+        if (d[1] === 0x08) { fBlocks[d[15]] = d.slice(16, 32); fTransport._enqueue(cmd, concatBytes(new Uint8Array([0x00, 12, 0x09]), idm, new Uint8Array([0x00, 0x00]))); return; }
+        if (d[1] === 0x06) { fTransport._enqueue(cmd, concatBytes(new Uint8Array([0x00, 29, 0x07]), idm, new Uint8Array([0x00, 0x00, 0x01]), fBlocks[d[15]])); return; }
+      }
+      return origFW(bytes);
+    };
+    const fDrv = new PN532Driver();
+    await fDrv.connect(fTransport);
+    const fMgr = new TagManager(fDrv);
+    await fMgr.writeNdef([{ kind: 'uri', prefix: 'https://', uri: 'felica.json.test' }]);
+    const liveFelica = await fMgr.readTag();
+    await fDrv.disconnect();
+    assert.ok(liveFelica.felica);
+    assert.equal(liveFelica.felica.pmm, fmtHex(pmm));
+    assert.equal(liveFelica.felica.polling_system_code, '12FC');
+    assert.ok(liveFelica.felica.attribute_block_hex.length > 0);
+    assert.ok(liveFelica.felica.ndef_blocks.length >= 1);
+    liveFelica.felica.services = { '090F': [{ block: 0, hex: '16 01 00 02 1E 99 01 01 00 02 E8 03 00 00 01 00', ascii: '................' }] };
+    liveFelica.felica.last_service_result = { idm: fmtHex(idm), service: '090F', blocks: liveFelica.felica.services['090F'] };
+    assertLosslessJsonRoundTrip(liveFelica, 'Live Type 3 FeliCa + Services');
+
+    // 3. Live Type 2 NTAG215 with Lock Control TLV, Post-0xFE Stego Vault, EV1 counters, Tamper status, Version, Sig & Co-detected targets
+    const mock215 = new MockNTAG215();
+    const t2Drv = new PN532Driver();
+    await t2Drv.connect(new MockPN532Transport(mock215));
+    const t2Mgr = new TagManager(t2Drv);
+    await t2Mgr.writeNdef(
+      [{ kind: 'text', lang: 'en', text: 'FullType2' }],
+      { prependLockTlv: true, hiddenMode: 'stego', hiddenText: 'VaultSecret', hiddenPassphrase: 'k' },
+    );
+    const liveType2 = await t2Mgr.readTag();
+    liveType2.ev1_counters = await t2Mgr.readUltralightEv1Counters();
+    liveType2.tamper_status = { state: 'SEALED (Intact)', rawHex: '43 43 43 43', intact: true };
+    liveType2.co_detected_targets = [
+      { tg: 1, protocol: 'ISO14443-A', uid: liveType2.uid, uid_compact: liveType2.uid_compact, atqa: '00 44', sak: '0x00' },
+      { tg: 2, protocol: 'ISO14443-A', uid: '04 99 88 77 66 55 44', uid_compact: '04998877665544', atqa: '00 44', sak: '0x00' },
+    ];
+    liveType2.custom_extension_field = { note: 'forward-compatible passthrough', version: 1 };
+    await t2Drv.disconnect();
+    assert.ok(liveType2.version_hex.length > 0);
+    assert.equal(liveType2.header_layout, 'ntag21x_standard');
+    assert.equal(liveType2.tlv_layout.has_lock_control, true);
+    assert.equal(liveType2.hidden_data.hasStegoVault, true);
+    assert.ok(liveType2.credentials);
+    assertLosslessJsonRoundTrip(liveType2, 'Full Live Type 2 + LockTLV + Stego + EV1 + Tamper + Custom');
+    // Verify Flipper .nfc round-trip also preserves version_hex, signature, and counter
+    const flp2 = importFlipperNfc(exportFlipperNfc(liveType2));
+    assert.equal(flp2.version_hex, liveType2.version_hex);
+    assert.equal(flp2.counter, liveType2.counter);
+    assert.equal(flp2.tlv_layout.has_lock_control, true);
+
+    // 4. Type 4A (DESFire + NTAG 424 SUN + ATS), Type 4B (ATQB + ATTRIB), EMV (+ public_details), and all 7 Security Smartcards
+    const richSmartcard = importTagJson(exportTagJson({
+      protocol: 'ISO14443-A',
+      chip: 'NTAG 424 DNA / Multi-Applet Composite',
+      family: 'type4',
+      uid: '04 11 22 33 44 55 66',
+      uid_compact: '04112233445566',
+      atqa: '03 44',
+      sak: '0x20',
+      ats_hex: '06 75 77 81 02 80',
+      atqb_hex: '50 AA BB CC DD 00 00 00 00 80 81 71',
+      attrib_hex: '00',
+      user_bytes: 416,
+      used_bytes: 22,
+      writable: false,
+      locked: true,
+      cc_hex: '00 0F 20 00 3B 00 34 04 06 E1 04 01 A0 00 FF',
+      ndef_hex: fmtHex(encodeRecords([{ kind: 'uri', prefix: 'https://', uri: 'sun.example/?picc_data=0011&cmac=2233' }])),
+      desfire: {
+        chip: 'NTAG 424 DNA', hwVendor: 'NXP', hwVersion: '48.0', swVersion: '1.2', storage: '416 B', freeMemory: 256,
+        batch: '1122334455', production: 'W42 / 2026',
+        piccKeySettings: { keyType: 'AES-128', allowChangeMasterKey: true, maxKeys: 5 }, piccKey0Version: 1,
+        postureFindings: ['Factory key version'],
+        sun: [{ params: { picc_data: '0011', cmac: '2233' } }],
+        applications: [{ aid: 'D27600', files: [{ id: 2, type: 'StandardData', comm: 'Plain', size: 256, access: '00E0' }] }],
+      },
+      emv: {
+        apps: [{ aid: 'A0000000031010', label: 'VISA', knownName: 'Visa Credit/Debit', priority: 1 }],
+        raw_tlv: '6F (32B)',
+        public_details: { A0000000031010: { aid: 'A0000000031010', label: 'VISA', panMasked: '4111********1111', expiry: '12/29', recordsRead: 3 } },
+        last_public_result: { aid: 'A0000000031010', label: 'VISA', panMasked: '4111********1111', expiry: '12/29', recordsRead: 3 },
+      },
+      security_card: {
+        fido2: { protocol: 'FIDO_2_1', versions: ['U2F_V2', 'FIDO_2_1'], aaguid: '2fc0579f-8113-47ea-b116-bb5a8db9202a', hardwareModel: 'Yubico YubiKey 5 NFC / 5C NFC', firmwareVersion: '5.4.3', options: { rk: true, uv: true } },
+        openpgp: { present: true, cardholder: 'Risi<<Adam', signFp: '11'.repeat(20), decFp: '22'.repeat(20), authFp: '33'.repeat(20) },
+        piv: { present: true, label: 'PIV Card', guid: '00112233-4455-6677-8899-AABBCCDDEEFF', expiry: '20300101', cert: { compressed: false, subject: 'CN=Adam', issuer: 'CN=CA', notBefore: '2025-01-01', notAfter: '2030-01-01', keyAlgo: 'ECDSA P-256', sha256Thumbprint: 'AA'.repeat(32), derBytesLen: 512 } },
+        epassport: { present: true, paceSupported: true, paceProtocols: [{ oid: '0.4.0.127.0.7.2.2.4.2.2', name: 'PACE-ECDH-GM-AES-CBC-CMAC-128' }] },
+        seos: { present: true, aid: 'A0000004400001010001', fciHex: '6F10840A' },
+        calypso: { present: true, label: '1TIC.ICA', environmentHex: '2001020304' },
+        mifare_plus: { present: true, securityLevel: 'SL3', aesEnforced: true, detail: 'Proximity Check & AES enforced' },
+      },
+    }));
+    assertLosslessJsonRoundTrip(richSmartcard, 'Type 4A/4B + DESFire/424 + EMV + All 7 Security Smartcards');
+  });
+
+  it('losslessly round-trips all 6 3D printer filament formats, all 5 gaming tag formats (including decrypted Amiibo & bundle metadata), MIFARE Mini/1K/4K, and all 32 NDEF record types', async () => {
+    const { buildPublicKeyCardRecord, generateKeypair } = await import('../js/keypair_lab.js');
+
+    // 1. All 6 Filament formats (Bambu Lab MIFARE 1K + Flipper .nfc, Creality CFS, Anycubic ACE Pro, OpenSpool, OpenTag3D, OpenPrintTag)
+    const bambuBytes = encodeBambuTag({ material: 'PLA', detailed_material: 'PLA Matte', color_hex: '#112233', spool_weight_g: 1000 }, 'A1B2C3D4').bytes;
+    const bambuTag = importRawBinary(bambuBytes, 'bambu.mfd');
+    assert.equal(bambuTag.filament_tag.format, 'bambu_lab');
+    assert.ok(bambuTag.credentials.keys_a.length > 0);
+    assertLosslessJsonRoundTrip(bambuTag, 'Bambu Lab MIFARE 1K');
+    // Verify Flipper .nfc Bambu import also detects filament_tag!
+    const bambuFromFlp = importFlipperNfc(exportFlipperNfc(bambuTag));
+    assert.ok(bambuFromFlp.filament_tag);
+    assert.equal(bambuFromFlp.filament_tag.format, 'bambu_lab');
+
+    const cfsBytes = encodeCrealityCfsBlocks({ material: 'PETG', color_hex: '#FF5500', filament_length_m: 330 }, '55667788').bytes;
+    const cfsTag = importRawBinary(cfsBytes, 'creality.mfd');
+    assert.equal(cfsTag.filament_tag.format, 'creality_cfs');
+    assertLosslessJsonRoundTrip(cfsTag, 'Creality CFS MIFARE 1K');
+
+    const aceBytes = encodeAnycubicAcePages({ brand: 'Anycubic', material: 'ASA', color_hex: '#0088FF', min_temp_c: 240, max_temp_c: 265 }, '04112233445566').bytes;
+    const aceTag = importRawBinary(aceBytes, 'ace.bin');
+    assert.equal(aceTag.filament_tag.format, 'anycubic_ace');
+    assertLosslessJsonRoundTrip(aceTag, 'Anycubic ACE Pro Type 2');
+
+    // 2. Gaming formats: Decrypted Amiibo v2 + bundle_source, Amiibo v3 I2C 2K, LEGO Dimensions, Skylanders (1K), Disney Infinity (Mini 320B), Topaz 512
+    const synthKey = new Uint8Array(160);
+    for (let i = 0; i < 16; i++) { synthKey[i] = 0x21 + i; synthKey[80 + i] = 0xA1 + i; }
+    synthKey.set(new TextEncoder().encode('unfixed infos'), 0x10); synthKey[0x1F] = 14;
+    synthKey.set(new TextEncoder().encode('locked secret'), 80 + 0x10); synthKey[80 + 0x1F] = 16;
+    for (let i = 0; i < 32; i++) { synthKey[0x30 + i] = (i * 5 + 9) & 0xFF; synthKey[80 + 0x30 + i] = (i * 13 + 7) & 0xFF; }
+    const plainAmi = new Uint8Array(540);
+    const amiUid = parseHex('04 12 34 56 78 9A BC');
+    const amiBcc = computeBcc(amiUid);
+    plainAmi.set([amiUid[0], amiUid[1], amiUid[2], amiBcc.bcc0, amiUid[3], amiUid[4], amiUid[5], amiUid[6]], 0x1D4);
+    plainAmi[0] = amiBcc.bcc1;
+    plainAmi.set([0x48, 0x0F, 0xE0, 0xF1, 0x10, 0xFF, 0xEE], 1);
+    plainAmi[0x028] = 0xA5; plainAmi[0x02A] = 5; plainAmi[0x02C] = 0x30;
+    plainAmi.set([0x00, 0x53, 0x00, 0x61, 0x00, 0x6D], 0x038); // "Sam"
+    plainAmi.set([0x10, 0x1C, 0x94, 0x00], 0x0B6);
+    plainAmi.set([0x01, 0x00, 0x00, 0x00, 0x00, 0x04, 0x09, 0x02], 0x1DC);
+    const encAmi = encryptAmiibo(plainAmi, synthKey, null, { ensureStandardLocks: true });
+    const slot572 = concatBytes(encAmi.tag540, new Uint8Array(32).fill(0xFF));
+    const bundle2 = concatBytes(slot572, slot572);
+    const amiSlot0 = importBundleSlot(bundle2, 0, 'zelda_pack.bin');
+    const kv = createKeyVault({ storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+    kv.importKeyFile(synthKey, 'key_retail.bin');
+    kv.applyToTag(amiSlot0);
+    assert.equal(amiSlot0.decrypted_data.verified, true);
+    assert.ok(amiSlot0.bundle_source);
+    assertLosslessJsonRoundTrip(amiSlot0, 'Decrypted Amiibo v2 + Bundle Source');
+
+    // MIFARE Classic Mini (320B Disney Infinity) JSON + 320B raw binary export fix + Flipper MINI round-trip
+    const diMini = new Uint8Array(320);
+    diMini.set(parseHex('11 22 33 44'), 0);
+    diMini[4] = 0x11 ^ 0x22 ^ 0x33 ^ 0x44;
+    diMini[5] = 0x09;
+    diMini.set(parseHex('04 00'), 6);
+    diMini.set(parseHex('AA BB CC 00 00 20 13'), 16);
+    for (let s = 0; s < 5; s++) {
+      diMini.set(parseHex('D1 D2 D3 D4 D5 D6 FF 07 80 69 D1 D2 D3 D4 D5 D6'), (s * 4 + 3) * 16);
+    }
+    const miniTag = importRawBinary(diMini, 'infinity.bin');
+    assert.equal(miniTag.chip, 'MIFARE Classic Mini');
+    assert.equal(miniTag.sectors.length, 5);
+    const miniReloaded = assertLosslessJsonRoundTrip(miniTag, 'MIFARE Classic Mini 320B');
+    assert.equal(exportRawBinary(miniReloaded).length, 320);
+    const miniFlp = importFlipperNfc(exportFlipperNfc(miniReloaded));
+    assert.equal(miniFlp.chip, 'MIFARE Classic Mini');
+    assert.equal(miniFlp.sectors.length, 5);
+
+    // Amiibo v3 (NTAG I2C Plus 2K, 2048B), LEGO Dimensions (NTAG213, 180B), Skylanders (MIFARE 1K, 1024B), Topaz 512 (512B)
+    const amiV3Buf = new Uint8Array(2048);
+    amiV3Buf.set(parseHex('04 2A 35 2A AB 1F 90 00 44 00 0F E0 F1 10 FF EE'), 0);
+    amiV3Buf.set(parseHex('1F 00 00 00'), 21 * 4);
+    amiV3Buf.set(parseHex('04 C4 1E 03'), 22 * 4);
+    amiV3Buf.set(parseHex('02 00 4C 98'), 240 * 4);
+    const amiV3Tag = importRawBinary(amiV3Buf, 'amiibo_v3.bin');
+    assert.equal(amiV3Tag.proprietary_tag.kind, 'gaming_amiibo');
+    assert.equal(amiV3Tag.proprietary_tag.amiibo.is_i2c_2k, true);
+    assertLosslessJsonRoundTrip(amiV3Tag, 'Amiibo v3 NTAG I2C Plus 2K');
+
+    const legoBuf = new Uint8Array(180);
+    legoBuf.set(parseHex('04 AA BB CC DD EE FF 00'), 0);
+    legoBuf.set(parseHex('12 34 56 78'), 36 * 4);
+    legoBuf.set(parseHex('9A BC DE F0'), 37 * 4);
+    legoBuf.set(parseHex('00 01 00 00'), 38 * 4);
+    legoBuf.set(parseHex('00 00 00 2B'), 41 * 4);
+    const legoTag = importRawBinary(legoBuf, 'lego_dim.bin');
+    assert.equal(legoTag.proprietary_tag.kind, 'gaming_lego_dimensions');
+    assertLosslessJsonRoundTrip(legoTag, 'LEGO Dimensions NTAG213 180B');
+
+    const skyBuf = new Uint8Array(1024);
+    skyBuf.set(parseHex('AA BB CC DD'), 0);
+    skyBuf[4] = 0xAA ^ 0xBB ^ 0xCC ^ 0xDD;
+    skyBuf[5] = 0x08;
+    skyBuf.set(parseHex('04 00 00 00 00 00 00 00 00 00 00 00 01 00 12 34'), 16);
+    skyBuf.set(parseHex('4B 0B 20 10 7C CB'), 48);
+    const skyTag = importRawBinary(skyBuf, 'skylanders.dump');
+    assert.equal(skyTag.proprietary_tag.kind, 'gaming_skylanders');
+    assertLosslessJsonRoundTrip(skyTag, 'Skylanders MIFARE 1K');
+
+    const topaz512Buf = new Uint8Array(512);
+    topaz512Buf.set(parseHex('12 00 11 22 33 44'), 0);
+    topaz512Buf.set(parseHex('AA BB CC DD EE FF 11 22 33 44 55 66 77 88 99 01'), 16);
+    const topaz512Tag = importRawBinary(topaz512Buf, 'topaz512.bin');
+    assert.equal(topaz512Tag.family, 'type1');
+    assert.equal(topaz512Tag.chip, 'Topaz 512');
+    assert.equal(topaz512Tag.proprietary_tag.kind, 'gaming_topaz512');
+    assertLosslessJsonRoundTrip(topaz512Tag, 'Topaz 512 Type 1');
+
+    // MIFARE Classic 4K (4096B, 40 sectors)
+    const mfc4k = new Uint8Array(4096);
+    mfc4k.set(parseHex('AA BB CC DD 00 18 02 00'), 0);
+    mfc4k[4] = 0xAA ^ 0xBB ^ 0xCC ^ 0xDD;
+    const tag4k = importRawBinary(mfc4k, 'card4k.mfd');
+    assert.equal(tag4k.sectors.length, 40);
+    assertLosslessJsonRoundTrip(tag4k, 'MIFARE Classic 4K');
+
+    // 3. Multi-record tag exercising all rich NDEF record types (including Smart Poster binary icon & field532:crypto)
+    const { buildSignedDataCardRecord, parsePublicKeyCardRecord, verifySignedDataCardRecord, packHiddenF532Crypto } = await import('../js/keypair_lab.js');
+    const kp = await generateKeypair('ed25519', 'OpsSigningKey');
+    const pubCardRec = buildPublicKeyCardRecord(kp);
+    const signedCardRec = await buildSignedDataCardRecord({ ...kp, message: 'Signed JSON Round-Trip', label: 'OpsSig' });
+    const allNdefRecords = [
+      { kind: 'text', lang: 'en', text: 'Hello UTF8', encoding: 'utf-8' },
+      { kind: 'text', lang: 'ja', text: 'NFC', encoding: 'utf-16' },
+      { kind: 'uri', prefix: 'https://', uri: 'field532.dev/docs' },
+      { kind: 'smart_poster', title: 'Field532', lang: 'en', uri: 'https://field532.dev', action: 'exec', size: 1024, mime_type: 'text/html', icon_mime: 'image/png', icon_hex: '89 50 4E 47 0D 0A 1A 0A' },
+      { kind: 'wifi', ssid: 'LabNet', password: 'secret', auth: 'wpa2_personal', encryption: 'aes', mac: 'AA:BB:CC:DD:EE:FF' },
+      { kind: 'vcard', name: 'Adam Risi', org: 'Field532', title: 'Engineer', phone: '+15550100', email: 'ajrisi@gmail.com', url: 'https://field532.dev', address: '123 RF Way', note: 'NFC' },
+      { kind: 'calendar', title: 'RF Audit', start: '20261212T090000Z', end: '20261212T100000Z', location: 'Lab 1', description: 'Bring PN532' },
+      { kind: 'email', to: 'ajrisi@gmail.com', subject: 'Dump', body: 'Attached' },
+      { kind: 'tel', number: '+15550199' },
+      { kind: 'sms', number: '+15550199', body: 'Ping' },
+      { kind: 'geo', lat: '38.9399', lon: '-119.9772', query: 'Tahoe' },
+      { kind: 'address', address: 'South Lake Tahoe, CA' },
+      { kind: 'bluetooth', mac: '11:22:33:44:55:66', name: 'Speaker', cod: '240404' },
+      { kind: 'ble_oob', mac: '66:55:44:33:22:11', addr_type: 'random', le_role: 'peripheral_only', name: 'Sensor', tk_hex: '00112233445566778899AABBCCDDEEFF' },
+      { kind: 'facetime', mode: 'video', target: 'ajrisi@gmail.com' },
+      { kind: 'shortcut', name: 'Run Lab', input: 'tag1' },
+      { kind: 'crypto_uri', network: 'bitcoin', address: '1BoatSLRHtKNngkdXEeobR76b53LETtpyT', amount: '0.01', label: 'Tip' },
+      { kind: 'social', platform: 'github', handle: 'ajrisi' },
+      { kind: 'search', engine: 'google', query: 'PN532 datasheet' },
+      { kind: 'matter', payload: 'MT:Y.K9042C00KA0648G00' },
+      { kind: 'wifi_dpp', channel: '81/1', mac: 'AA:BB:CC:11:22:33', info: 'IoT', pubkey: 'MDkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDIgAD' },
+      { kind: 'totp', issuer: 'Field532', account: 'adam', secret: 'JBSWY3DPEHPK3PXP', digits: 6, period: 30 },
+      { kind: 'windows_launch', platform: 'Windows', app_id: 'Field532.App', args: '--debug' },
+      { kind: 'ndpp', product: 'PN532 Module', gtin: '01234567890128', serial: 'SN-001', materials: 'FR4, Copper', url: 'https://field532.dev/p/1', notes: 'RoHS' },
+      { kind: 'aar', package: 'dev.field532.app' },
+      { kind: 'mime', mime_type: 'text/plain', payload: 'plain mime' },
+      { kind: 'mime', mime_type: 'application/vnd.openprinttag', payload: 'A2 01 69 50 72 75 73 61 6D 65 6E 74 02 63 50 4C 41', as_hex: true },
+      { kind: 'external', ext_type: 'field532.dev:custom', payload: 'ext-payload' },
+      { kind: 'absolute_uri', uri: 'https://field532.dev/schema', payload_hex: 'DE AD BE EF' },
+      { kind: 'handover', version: '1.3', carrier_refs: '0', cps: 1 },
+      { kind: 'signature', version: 1, sig_type_id: 10, sig_hex: '30 06 02 01 01 02 01 02' },
+      pubCardRec,
+      signedCardRec,
+      encodeOpenSpoolNdefRecord({ brand: 'Polymaker', material: 'PLA', color_hex: '#123456', min_temp_c: 195, max_temp_c: 220 }),
+      encodeOpenTag3DNdefRecord({ brand: 'Prusa', material: 'PETG', color_hex: '#654321', min_temp_c: 230, max_temp_c: 250 }),
+    ];
+    const megaNdef = encodeRecords(allNdefRecords);
+    const megaNdefTag = importRawBinary(megaNdef, 'all_records.ndef');
+    assert.equal(megaNdefTag.records.length, allNdefRecords.length);
+    const megaReloaded = assertLosslessJsonRoundTrip(megaNdefTag, 'All NDEF Record Types');
+    assert.equal(megaReloaded.ndef_hex, fmtHex(megaNdef));
+    const reloadedCryptoRecs = megaReloaded.records.filter((r) => r.kind === 'f532_crypto');
+    assert.equal(reloadedCryptoRecs.length, 2);
+    assert.ok(reloadedCryptoRecs[0].f532_crypto.data instanceof Uint8Array);
+    assert.ok(reloadedCryptoRecs[0].f532_crypto.keyIdBytes instanceof Uint8Array);
+    const parsedPubAfterJson = parsePublicKeyCardRecord(reloadedCryptoRecs[0].f532_crypto);
+    const verifiedSigAfterJson = await verifySignedDataCardRecord(reloadedCryptoRecs[1].f532_crypto, parsedPubAfterJson);
+    assert.equal(verifiedSigAfterJson.valid, true);
+    assert.equal(verifiedSigAfterJson.message, 'Signed JSON Round-Trip');
+    assert.ok(megaReloaded.records.find((r) => r.kind === 'smart_poster').icon_data_url.startsWith('data:image/png;base64,'));
+
+    // 4. Hidden Post-0xFE Crypto Card (0xF5 0x34) lossless JSON round-trip & Uint8Array rehydration
+    const hiddenCryptoRaw = packHiddenF532Crypto(signedCardRec);
+    const hiddenT2Buf = new Uint8Array(540);
+    hiddenT2Buf.set(parseHex('04 11 22 97 33 44 55 66 00 48 00 00 E1 10 3E 00'), 0);
+    hiddenT2Buf[8] = 0x33 ^ 0x44 ^ 0x55 ^ 0x66;
+    const visTlv = wrapNdefTlv(encodeRecords([{ kind: 'text', lang: 'en', text: 'Cover' }]));
+    hiddenT2Buf.set(visTlv, 16);
+    hiddenT2Buf.set(hiddenCryptoRaw, 16 + visTlv.length);
+    const hiddenCryptoTag = importRawBinary(hiddenT2Buf, 'hidden_crypto.bin');
+    assert.equal(hiddenCryptoTag.hidden_data.hasCryptoCard, true);
+    const reloadedHiddenCrypto = assertLosslessJsonRoundTrip(hiddenCryptoTag, 'Hidden Post-0xFE Crypto Card');
+    const verHiddenAfterJson = await verifySignedDataCardRecord(reloadedHiddenCrypto.hidden_data.cryptoCardDecoded, parsedPubAfterJson);
+    assert.equal(verHiddenAfterJson.valid, true);
+  });
+
+  it('rehydrates legacy/minimal JSONs, Write record arrays, Saved Profiles, Sealed Evidence Bundles, and defensive TypedArray properties', () => {
+    // 1. Minimal pages-only Type 2 JSON -> backfills header_layout, cc_hex, tlv_layout (137B Lock TLV), ndef_hex, records, hidden_data & credentials
+    const tlv = concatBytes(
+      wrapNdefTlv(encodeRecords([{ kind: 'text', lang: 'en', text: 'Z' }]), { prependLockTlv: true, chip: 'NTAG213' }),
+      new TextEncoder().encode('TAIL'),
+    );
+    const dump180 = new Uint8Array(180);
+    const uid = parseHex('04 22 33 44 55 66 77');
+    const { bcc0, bcc1 } = computeBcc(uid);
+    dump180.set([uid[0], uid[1], uid[2], bcc0, uid[3], uid[4], uid[5], uid[6], bcc1, 0x48, 0x00, 0x00, 0xE1, 0x10, 0x12, 0x00], 0);
+    dump180.set(tlv, 16);
+    const full = importRawBinary(dump180, 'z.bin');
+    const minimalPagesOnlyJson = JSON.stringify({
+      chip: 'NTAG213',
+      uid: full.uid,
+      user_bytes: 144,
+      pages: full.pages,
+    });
+    const rehydrated = importTagJson(minimalPagesOnlyJson);
+    assert.equal(rehydrated.family, 'type2');
+    assert.equal(rehydrated.header_layout, 'ntag21x_standard');
+    assert.equal(rehydrated.cc_hex, 'E1 10 12 00');
+    assert.equal(rehydrated.tlv_layout.has_lock_control, true);
+    assert.equal(rehydrated.tlv_layout.effective_max_ndef_bytes, 137);
+    assert.equal(rehydrated.records[0].text, 'Z');
+    assert.equal(rehydrated.hidden_data.detected, true);
+    assert.equal(rehydrated.hidden_data.trailingAscii, 'TAIL');
+    assert.ok(rehydrated.credentials);
+
+    // 2. Minimal records-only tag JSON (no ndef_hex) -> encodes ndef_hex and enriches record metadata
+    const minimalRecJson = importTagJson(JSON.stringify({
+      chip: 'NTAG215',
+      records: [{ kind: 'uri', prefix: 'https://', uri: 'minimal.example' }],
+    }));
+    assert.ok(minimalRecJson.ndef_hex.length > 0);
+    assert.equal(minimalRecJson.records[0].full_uri, 'https://minimal.example');
+    assert.ok(minimalRecJson.used_bytes > 0);
+
+    // 3. Plain Write-tab NDEF array JSON & Saved Profile JSON (with filament auto-detection & prependLockTlv)
+    const osRec = encodeOpenSpoolNdefRecord({ brand: 'eSUN', material: 'PLA+', color_hex: '#00FF88', min_temp_c: 205, max_temp_c: 225 });
+    const fromArray = importTagJson(JSON.stringify([osRec]));
+    assert.equal(fromArray.filament_tag.format, 'openspool');
+    const fromProfile = importTagJson(JSON.stringify({ name: 'FactorySpool', records: [osRec], prependLockTlv: true }));
+    assert.equal(fromProfile.profile_name, 'FactorySpool');
+    assert.equal(fromProfile.tlv_layout.has_lock_control, true);
+    assert.equal(fromProfile.filament_tag.format, 'openspool');
+
+    // 4. Sealed Forensic Case Evidence Bundle round-trip & direct importTagJson extraction
+    const sealed = buildSealedEvidenceBundle({
+      caseId: 'CASE-JSON-AUDIT',
+      analyst: 'Adam',
+      fleetTags: [{ id: 1, label: 'Card #1 (NTAG213)', addedUtc: '2026-12-12T00:00:00Z', tag: rehydrated }],
+    });
+    const sealedStr = JSON.stringify(sealed, null, 2);
+    assert.equal(verifySealedEvidenceBundle(sealedStr).valid, true);
+    const fromSealed = importTagJson(sealedStr);
+    assert.equal(fromSealed.records[0].text, 'Z');
+    assert.equal(fromSealed.tlv_layout.has_lock_control, true);
+    assert.equal(fromSealed.evidence_bundle_meta.case_id, 'CASE-JSON-AUDIT');
+
+    // 5. Defensive Uint8Array replacer in exportTagJson converts stray binary views to clean hex strings
+    const withRawBytes = { ...rehydrated, raw_extra_buf: new Uint8Array([0xCA, 0xFE, 0xBA, 0xBE]) };
+    const safeLoaded = importTagJson(exportTagJson(withRawBytes));
+    assert.equal(safeLoaded.raw_extra_buf, 'CA FE BA BE');
   });
 });

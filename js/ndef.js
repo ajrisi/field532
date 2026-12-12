@@ -160,12 +160,176 @@ export function decodeRawNdefMessage(data) {
   return records;
 }
 
-export function wrapNdefTlv(ndefBytes) {
+// NFC Forum Type 2 / NXP AN1304 factory Lock Control TLVs (0x01 0x03 <Position> <Size> <PageControl>)
+export const FACTORY_LOCK_CONTROL_TLVS = {
+  NTAG203: new Uint8Array([0x01, 0x03, 0xA0, 0x10, 0x44]),
+  NTAG212: new Uint8Array([0x01, 0x03, 0x90, 0x0A, 0x34]),
+  NTAG213: new Uint8Array([0x01, 0x03, 0xA0, 0x0C, 0x34]),
+  NTAG215: new Uint8Array([0x01, 0x03, 0x88, 0x0A, 0x66]),
+  NTAG216: new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
+  'NTAG I2C Plus 1K': new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
+  'NTAG I2C Plus 2K': new Uint8Array([0x01, 0x03, 0xE8, 0x0E, 0x66]),
+  'MIFARE Ultralight EV1 (128B)': new Uint8Array([0x01, 0x03, 0x90, 0x0A, 0x34]),
+  'MIFARE Ultralight C': new Uint8Array([0x01, 0x03, 0xA0, 0x10, 0x44]),
+};
+
+export function getFactoryLockControlTlv(chipOrCapacity = 'NTAG213', customHex = '') {
+  if (customHex) {
+    const raw = parseHex(customHex);
+    if (raw.length === 5 && raw[0] === 0x01 && raw[1] === 0x03) {
+      return raw;
+    }
+  }
+  if (typeof chipOrCapacity === 'string') {
+    if (chipOrCapacity === 'NTAG210' || chipOrCapacity === 'MIFARE Ultralight' || chipOrCapacity === 'MIFARE Ultralight EV1 (48B)') {
+      return null;
+    }
+    const preset = FACTORY_LOCK_CONTROL_TLVS[chipOrCapacity] || FACTORY_LOCK_CONTROL_TLVS.NTAG213;
+    return preset.slice();
+  }
+  if (typeof chipOrCapacity === 'number') {
+    if (chipOrCapacity <= 48) return null;
+    if (chipOrCapacity <= 128) return FACTORY_LOCK_CONTROL_TLVS.NTAG212.slice();
+    if (chipOrCapacity <= 144) return FACTORY_LOCK_CONTROL_TLVS.NTAG213.slice();
+    if (chipOrCapacity <= 504) return FACTORY_LOCK_CONTROL_TLVS.NTAG215.slice();
+    return FACTORY_LOCK_CONTROL_TLVS.NTAG216.slice();
+  }
+  return FACTORY_LOCK_CONTROL_TLVS.NTAG213.slice();
+}
+
+export function decodeControlTlvValue(tlvType, valBytes) {
+  if (!valBytes || valBytes.length < 3) return null;
+  const pagesAddr = (valBytes[0] >> 4) & 0x0F;
+  const byteOffset = valBytes[0] & 0x0F;
+  const rawSize = valBytes[1];
+  const count = rawSize === 0 ? 256 : rawSize;
+  const upperNib = (valBytes[2] >> 4) & 0x0F;
+  const bytesPerPageLog2 = valBytes[2] & 0x0F;
+  const bytesPerPage = bytesPerPageLog2 > 0 ? (1 << bytesPerPageLog2) : 0;
+  const byteAddr = pagesAddr * bytesPerPage + byteOffset;
+  const page = Math.floor(byteAddr / 4);
+  const pageByteOffset = byteAddr % 4;
+  const bytesPerLockBit = (tlvType === 0x01 && upperNib > 0) ? (1 << upperNib) : 0;
+  const spanBytes = tlvType === 0x01 ? (count * bytesPerLockBit) : count;
+  return {
+    pagesAddr,
+    byteOffset,
+    rawSize,
+    count,
+    upperNib,
+    bytesPerPageLog2,
+    bytesPerPage,
+    byteAddr,
+    page,
+    pageByteOffset,
+    bytesPerLockBit,
+    spanBytes,
+  };
+}
+
+export function inspectType2TlvLayout(mem, userBytesCapacity = null) {
+  if (!mem || !mem.length) return null;
+  let pos = 0;
+  const n = mem.length;
+  const lockControls = [];
+  const memoryControls = [];
+  let nullPaddingBytes = 0;
+  let ndefTlvOffset = null;
+  let ndefHeaderBytes = 0;
+  let ndefLength = 0;
+  let terminatorOffset = null;
+
+  while (pos < n) {
+    const start = pos;
+    const t = mem[pos++];
+    if (t === 0x00) {
+      if (ndefTlvOffset === null) nullPaddingBytes++;
+      continue;
+    }
+    if (t === 0xFE) {
+      terminatorOffset = start;
+      break;
+    }
+    if (pos >= n) break;
+    let ln = mem[pos++];
+    let hdrBytes = 2;
+    if (ln === 0xFF) {
+      if (pos + 2 > n) break;
+      ln = (mem[pos] << 8) | mem[pos + 1];
+      pos += 2;
+      hdrBytes = 4;
+    }
+    const valEnd = Math.min(n, pos + ln);
+    const val = mem.subarray(pos, valEnd);
+    const rawSlice = mem.subarray(start, valEnd);
+    if (t === 0x01 && val.length >= 3) {
+      lockControls.push({
+        offset: start,
+        total_bytes: rawSlice.length,
+        hex: fmtHex(rawSlice),
+        ...decodeControlTlvValue(0x01, val),
+      });
+    } else if (t === 0x02 && val.length >= 3) {
+      memoryControls.push({
+        offset: start,
+        total_bytes: rawSlice.length,
+        hex: fmtHex(rawSlice),
+        ...decodeControlTlvValue(0x02, val),
+      });
+    } else if (t === 0x03 && ndefTlvOffset === null) {
+      ndefTlvOffset = start;
+      ndefHeaderBytes = hdrBytes;
+      ndefLength = ln;
+    }
+    pos += ln;
+  }
+
+  const hasLockControl = lockControls.length > 0;
+  const hasMemoryControl = memoryControls.length > 0;
+  const prefixBytes = ndefTlvOffset !== null
+    ? ndefTlvOffset
+    : (hasLockControl ? (lockControls[0].offset + lockControls[0].total_bytes) : 0);
+  const prefixHex = prefixBytes > 0 ? fmtHex(mem.subarray(0, prefixBytes)) : '';
+  const cap = (typeof userBytesCapacity === 'number' && userBytesCapacity > 0) ? userBytesCapacity : n;
+  const remAfterPrefix = Math.max(0, cap - prefixBytes);
+  const maxHdr = remAfterPrefix >= 259 ? 4 : 2;
+  const effectiveMaxNdef = Math.max(0, remAfterPrefix - maxHdr);
+  const primaryLock = hasLockControl ? lockControls[0] : null;
+
+  return {
+    has_lock_control: hasLockControl,
+    lock_control_hex: primaryLock ? primaryLock.hex : '',
+    lock_byte_addr: primaryLock ? primaryLock.byteAddr : null,
+    lock_page: primaryLock ? primaryLock.page : null,
+    lock_bits: primaryLock ? primaryLock.count : null,
+    bytes_per_lock_bit: primaryLock ? primaryLock.bytesPerLockBit : null,
+    lock_controls: lockControls,
+    has_memory_control: hasMemoryControl,
+    memory_control_hex: hasMemoryControl ? memoryControls[0].hex : '',
+    memory_controls: memoryControls,
+    null_padding_bytes: nullPaddingBytes,
+    prefix_bytes: prefixBytes,
+    prefix_hex: prefixHex,
+    ndef_tlv_present: ndefTlvOffset !== null,
+    ndef_tlv_offset: ndefTlvOffset,
+    ndef_start_page: ndefTlvOffset !== null ? (4 + Math.floor(ndefTlvOffset / 4)) : null,
+    ndef_start_byte: ndefTlvOffset !== null ? (ndefTlvOffset % 4) : null,
+    ndef_header_bytes: ndefHeaderBytes,
+    ndef_length: ndefLength,
+    terminator_offset: terminatorOffset,
+    effective_max_ndef_bytes: effectiveMaxNdef,
+  };
+}
+
+export function wrapNdefTlv(ndefBytes, { prependLockTlv = false, lockTlvBytes = null, chip = 'NTAG213', customLockTlvHex = '' } = {}) {
   const ln = ndefBytes.length;
   const hdr = ln < 0xFF
     ? new Uint8Array([0x03, ln])
     : new Uint8Array([0x03, 0xFF, (ln >> 8) & 0xFF, ln & 0xFF]);
-  return concatBytes(hdr, ndefBytes, new Uint8Array([0xFE]));
+  const ndefTlv = concatBytes(hdr, ndefBytes, new Uint8Array([0xFE]));
+  if (!prependLockTlv) return ndefTlv;
+  const prefix = lockTlvBytes || getFactoryLockControlTlv(chip, customLockTlvHex);
+  return (prefix && prefix.length) ? concatBytes(prefix, ndefTlv) : ndefTlv;
 }
 
 export function unwrapNdefTlv(mem) {

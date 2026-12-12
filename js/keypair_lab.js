@@ -1022,7 +1022,33 @@ export async function buildPrivateKeyCardRecord({ alg, publicBytes, privateBytes
   });
 }
 
-export async function unlockPrivateKeyCardRecord(decoded, password = '') {
+function coerceCryptoBytes(val, fallbackHex = '') {
+  if (val instanceof Uint8Array) return val;
+  if (typeof val === 'string') return parseHex(val);
+  if (Array.isArray(val)) return Uint8Array.from(val);
+  if (val && typeof val === 'object') {
+    const keys = Object.keys(val).filter((k) => /^\d+$/.test(k)).sort((a, b) => Number(a) - Number(b));
+    if (keys.length) return Uint8Array.from(keys.map((k) => Number(val[k]) & 0xFF));
+  }
+  return fallbackHex ? parseHex(fallbackHex) : new Uint8Array(0);
+}
+
+export function rehydrateDecodedF532Crypto(decoded, rec = null) {
+  if (!decoded || typeof decoded !== 'object') return decoded;
+  const keyIdBytes = coerceCryptoBytes(decoded.keyIdBytes, decoded.keyIdHex || rec?.key_id || '');
+  const data = coerceCryptoBytes(decoded.data, decoded.dataHex || rec?.data_hex || '');
+  return {
+    ...decoded,
+    keyIdBytes,
+    keyIdHex: decoded.keyIdHex || fmtHexCompact(keyIdBytes),
+    data,
+    dataHex: decoded.dataHex ?? fmtHex(data),
+    dataLen: typeof decoded.dataLen === 'number' ? decoded.dataLen : data.length,
+  };
+}
+
+export async function unlockPrivateKeyCardRecord(rawDecoded, password = '') {
+  const decoded = rehydrateDecodedF532Crypto(rawDecoded);
   if (decoded.cardType !== 'private_key') throw new Error(`Expected private_key card, got ${decoded.cardType}`);
   const d = decoded.data;
   if (d.length < 4) throw new Error('Malformed Private Key card body');
@@ -1085,7 +1111,8 @@ export function buildPublicKeyCardRecord({ alg, publicBytes, label = '' }) {
   });
 }
 
-export function parsePublicKeyCardRecord(decoded) {
+export function parsePublicKeyCardRecord(rawDecoded) {
+  const decoded = rehydrateDecodedF532Crypto(rawDecoded);
   if (decoded.cardType !== 'public_key') throw new Error(`Expected public_key card, got ${decoded.cardType}`);
   return {
     role: 'public',
@@ -1113,7 +1140,8 @@ export async function buildSignedDataCardRecord({ alg, publicBytes, privateBytes
   });
 }
 
-export async function verifySignedDataCardRecord(decoded, pubKeyObj) {
+export async function verifySignedDataCardRecord(rawDecoded, pubKeyObj) {
+  const decoded = rehydrateDecodedF532Crypto(rawDecoded);
   if (decoded.cardType !== 'signed_data') throw new Error(`Expected signed_data card, got ${decoded.cardType}`);
   const d = decoded.data;
   if (d.length < 2) throw new Error('Malformed Signed Data card body');
@@ -1168,7 +1196,8 @@ export async function buildKeySealedCardRecord({ alg, publicBytes, privateBytes,
   });
 }
 
-export async function openKeySealedCardRecord(decoded, pubKeyObj) {
+export async function openKeySealedCardRecord(rawDecoded, pubKeyObj) {
+  const decoded = rehydrateDecodedF532Crypto(rawDecoded);
   if (decoded.cardType !== 'key_sealed_data') throw new Error(`Expected key_sealed_data card, got ${decoded.cardType}`);
   const d = decoded.data;
   if (d.length < 30) throw new Error('Malformed Key-Sealed Data card body');
@@ -1256,7 +1285,8 @@ export async function buildEncryptedDataCardRecord({ alg, publicBytes, message, 
   throw new Error(`Encryption not supported for algorithm ${alg}`);
 }
 
-export async function decryptEncryptedDataCardRecord(decoded, privKeyObj) {
+export async function decryptEncryptedDataCardRecord(rawDecoded, privKeyObj) {
+  const decoded = rehydrateDecodedF532Crypto(rawDecoded);
   if (decoded.cardType !== 'encrypted_data') throw new Error(`Expected encrypted_data card, got ${decoded.cardType}`);
   const d = decoded.data;
   if (d.length < 16) throw new Error('Malformed Encrypted Data card body');

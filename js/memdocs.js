@@ -6,6 +6,7 @@
 
 import { NTAG_PROFILES, parseHex, fmtHex, concatBytes } from './constants.js';
 import { decodeMifareAccessBits, parseMifareBlock0, decodeMadFunctionCluster } from './mifare_tools.js';
+import { decodeControlTlvValue, inspectType2TlvLayout } from './ndef.js';
 
 function toBin8(b) {
   const s = (b & 0xFF).toString(2).padStart(8, '0');
@@ -151,12 +152,13 @@ function locateTlvAndNdefByte(stream, targetOffset) {
     }
     const valStart = lenEnd + 1;
     const valEnd = valStart + len;
-    if (targetOffset === i) return { kind: 'tlv_tag', tlvType: t, tlvLen: len };
+    const valSlice = stream.subarray(valStart, Math.min(valEnd, stream.length));
+    if (targetOffset === i) return { kind: 'tlv_tag', tlvType: t, tlvLen: len, valBytes: valSlice };
     if (targetOffset >= lenStart && targetOffset <= lenEnd) {
-      return { kind: 'tlv_len', tlvType: t, tlvLen: len, is3Byte: stream[i + 1] === 0xFF, lenByteIdx: targetOffset - lenStart };
+      return { kind: 'tlv_len', tlvType: t, tlvLen: len, is3Byte: stream[i + 1] === 0xFF, lenByteIdx: targetOffset - lenStart, valBytes: valSlice };
     }
     if (targetOffset >= valStart && targetOffset < valEnd) {
-      if (t !== 0x03) return { kind: 'tlv_other_val', tlvType: t, offsetInVal: targetOffset - valStart };
+      if (t !== 0x03) return { kind: 'tlv_other_val', tlvType: t, tlvLen: len, offsetInVal: targetOffset - valStart, valBytes: valSlice };
       // Parse NDEF message records inside TLV 0x03
       let rPos = valStart;
       let recIdx = 0;
@@ -406,16 +408,103 @@ function describeLocatedNdefByte(loc, b, tag) {
   if (loc.kind === 'tlv_terminator') {
     return { titleSuffix: 'NDEF Terminator TLV (0xFE)', pageDesc: 'Marks the end of the NFC Forum Type 2 TLV area. Standard phone readers stop reading here.', byteName: 'Terminator TLV (0xFE)', byteDesc: '0xFE = End of NDEF TLV stream.', bits: [] };
   }
+  const tlvLabel = (t) => {
+    if (t === 0x01) return 'Lock Control TLV (0x01)';
+    if (t === 0x02) return 'Memory Control TLV (0x02)';
+    if (t === 0x03) return 'NDEF Message TLV (0x03)';
+    if (t === 0xFD) return 'Proprietary TLV (0xFD)';
+    return `TLV Tag (${hex2(t)})`;
+  };
   if (loc.kind === 'tlv_tag') {
-    const name = loc.tlvType === 0x03 ? 'NDEF Message TLV (0x03)' : `TLV Tag (${hex2(loc.tlvType)})`;
+    const name = tlvLabel(loc.tlvType);
+    if (loc.tlvType === 0x01 || loc.tlvType === 0x02) {
+      const d = decodeControlTlvValue(loc.tlvType, loc.valBytes);
+      const isLock = loc.tlvType === 0x01;
+      const summary = d
+        ? (isLock
+          ? ` Declares ${d.count} dynamic lock bits starting at Byte ${d.byteAddr} (Page ${d.page}), ${d.bytesPerLockBit} bytes locked per bit.`
+          : ` Declares ${d.count} reserved non-NDEF bytes starting at Byte ${d.byteAddr} (Page ${d.page}).`)
+        : '';
+      return {
+        titleSuffix: name,
+        pageDesc: isLock
+          ? `NFC Forum Type 2 Lock Control TLV (5 bytes total): present on factory-preformatted NXP NTAG21x / Ultralight C tags and shifts the 0x03 NDEF TLV by +5 bytes.${summary}`
+          : `NFC Forum Type 2 Memory Control TLV (5 bytes total): marks reserved non-NDEF bytes inside the Type 2 memory map.${summary}`,
+        byteName: isLock ? 'Lock Control TLV Tag (0x01)' : 'Memory Control TLV Tag (0x02)',
+        byteDesc: `${hex2(loc.tlvType)} = ${name} (${loc.tlvLen}-byte descriptor follows: Position, Size, PageControl).`,
+        bits: [],
+      };
+    }
     return { titleSuffix: name, pageDesc: `Type 2 TLV block header declaring a ${loc.tlvLen}-byte value payload.`, byteName: 'TLV Type Tag', byteDesc: `${hex2(loc.tlvType)} = ${name} (length = ${loc.tlvLen} bytes).`, bits: [] };
   }
   if (loc.kind === 'tlv_len') {
+    const name = tlvLabel(loc.tlvType);
     return {
-      titleSuffix: `NDEF TLV Length (${loc.tlvLen} bytes)`,
-      pageDesc: loc.is3Byte ? '3-byte TLV length field (0xFF marker followed by 16-bit big-endian length for payloads > 254 bytes).' : '1-byte TLV length field (0-254 bytes).',
-      byteName: loc.is3Byte ? (loc.lenByteIdx === 0 ? '3-Byte Length Marker (0xFF)' : `TLV Length Byte ${loc.lenByteIdx} (BE uint16)`) : 'TLV Length (1 byte)',
-      byteDesc: `Total NDEF message length = ${loc.tlvLen} bytes.`,
+      titleSuffix: `${name} Length (${loc.tlvLen} bytes)`,
+      pageDesc: loc.is3Byte ? '3-byte TLV length field (0xFF marker followed by 16-bit big-endian length for payloads > 254 bytes).' : `1-byte length field for ${name} (0-254 bytes).`,
+      byteName: loc.is3Byte ? (loc.lenByteIdx === 0 ? '3-Byte Length Marker (0xFF)' : `TLV Length Byte ${loc.lenByteIdx} (BE uint16)`) : `${name.split(' (')[0]} Length`,
+      byteDesc: loc.tlvType === 0x01
+        ? `0x03 = 3-byte Lock Control descriptor (Position, Size, PageControl).`
+        : (loc.tlvType === 0x02
+          ? `0x03 = 3-byte Memory Control descriptor (Position, Size, PageControl).`
+          : `${name} payload length = ${loc.tlvLen} bytes.`),
+      bits: [],
+    };
+  }
+  if (loc.kind === 'tlv_other_val') {
+    if ((loc.tlvType === 0x01 || loc.tlvType === 0x02) && loc.valBytes && loc.valBytes.length >= 3) {
+      const isLock = loc.tlvType === 0x01;
+      const prefix = isLock ? 'Lock Control' : 'Memory Control';
+      const d = decodeControlTlvValue(loc.tlvType, loc.valBytes);
+      const pDesc = isLock
+        ? `NFC Forum Type 2 Lock Control TLV value: Dynamic Lock starts at Byte ${d.byteAddr} (Page ${d.page}), ${d.count} lock bits x ${d.bytesPerLockBit}B (${Math.round(d.spanBytes / 4)} pages).`
+        : `NFC Forum Type 2 Memory Control TLV value: Reserved region starts at Byte ${d.byteAddr} (Page ${d.page}), ${d.count} reserved bytes.`;
+      if (loc.offsetInVal === 0) {
+        return {
+          titleSuffix: `${prefix} TLV - Position`,
+          pageDesc: pDesc,
+          byteName: `${prefix} Position (PagesAddr | ByteOffset)`,
+          byteDesc: `PagesAddr=${d.pagesAddr} x ${d.bytesPerPage}B + ByteOffset=${d.byteOffset} -> Byte ${d.byteAddr} (Page ${d.page}${d.pageByteOffset ? `, Byte ${d.pageByteOffset}` : ''}).`,
+          bits: b !== null ? makeBitRows(b, [
+            { hi: 7, lo: 4, name: 'PagesAddr', explain: (v) => `${v} page unit(s) x ${d.bytesPerPage}B = ${v * d.bytesPerPage}B` },
+            { hi: 3, lo: 0, name: 'ByteOffset', explain: (v) => `+${v} byte offset within page unit` },
+          ]) : [],
+        };
+      }
+      if (loc.offsetInVal === 1) {
+        return {
+          titleSuffix: `${prefix} TLV - Size`,
+          pageDesc: pDesc,
+          byteName: isLock ? 'Lock Control Size (Lock Bit Count)' : 'Memory Control Size (Reserved Bytes)',
+          byteDesc: isLock
+            ? `${d.count} dynamic lock bits (0x00 encodes 256 bits)${d.bytesPerLockBit ? `, locking ${d.spanBytes} bytes (${Math.round(d.spanBytes / 4)} pages)` : ''}.`
+            : `${d.count} reserved non-NDEF bytes (0x00 encodes 256 bytes).`,
+          bits: [],
+        };
+      }
+      if (loc.offsetInVal === 2) {
+        return {
+          titleSuffix: `${prefix} TLV - PageControl`,
+          pageDesc: pDesc,
+          byteName: `${prefix} PageControl`,
+          byteDesc: isLock
+            ? `Granularity = 2^${d.upperNib} (${d.bytesPerLockBit} bytes / ${d.bytesPerLockBit / 4} page(s) per lock bit); address unit = 2^${d.bytesPerPageLog2} (${d.bytesPerPage} bytes).`
+            : `RFU upper nibble (${d.upperNib}); address unit = 2^${d.bytesPerPageLog2} (${d.bytesPerPage} bytes).`,
+          bits: b !== null ? makeBitRows(b, isLock ? [
+            { hi: 7, lo: 4, name: 'BytesLockedPerBit', explain: (v) => `2^${v} = ${v > 0 ? (1 << v) : 0} bytes locked per dynamic lock bit` },
+            { hi: 3, lo: 0, name: 'BytesPerPage', explain: (v) => `2^${v} = ${v > 0 ? (1 << v) : 0} bytes per PagesAddr unit` },
+          ] : [
+            { hi: 7, lo: 4, name: 'RFU', explain: (v) => `Reserved (${v})` },
+            { hi: 3, lo: 0, name: 'BytesPerPage', explain: (v) => `2^${v} = ${v > 0 ? (1 << v) : 0} bytes per PagesAddr unit` },
+          ]) : [],
+        };
+      }
+    }
+    return {
+      titleSuffix: `${tlvLabel(loc.tlvType)} Value (+${loc.offsetInVal})`,
+      pageDesc: `Value payload of Type 2 ${tlvLabel(loc.tlvType)} (${loc.tlvLen} bytes).`,
+      byteName: `TLV ${hex2(loc.tlvType)} Value[${loc.offsetInVal}]`,
+      byteDesc: `Hex ${hex2(b ?? 0)} · ASCII ${asciiChar(b)}.`,
       bits: [],
     };
   }
@@ -1671,6 +1760,22 @@ export function describeType2PageRole(tag, pageNum, fallbackRegion = 'user') {
     const byteOff = (pageNum - profile.userStart) * 4;
     if (tag.hidden_data?.detected && byteOff >= tag.hidden_data.startByte) {
       return 'user · Post-0xFE';
+    }
+    const tlvLayout = tag.tlv_layout || (() => {
+      const p3 = (tag.pages || []).find((x) => x.page === 3);
+      if (!p3 || !p3.hex || !p3.hex.toUpperCase().startsWith('E1')) return null;
+      const stream = collectType2UserBytes(tag, profile);
+      return stream ? inspectType2TlvLayout(stream, profile.userBytes) : null;
+    })();
+    if (tlvLayout && (tlvLayout.has_lock_control || tlvLayout.has_memory_control)) {
+      const pageEnd = byteOff + 4;
+      const hitsLock = tlvLayout.lock_controls?.some((c) => byteOff < (c.offset + c.total_bytes) && pageEnd > c.offset);
+      const hitsMem = tlvLayout.memory_controls?.some((c) => byteOff < (c.offset + c.total_bytes) && pageEnd > c.offset);
+      const hitsNdef = tlvLayout.ndef_tlv_offset !== null && pageEnd > tlvLayout.ndef_tlv_offset && byteOff <= tlvLayout.ndef_tlv_offset;
+      if (hitsLock && hitsNdef) return 'user · Lock+NDEF';
+      if (hitsLock) return 'user · Lock TLV';
+      if (hitsMem && hitsNdef) return 'user · Mem+NDEF';
+      if (hitsMem) return 'user · Mem TLV';
     }
     if (ft?.format === 'opentag3d' && tag.used_bytes && byteOff < tag.used_bytes + 8) return 'user · OpenTag3D';
     if (ft?.format === 'openspool' && tag.used_bytes && byteOff < tag.used_bytes + 8) return 'user · OpenSpool';

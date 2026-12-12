@@ -243,7 +243,7 @@ export class MockNTAG215 {
     this.pages = Array.from({ length: 135 }, () => new Uint8Array(4));
     this.pages[0] = new Uint8Array([uid[0], uid[1], uid[2], 0x88 ^ uid[0] ^ uid[1] ^ uid[2]]);
     this.pages[1] = new Uint8Array(uid.slice(3, 7));
-    this.pages[2] = new Uint8Array([0x00, 0x48, 0x00, 0x00]); // Static lock = 00 00
+    this.pages[2] = new Uint8Array([uid[3] ^ uid[4] ^ uid[5] ^ uid[6], 0x48, 0x00, 0x00]); // BCC1 + INT + Static lock = 00 00
     this.pages[3] = new Uint8Array([0xE1, 0x10, 0x3E, 0x00]); // NTAG215 CC
     this.pages[4] = new Uint8Array([0x03, 0x00, 0xFE, 0x00]); // Empty NDEF
     this.pages[130] = new Uint8Array([0x00, 0x00, 0x00, 0xBD]); // Dyn lock

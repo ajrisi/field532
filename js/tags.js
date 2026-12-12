@@ -7,7 +7,7 @@ import {
   fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes, errorName,
 } from './constants.js';
 import { PN532Error } from './pn532.js';
-import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv } from './ndef.js';
+import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, inspectType2TlvLayout, getFactoryLockControlTlv } from './ndef.js';
 import { des3CbcEncrypt, des3CbcDecrypt, ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
 import { inspectDesfire, desfireAuthAes, desfireAuthLegacyDes3, desfireReadData, desfireWriteData, desfireGetValue, configureNtag424Sdm } from './desfire.js';
 import { inspectEmvPpse, readEmvPublicData, decodeStatusWord, parseBerTlv } from './iso7816.js';
@@ -16,7 +16,7 @@ import { verifyNxpOriginalitySignature } from './crypto_extra.js';
 import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } from './mifare_tools.js';
 import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
-import { unpackHiddenF532Crypto } from './keypair_lab.js';
+import { unpackHiddenF532Crypto, rehydrateDecodedF532Crypto, decodeF532CryptoPayload, encodeF532CryptoPayload } from './keypair_lab.js';
 import { classifyProprietaryTag, AMIIBO_FIGURE_TYPES, AMIIBO_SERIES_NAMES, KIRBY_AIR_RIDERS_MACHINES } from './gaming_forensics.js';
 import { deriveBambuKeys, detectFilamentTag } from './filament_tags.js';
 import { deriveNtag215Password } from './amiibo_crypto.js';
@@ -810,6 +810,14 @@ export class TagManager {
       uid_compact: fmtHexCompact(uid),
       atqa: fmtHex(t.atqa),
       sak: `0x${sak.toString(16).toUpperCase().padStart(2, '0')}`,
+      ats_hex: (t.ats && t.ats.length) ? fmtHex(t.ats) : '',
+      atqb_hex: (t.atqb && t.atqb.length) ? fmtHex(t.atqb) : '',
+      attrib_hex: (t.attrib && t.attrib.length) ? fmtHex(t.attrib) : '',
+      hr_hex: '',
+      version_hex: '',
+      supports_pwd: false,
+      header_layout: '',
+      header_warnings: [],
       co_detected_targets: coDetected,
       chip: t.protocol || 'ISO14443-A',
       family: 'unknown',
@@ -821,8 +829,10 @@ export class TagManager {
       auth0: null,
       counter: null,
       signature: '',
+      signature_status: 'not_present',
       signature_verified: null,
       signature_key_name: '',
+      credentials: null,
       cc_hex: '',
       ndef_hex: '',
       records: [],
@@ -832,11 +842,13 @@ export class TagManager {
       desfire: null,
       emv: null,
       security_card: null,
+      tlv_layout: null,
       hidden_data: null,
       felica: null,
       ev1_counters: null,
       tamper_status: null,
       proprietary_tag: null,
+      filament_tag: null,
       timestamp: new Date().toISOString(),
     };
 
@@ -853,7 +865,7 @@ export class TagManager {
     } else if (result.protocol === 'Jewel/Topaz') {
       await this._readType1Jewel(t.tg, uid, result);
     } else if (result.protocol.startsWith('FeliCa')) {
-      await this._readType3FeliCa(t.tg, uid, result);
+      await this._readType3FeliCa(t.tg, uid, result, t);
     } else {
       result.family = result.protocol;
     }
@@ -888,6 +900,15 @@ export class TagManager {
     const allPages = new Map(hdr);
     const rest = await this._type2ReadPages(tg, 4, profile.totalPages - 1);
     for (const [k, v] of rest) allPages.set(k, v);
+
+    const hdr12 = concatBytes(
+      allPages.get(0) || new Uint8Array(4),
+      allPages.get(1) || new Uint8Array(4),
+      allPages.get(2) || new Uint8Array(4),
+    );
+    const parsedHdr = parseType2Header(hdr12);
+    result.header_layout = parsedHdr.headerLayout;
+    result.header_warnings = parsedHdr.warnings;
 
     const p2 = allPages.get(2) || new Uint8Array(4);
     const staticLocked = p2[2] !== 0 || p2[3] !== 0;
@@ -940,6 +961,7 @@ export class TagManager {
     result.ndef_hex = fmtHex(ndefBytes);
     result.used_bytes = ndefBytes.length;
     result.records = hasNdefCc ? decodeRecords(ndefBytes) : [];
+    result.tlv_layout = hasNdefCc ? inspectType2TlvLayout(allUserBytes, profile.userBytes) : null;
     result.hidden_data = hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false };
 
     for (let p = 0; p < profile.totalPages; p++) {
@@ -1034,8 +1056,9 @@ export class TagManager {
   async _readMifareClassic(tg, uid, sak, result, customKeys = []) {
     result.family = 'mifare_classic';
     const is4k = sak === 0x18;
-    result.chip = is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K';
-    result.user_bytes = is4k ? 3440 : 752;
+    const isMini = sak === 0x09;
+    result.chip = is4k ? 'MIFARE Classic 4K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K');
+    result.user_bytes = is4k ? 3440 : (isMini ? 192 : 752);
 
     // Deduplicate candidate keys (custom keys first, then well-known defaults)
     const baseKeys = [];
@@ -1048,7 +1071,7 @@ export class TagManager {
       }
     }
     const uid4 = uid.length >= 4 ? uid.slice(-4) : concatBytes(uid, new Uint8Array(4 - uid.length));
-    const totalSectors = is4k ? 40 : 16;
+    const totalSectors = is4k ? 40 : (isMini ? 5 : 16);
     const tgRef = { tg };
     const matchedKeys = []; // Keys already verified on this card are tried first on subsequent sectors
     // Pre-derive Bambu Lab HKDF-SHA256 Sector Key A values from 4-byte UID (MIFARE Classic 1K)
@@ -1144,35 +1167,64 @@ export class TagManager {
       result.used_bytes = ndef.length;
       result.records = decodeRecords(ndef);
     }
+    result.credentials = extractTagCredentials(result);
   }
 
   async _readType1Jewel(tg, uid, result) {
     result.family = 'type1';
     result.chip = 'NFC Forum Type 1 (Jewel/Topaz)';
     try {
-      // RALL command (0x00 0x00 0x00 + 4-byte UID) reads 122 bytes
+      // RALL command (0x00 0x00 0x00 + 4-byte UID) reads 2-byte HR0/HR1 + 120 memory bytes
       const { status, data } = await this.drv.inDataExchange(tg, concatBytes(new Uint8Array([0x00, 0x00, 0x00]), uid.slice(0, 4)));
       if (status === 0 && data.length >= 16) {
+        result.hr_hex = fmtHex(data.slice(0, 2));
+        if (data[0] === 0x12) result.chip = 'Topaz 512';
+        const rowCount = Math.floor(data.length / 4);
+        for (let p = 0; p < rowCount; p++) {
+          const d4 = data.slice(p * 4, (p + 1) * 4);
+          const region = p < 2 ? 'uid' : (p <= 3 ? 'cc' : 'user');
+          result.pages.push({
+            page: p,
+            hex: fmtHex(d4),
+            ascii: Array.from(d4, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+            region,
+          });
+        }
         const cc = data.slice(10, 14);
         result.cc_hex = fmtHex(cc);
         if (cc[0] === 0xE1) {
           result.user_bytes = (cc[2] + 1) * 8;
           result.writable = (cc[3] & 0x0F) === 0x00;
           result.locked = (cc[3] & 0x0F) === 0x0F;
+          const ndef = unwrapNdefTlv(data.slice(14));
+          result.ndef_hex = fmtHex(ndef);
+          result.used_bytes = ndef.length;
+          result.records = decodeRecords(ndef);
+          result.hidden_data = detectHiddenTrailingData(data.slice(14)) || { detected: false };
         }
-        const ndef = unwrapNdefTlv(data.slice(14));
-        result.ndef_hex = fmtHex(ndef);
-        result.used_bytes = ndef.length;
-        result.records = decodeRecords(ndef);
       }
     } catch {}
   }
 
-  async _readType3FeliCa(tg, uid, result) {
+  async _readType3FeliCa(tg, uid, result, targetInfo = null) {
     result.family = 'type3';
     result.chip = 'NFC Forum Type 3 (FeliCa)';
+    const idm = uid.slice(0, 8);
+    const pmmHex = (targetInfo && targetInfo.pmm && targetInfo.pmm.length) ? fmtHex(targetInfo.pmm) : '';
+    const pollSysCode = (targetInfo && targetInfo.raw && targetInfo.raw.length >= 20)
+      ? fmtHexCompact(targetInfo.raw.slice(18, 20))
+      : '';
+    result.felica = {
+      idm: fmtHex(idm),
+      pmm: pmmHex,
+      polling_system_code: pollSysCode,
+      system_codes: pollSysCode ? [pollSysCode] : [],
+      attribute_block_hex: '',
+      ndef_blocks: [],
+      services: {},
+      last_service_result: null,
+    };
     try {
-      const idm = uid.slice(0, 8);
       // FeliCa Check (0x06) block 0 (Attribute Info Block) on NDEF read service 0x000B
       const checkCmd = (blkNum) => {
         const body = concatBytes(
@@ -1185,6 +1237,7 @@ export class TagManager {
       if (status === 0 && data.length >= 29 && data[10] === 0x00) {
         const aib = data.slice(13, 29);
         result.cc_hex = fmtHex(aib);
+        result.felica.attribute_block_hex = fmtHex(aib);
         const nmaxb = (aib[3] << 8) | aib[4];
         const ndefLen = (aib[11] << 16) | (aib[12] << 8) | aib[13];
         result.user_bytes = nmaxb * 16;
@@ -1195,7 +1248,13 @@ export class TagManager {
         for (let b = 1; b <= blocksNeeded; b++) {
           const r = await this.drv.inDataExchange(tg, checkCmd(b));
           if (r.status !== 0 || r.data.length < 29) break;
-          chunks.push(r.data.slice(13, 29));
+          const blk16 = r.data.slice(13, 29);
+          chunks.push(blk16);
+          result.felica.ndef_blocks.push({
+            block: b,
+            hex: fmtHex(blk16),
+            ascii: Array.from(blk16, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''),
+          });
         }
         const ndef = concatBytes(...chunks).slice(0, ndefLen);
         result.ndef_hex = fmtHex(ndef);
@@ -1207,6 +1266,7 @@ export class TagManager {
 
   async writeNdef(records, {
     passwordHex = '', ulcKeyHex = '', customKeys = [], verify = true, timeoutMs = 8000,
+    prependLockTlv = false, lockTlvHex = '', lockTlvSourceChip = '',
     hiddenMode = 'none', hiddenText = '', hiddenPassphrase = '', hiddenAsHex = false,
   } = {}) {
     const ndefBytes = encodeRecords(records);
@@ -1387,7 +1447,24 @@ export class TagManager {
 
     // Type 2 (NTAG21x / Ultralight) write
     if (sak !== 0x00) throw new PN532Error(`Unsupported tag SAK=0x${sak.toString(16)} for NDEF write`);
-    let tlv = wrapNdefTlv(ndefBytes);
+    if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
+    else if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
+    const hdr = await this._type2ReadPages(t.tg, 0, 3);
+    const cc = hdr.get(3) || new Uint8Array(4);
+    const { chip, profile } = await this._identifyType2Chip(t.tg, cc);
+
+    const p2 = hdr.get(2) || new Uint8Array(4);
+    if (p2[2] !== 0 || p2[3] !== 0 || (cc[0] === 0xE1 && (cc[3] & 0x0F) === 0x0F)) {
+      throw new PN532Error('Tag is write-locked (read-only)');
+    }
+
+    let lockTlvBytes = null;
+    if (prependLockTlv) {
+      const useCustom = lockTlvHex && (!lockTlvSourceChip || lockTlvSourceChip === chip);
+      lockTlvBytes = getFactoryLockControlTlv(chip, useCustom ? lockTlvHex : '');
+    }
+    const lockTlvWrittenBytes = lockTlvBytes ? lockTlvBytes.length : 0;
+    let tlv = wrapNdefTlv(ndefBytes, { prependLockTlv: Boolean(lockTlvBytes), lockTlvBytes });
     if (tlv.length % 4 !== 0) tlv = concatBytes(tlv, new Uint8Array(4 - (tlv.length % 4)));
 
     // Optional hidden post-0xFE trailing data (AES-128 stego vault or raw hidden bytes)
@@ -1406,16 +1483,6 @@ export class TagManager {
       }
     }
 
-    if (ulcKeyHex) await this.ultralightCAuth(t.tg, ulcKeyHex);
-    else if (passwordHex) await this._type2PwdAuth(t.tg, parseHex(passwordHex));
-    const hdr = await this._type2ReadPages(t.tg, 0, 3);
-    const cc = hdr.get(3) || new Uint8Array(4);
-    const { chip, profile } = await this._identifyType2Chip(t.tg, cc);
-
-    const p2 = hdr.get(2) || new Uint8Array(4);
-    if (p2[2] !== 0 || p2[3] !== 0 || (cc[0] === 0xE1 && (cc[3] & 0x0F) === 0x0F)) {
-      throw new PN532Error('Tag is write-locked (read-only)');
-    }
     if (tlv.length > profile.userBytes) {
       throw new PN532Error(`NDEF payload (${tlv.length}B) exceeds ${chip} capacity (${profile.userBytes}B)`);
     }
@@ -1438,10 +1505,15 @@ export class TagManager {
       verified = true;
     }
 
-    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B${hiddenWrittenBytes ? ` + ${hiddenWrittenBytes}B hidden post-0xFE` : ''}) to ${chip} (UID: ${fmtHex(t.uid)}) - verified=${verified}`, {
+    const lockNote = lockTlvWrittenBytes ? ` + ${lockTlvWrittenBytes}B Lock TLV 0x01` : '';
+    this.drv.log.add(`Wrote ${records.length} NDEF record(s) (${ndefBytes.length}B${lockNote}${hiddenWrittenBytes ? ` + ${hiddenWrittenBytes}B hidden post-0xFE` : ''}) to ${chip} (UID: ${fmtHex(t.uid)}) - verified=${verified}`, {
       level: 'tag', category: 'ndef', tx: tlv,
     });
-    return { chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length, hidden_bytes: hiddenWrittenBytes, pages_written: numPages, verified };
+    return {
+      chip, uid: fmtHex(t.uid), ndef_bytes: ndefBytes.length, tlv_bytes: tlv.length,
+      lock_tlv_bytes: lockTlvWrittenBytes, lock_tlv_hex: lockTlvBytes ? fmtHex(lockTlvBytes) : '',
+      hidden_bytes: hiddenWrittenBytes, pages_written: numPages, verified,
+    };
   }
 
   async writeSinglePage(page, dataHex, { passwordHex = '', ulcKeyHex = '' } = {}) {
@@ -1486,7 +1558,15 @@ export class TagManager {
 
   async cloneTag(sourceTag, { mode = 'ndef', passwordHex = '', ulcKeyHex = '' } = {}) {
     if (mode === 'ndef') {
-      return this.writeNdef(sourceTag.records || [], { passwordHex, ulcKeyHex, verify: true });
+      const hasSrcLockTlv = Boolean(sourceTag && sourceTag.tlv_layout && sourceTag.tlv_layout.has_lock_control);
+      return this.writeNdef(sourceTag.records || [], {
+        passwordHex,
+        ulcKeyHex,
+        verify: true,
+        prependLockTlv: hasSrcLockTlv,
+        lockTlvHex: hasSrcLockTlv ? (sourceTag.tlv_layout.lock_control_hex || '') : '',
+        lockTlvSourceChip: sourceTag ? (sourceTag.chip || '') : '',
+      });
     }
     const srcPages = (sourceTag.pages || []).filter((p) => p.region === 'user');
     if (!srcPages.length) throw new PN532Error('Source tag has no Type 2 user memory pages to clone');
@@ -2154,71 +2234,311 @@ export class TagManager {
 // UNIVERSAL TAG SAVE / LOAD (JSON, FLIPPER .NFC, RAW .BIN/.MFD/.NDEF) & TAG DIFF
 // =============================================================================
 
+function _jsonSafeReplacer(_key, val) {
+  if (val instanceof Uint8Array) return fmtHex(val);
+  if (ArrayBuffer.isView(val) && val.buffer) {
+    return fmtHex(new Uint8Array(val.buffer, val.byteOffset, val.byteLength));
+  }
+  if (val instanceof ArrayBuffer) return fmtHex(new Uint8Array(val));
+  return val;
+}
+
 export function exportTagJson(tag) {
   return JSON.stringify({
     schema: 'field532-tag-dump-v2',
+    schema_version: 2,
     exported_by: 'Field532 (Adam Risi <ajrisi@gmail.com>)',
     ...tag,
-  }, null, 2);
+  }, _jsonSafeReplacer, 2);
 }
 
 export function importTagJson(text) {
-  const obj = JSON.parse(text);
+  const obj = typeof text === 'string' ? JSON.parse(text) : text;
   if (!obj || typeof obj !== 'object') throw new Error('Invalid JSON tag file');
-  // Support importing a plain NDEF record array as a virtual tag too
+
+  // 1. Plain NDEF record array (e.g. ndef-layout.json from Write tab)
   if (Array.isArray(obj)) {
     const ndef = encodeRecords(obj);
-    return {
+    const virtualTag = {
       protocol: 'NDEF', chip: 'NDEF Record Layout', family: 'ndef',
       uid: '', uid_compact: '', atqa: '', sak: '',
+      ats_hex: '', atqb_hex: '', attrib_hex: '', hr_hex: '', version_hex: '', supports_pwd: false,
+      header_layout: '', header_warnings: [], co_detected_targets: [], bundle_source: null,
       user_bytes: ndef.length, used_bytes: ndef.length, writable: true, locked: false,
-      password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef),
-      records: decodeRecords(ndef), pages: [], sectors: [], desfire: null, emv: null,
-      security_card: null, hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
+      password_protected: false, auth0: null, counter: null,
+      signature: '', signature_status: 'not_present', signature_verified: null, signature_key_name: '',
+      credentials: null, cc_hex: '', ndef_hex: fmtHex(ndef),
+      records: decodeRecords(ndef), pages: [], sectors: [], mifare: null, desfire: null, emv: null,
+      security_card: null, tlv_layout: null, hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
+      proprietary_tag: null, filament_tag: null, decrypted_data: null,
       timestamp: new Date().toISOString(),
     };
+    attachProprietaryAndFilament(virtualTag);
+    return virtualTag;
   }
-  const records = Array.isArray(obj.records)
-    ? obj.records
-    : (obj.ndef_hex ? decodeRecords(parseHex(obj.ndef_hex)) : []);
+
+  // 2. Sealed Forensic Case Evidence Bundle (field532-sealed-evidence-v1)
+  if (obj.format === 'field532-sealed-evidence-v1' && obj.payload && typeof obj.payload === 'object') {
+    const fleet = Array.isArray(obj.payload.fleet_tags) ? obj.payload.fleet_tags : [];
+    const firstWithTag = fleet.find((item) => item && item.tag && typeof item.tag === 'object');
+    if (!firstWithTag) {
+      throw new Error('Sealed Forensic Evidence Bundle contains no Case Fleet tag dumps; verify the bundle in Lab #4');
+    }
+    const imported = importTagJson(firstWithTag.tag);
+    imported.evidence_bundle_meta = {
+      case_id: obj.payload.case_meta?.case_id || '',
+      analyst: obj.payload.case_meta?.analyst || '',
+      fleet_label: firstWithTag.label || '',
+      total_fleet_tags: fleet.length,
+      sealed_utc: obj.sealed_utc || '',
+    };
+    return imported;
+  }
+
+  // 3. Saved Write Profile JSON ({ name, records, prependLockTlv } without tag hardware fields)
+  if (!obj.protocol && !obj.chip && !obj.pages && !obj.sectors && !obj.ndef_hex && Array.isArray(obj.records)) {
+    const ndef = encodeRecords(obj.records);
+    const tlvBytes = wrapNdefTlv(ndef, { prependLockTlv: Boolean(obj.prependLockTlv), chip: 'NTAG213' });
+    const profileTag = {
+      protocol: 'NDEF', chip: obj.name ? `NDEF Profile: ${obj.name}` : 'NDEF Record Profile', family: 'ndef',
+      profile_name: obj.name || '',
+      uid: '', uid_compact: '', atqa: '', sak: '',
+      ats_hex: '', atqb_hex: '', attrib_hex: '', hr_hex: '', version_hex: '', supports_pwd: false,
+      header_layout: '', header_warnings: [], co_detected_targets: [], bundle_source: null,
+      user_bytes: Math.max(144, tlvBytes.length), used_bytes: ndef.length, writable: true, locked: false,
+      password_protected: false, auth0: null, counter: null,
+      signature: '', signature_status: 'not_present', signature_verified: null, signature_key_name: '',
+      credentials: null, cc_hex: '', ndef_hex: fmtHex(ndef),
+      records: decodeRecords(ndef), pages: [], sectors: [], mifare: null, desfire: null, emv: null,
+      security_card: null,
+      tlv_layout: obj.prependLockTlv ? inspectType2TlvLayout(tlvBytes, 144) : null,
+      hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
+      proprietary_tag: null, filament_tag: null, decrypted_data: null,
+      timestamp: obj.savedAt || new Date().toISOString(),
+    };
+    attachProprietaryAndFilament(profileTag);
+    return profileTag;
+  }
+
+  // 4. Full or partial Tag Dump Object (field532-tag-dump-v2, legacy v1, or custom tag JSON)
+  // Spread all non-envelope properties first so custom/future/extension fields are never stripped
+  const hasOwn = (k) => Object.prototype.hasOwnProperty.call(obj, k);
+  const { schema: _schema, schema_version: _schemaVer, exported_by: _exportedBy, ...restObj } = obj;
+  const pages = Array.isArray(obj.pages) ? obj.pages : [];
+  const sectors = Array.isArray(obj.sectors) ? obj.sectors : [];
+  let inferredFamily = obj.family || '';
+  if (!inferredFamily || inferredFamily === 'unknown') {
+    if (sectors.length) inferredFamily = 'mifare_classic';
+    else if (pages.length) inferredFamily = (obj.protocol === 'Jewel/Topaz' || (obj.chip || '').includes('Topaz')) ? 'type1' : 'type2';
+    else if (obj.desfire) inferredFamily = 'desfire';
+    else if (obj.felica || (obj.protocol || '').startsWith('FeliCa')) inferredFamily = 'type3';
+    else if (obj.emv || obj.security_card || (obj.sak && (parseInt(String(obj.sak), 16) & 0x20))) inferredFamily = 'type4';
+    else inferredFamily = 'unknown';
+  }
+
+  const rehydrateRecords = (recs) => (Array.isArray(recs) ? recs.map((r) => {
+    if (!r || r.kind !== 'f532_crypto') return r;
+    if (r.f532_crypto && typeof r.f532_crypto === 'object') {
+      return { ...r, f532_crypto: rehydrateDecodedF532Crypto(r.f532_crypto, r) };
+    }
+    try {
+      const payload = encodeF532CryptoPayload({
+        cardType: r.card_type || 'encrypted_data',
+        alg: r.alg || 'ed25519',
+        flags: Number(r.flags || 0),
+        passwordProtected: Boolean(r.password_protected),
+        keyIdHex: r.key_id || '',
+        label: r.label || '',
+        data: r.data_hex ? parseHex(r.data_hex) : new Uint8Array(0),
+      });
+      return { ...r, f532_crypto: decodeF532CryptoPayload(payload) };
+    } catch {
+      return r;
+    }
+  }) : []);
+
+  let ndefHex = obj.ndef_hex || '';
+  let records = rehydrateRecords(obj.records);
+  if (!records.length && ndefHex && !hasOwn('records')) {
+    records = decodeRecords(parseHex(ndefHex));
+  } else if (!ndefHex && records.length && !hasOwn('ndef_hex')) {
+    try {
+      const enc = encodeRecords(records);
+      if (enc.length) {
+        ndefHex = fmtHex(enc);
+        if (!records[0]?.raw_hex) records = decodeRecords(enc);
+      }
+    } catch {}
+  }
+
+  let ccHex = obj.cc_hex || '';
+  if (!ccHex && !hasOwn('cc_hex') && pages.length) {
+    if (inferredFamily === 'type1' && pages.length >= 4) {
+      const p2 = parseHex(pages.find((p) => p.page === 2)?.hex || '');
+      const p3 = parseHex(pages.find((p) => p.page === 3)?.hex || '');
+      if (p2.length === 4 && p3.length === 4) ccHex = fmtHex(new Uint8Array([p2[2], p2[3], p3[0], p3[1]]));
+    } else {
+      const p3 = pages.find((p) => p.page === 3);
+      if (p3 && p3.hex && !p3.hex.includes('--')) ccHex = p3.hex;
+    }
+  }
+
+  let headerLayout = obj.header_layout ?? '';
+  let headerWarnings = Array.isArray(obj.header_warnings) ? obj.header_warnings : [];
+  if (inferredFamily === 'type2' && !headerLayout && !hasOwn('header_layout') && pages.length >= 3) {
+    const p0 = parseHex(pages.find((p) => p.page === 0)?.hex || '');
+    const p1 = parseHex(pages.find((p) => p.page === 1)?.hex || '');
+    const p2 = parseHex(pages.find((p) => p.page === 2)?.hex || '');
+    if (p0.length === 4 && p1.length === 4 && p2.length === 4) {
+      const parsedHdr = parseType2Header(concatBytes(p0, p1, p2));
+      headerLayout = parsedHdr.headerLayout;
+      if (!hasOwn('header_warnings')) headerWarnings = parsedHdr.warnings;
+    }
+  }
+
+  let hrHex = obj.hr_hex ?? '';
+  if (inferredFamily === 'type1' && !hrHex && !hasOwn('hr_hex') && pages.length >= 1) {
+    const p0 = parseHex(pages.find((p) => p.page === 0)?.hex || '');
+    if (p0.length >= 2) hrHex = fmtHex(p0.slice(0, 2));
+  }
+
+  const sigStr = obj.signature || '';
+  const sigVerified = obj.signature_verified ?? null;
+  let sigStatus = obj.signature_status;
+  if (!hasOwn('signature_status') || sigStatus === undefined) {
+    if (!sigStr) sigStatus = 'not_present';
+    else if (isBlankSignaturePadding(parseHex(sigStr))) sigStatus = 'blank_padding';
+    else if (sigVerified === true) sigStatus = 'verified';
+    else if (sigVerified === false) sigStatus = 'failed';
+    else sigStatus = 'present';
+  }
+
+  // Reconstruct Type 2 / Type 1 user memory stream for missing NDEF, TLV layout, or post-0xFE hidden data backfill
+  let tlvLayout = hasOwn('tlv_layout') ? obj.tlv_layout : null;
+  let hiddenData = hasOwn('hidden_data') ? obj.hidden_data : null;
+  if (hiddenData && hiddenData.cryptoCardDecoded && typeof hiddenData.cryptoCardDecoded === 'object') {
+    hiddenData = {
+      ...hiddenData,
+      cryptoCardDecoded: rehydrateDecodedF532Crypto(hiddenData.cryptoCardDecoded),
+    };
+  }
+  if (inferredFamily === 'type2' && pages.length) {
+    const userPages = pages
+      .filter((p) => p && p.region === 'user' && p.hex && !p.hex.includes('--'))
+      .sort((a, b) => a.page - b.page);
+    if (userPages.length) {
+      const allUserBytes = concatBytes(...userPages.map((p) => parseHex(p.hex)));
+      const ccBytes = ccHex ? parseHex(ccHex) : new Uint8Array(0);
+      const hasNdefCc = ccBytes.length >= 4 && ccBytes[0] === 0xE1;
+      if (hasNdefCc) {
+        if (!hasOwn('tlv_layout')) {
+          tlvLayout = inspectType2TlvLayout(allUserBytes, obj.user_bytes || allUserBytes.length);
+        }
+        if (!hasOwn('hidden_data')) {
+          hiddenData = detectHiddenTrailingData(allUserBytes) || { detected: false };
+        }
+        if (!ndefHex && !records.length && !hasOwn('ndef_hex') && !hasOwn('records')) {
+          const unwrapped = unwrapNdefTlv(allUserBytes);
+          if (unwrapped.length) {
+            ndefHex = fmtHex(unwrapped);
+            records = decodeRecords(unwrapped);
+          }
+        }
+      }
+    }
+  } else if (inferredFamily === 'type1' && pages.length >= 4 && !ndefHex && !records.length && !hasOwn('ndef_hex') && !hasOwn('records')) {
+    const sorted = [...pages].sort((a, b) => a.page - b.page);
+    const fullBytes = concatBytes(...sorted.map((p) => (p.hex && !p.hex.includes('--') ? parseHex(p.hex) : new Uint8Array(4))));
+    if (fullBytes.length > 14 && fullBytes[10] === 0xE1) {
+      const unwrapped = unwrapNdefTlv(fullBytes.slice(14));
+      if (unwrapped.length) {
+        ndefHex = fmtHex(unwrapped);
+        records = decodeRecords(unwrapped);
+      }
+    }
+  }
+
   const tagOut = {
+    ...restObj,
     protocol: obj.protocol || 'ISO14443-A',
     chip: obj.chip || 'Unknown Tag',
-    family: obj.family || 'unknown',
+    family: inferredFamily,
     uid: obj.uid || '',
     uid_compact: obj.uid_compact || (obj.uid || '').replace(/\s+/g, ''),
     atqa: obj.atqa || '',
     sak: obj.sak || '',
-    user_bytes: obj.user_bytes || 0,
-    used_bytes: obj.used_bytes || 0,
+    ats_hex: obj.ats_hex ?? '',
+    atqb_hex: obj.atqb_hex ?? '',
+    attrib_hex: obj.attrib_hex ?? '',
+    hr_hex: hrHex,
+    version_hex: obj.version_hex ?? '',
+    supports_pwd: obj.supports_pwd ?? false,
+    header_layout: headerLayout,
+    header_warnings: headerWarnings,
+    co_detected_targets: Array.isArray(obj.co_detected_targets) ? obj.co_detected_targets : [],
+    bundle_source: obj.bundle_source ?? null,
+    user_bytes: obj.user_bytes ?? 0,
+    used_bytes: obj.used_bytes ?? (ndefHex ? parseHex(ndefHex).length : 0),
     writable: obj.writable ?? true,
     locked: obj.locked ?? false,
     password_protected: obj.password_protected ?? false,
     auth0: obj.auth0 ?? null,
     counter: obj.counter ?? null,
-    signature: obj.signature || '',
-    signature_verified: obj.signature_verified ?? null,
+    signature: sigStr,
+    signature_status: sigStatus,
+    signature_verified: sigVerified,
     signature_key_name: obj.signature_key_name || '',
-    cc_hex: obj.cc_hex || '',
-    ndef_hex: obj.ndef_hex || '',
+    credentials: obj.credentials ?? null,
+    cc_hex: ccHex,
+    ndef_hex: ndefHex,
     records,
-    pages: obj.pages || [],
-    sectors: obj.sectors || [],
-    mifare: obj.mifare || null,
-    desfire: obj.desfire || null,
-    emv: obj.emv || null,
-    security_card: obj.security_card || null,
-    hidden_data: obj.hidden_data || null,
-    felica: obj.felica || null,
-    ev1_counters: obj.ev1_counters || null,
-    tamper_status: obj.tamper_status || null,
-    proprietary_tag: obj.proprietary_tag || null,
+    pages,
+    sectors,
+    mifare: obj.mifare ?? null,
+    desfire: obj.desfire ?? null,
+    emv: obj.emv ?? null,
+    security_card: obj.security_card ?? null,
+    tlv_layout: tlvLayout,
+    hidden_data: hiddenData,
+    felica: obj.felica ?? null,
+    ev1_counters: obj.ev1_counters ?? null,
+    tamper_status: obj.tamper_status ?? null,
+    proprietary_tag: obj.proprietary_tag ?? null,
+    filament_tag: obj.filament_tag ?? null,
+    decrypted_data: obj.decrypted_data ?? null,
     timestamp: obj.timestamp || new Date().toISOString(),
   };
-  if (!tagOut.mifare && tagOut.sectors.length) {
+
+  if (!hasOwn('mifare') && !tagOut.mifare && tagOut.sectors.length) {
     tagOut.mifare = analyzeMifareClassic(tagOut);
   }
-  attachProprietaryAndFilament(tagOut, { preserveExisting: true });
+  if (!tagOut.ndef_hex && !tagOut.records.length && !hasOwn('ndef_hex') && !hasOwn('records') && tagOut.sectors.length) {
+    const madSectors = (tagOut.mifare && tagOut.mifare.mad && tagOut.mifare.mad.ndefSectors?.length)
+      ? new Set(tagOut.mifare.mad.ndefSectors)
+      : null;
+    const chunks = [];
+    for (const s of tagOut.sectors) {
+      if (!s.authed || s.sector === 0) continue;
+      if (madSectors && !madSectors.has(s.sector)) continue;
+      for (const b of (s.blocks || [])) {
+        if (!b.is_trailer && b.hex && !b.hex.includes('--')) chunks.push(parseHex(b.hex));
+      }
+    }
+    if (chunks.length) {
+      const unwrapped = unwrapNdefTlv(concatBytes(...chunks));
+      if (unwrapped.length) {
+        tagOut.ndef_hex = fmtHex(unwrapped);
+        tagOut.used_bytes = tagOut.used_bytes || unwrapped.length;
+        tagOut.records = decodeRecords(unwrapped);
+      }
+    }
+  }
+  if (!hasOwn('proprietary_tag') || !hasOwn('filament_tag')) {
+    attachProprietaryAndFilament(tagOut, { preserveExisting: true });
+  }
+  if (!hasOwn('credentials')) {
+    tagOut.credentials = extractTagCredentials(tagOut);
+  }
   return tagOut;
 }
 
@@ -2229,7 +2549,8 @@ export function exportRawBinary(tag) {
   }
   if (tag.sectors && tag.sectors.length) {
     const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
-    const totalBlocks = is4k ? 256 : 64;
+    const isMini = !is4k && ((tag.chip || '').includes('Mini') || tag.sectors.length === 5);
+    const totalBlocks = is4k ? 256 : (isMini ? 20 : 64);
     const out = new Uint8Array(totalBlocks * 16);
     for (const s of tag.sectors) {
       for (const b of (s.blocks || [])) {
@@ -2303,27 +2624,37 @@ export function importRawBinary(bytes, filename = '') {
     };
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
     attachProprietaryAndFilament(mfcTag);
+    mfcTag.credentials = extractTagCredentials(mfcTag);
     return mfcTag;
   }
-  // Type 1 Topaz 512 raw binary dump (512 bytes)
-  if (len === 512) {
+  // Type 1 Jewel / Topaz 96 (120B/122B) or Topaz 512 (512B) raw binary dump
+  if (len === 512 || ((len === 120 || len === 122) && (bytes[0] === 0x11 || bytes[0] === 0x12) && bytes[10] === 0xE1)) {
+    const is512 = len === 512 || bytes[0] === 0x12;
     const uid = bytes.slice(2, 6);
+    const rowCount = Math.floor(len / 4);
     const pages = [];
-    for (let p = 0; p < 128; p++) {
+    for (let p = 0; p < rowCount; p++) {
       const d4 = bytes.slice(p * 4, (p + 1) * 4);
       const region = p < 2 ? 'uid' : (p === 2 || p === 3 ? 'cc' : 'user');
       pages.push({ page: p, hex: fmtHex(d4), ascii: Array.from(d4, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join(''), region });
     }
+    const cc = bytes.slice(10, 14);
+    const hasNdefCc = cc[0] === 0xE1;
     const userMem = bytes.slice(14);
-    const ndef = unwrapNdefTlv(userMem);
+    const ndef = hasNdefCc ? unwrapNdefTlv(userMem) : new Uint8Array(0);
+    const userCap = is512 ? 480 : (hasNdefCc ? (cc[2] + 1) * 8 : 96);
     const t1Tag = {
-      protocol: 'Jewel/Topaz', chip: 'Topaz 512', family: 'type1',
+      protocol: 'Jewel/Topaz', chip: is512 ? 'Topaz 512' : 'NFC Forum Type 1 (Jewel/Topaz)', family: 'type1',
+      hr_hex: fmtHex(bytes.slice(0, 2)),
       uid: fmtHex(uid), uid_compact: fmtHexCompact(uid), atqa: '0C 00', sak: '0x00',
-      user_bytes: 480, used_bytes: ndef.length, writable: true, locked: false,
-      password_protected: false, cc_hex: fmtHex(bytes.slice(10, 14)), ndef_hex: fmtHex(ndef),
+      user_bytes: userCap, used_bytes: ndef.length,
+      writable: hasNdefCc ? ((cc[3] & 0x0F) === 0x00) : true,
+      locked: hasNdefCc ? ((cc[3] & 0x0F) === 0x0F) : false,
+      password_protected: false, cc_hex: fmtHex(cc), ndef_hex: fmtHex(ndef),
       records: decodeRecords(ndef), pages, sectors: [], desfire: null, emv: null,
-      security_card: null, hidden_data: null, felica: null, ev1_counters: null, tamper_status: null,
-      proprietary_tag: null, timestamp: new Date().toISOString(),
+      security_card: null, hidden_data: hasNdefCc ? (detectHiddenTrailingData(userMem) || { detected: false }) : null,
+      felica: null, ev1_counters: null, tamper_status: null,
+      proprietary_tag: null, filament_tag: null, timestamp: new Date().toISOString(),
     };
     attachProprietaryAndFilament(t1Tag);
     return t1Tag;
@@ -2422,7 +2753,7 @@ export function importRawBinary(bytes, filename = '') {
     signature, signature_status, signature_verified, signature_key_name,
     cc_hex: pages[3] ? pages[3].hex : '', ndef_hex: fmtHex(ndef),
     records: hasNdefCc ? decodeRecords(ndef) : [], pages, sectors: [], desfire: null, emv: null,
-    security_card: null, hidden_data: hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
+    security_card: null, tlv_layout: hasNdefCc ? inspectType2TlvLayout(allUserBytes, profile.userBytes) : null, hidden_data: hasNdefCc ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
     proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
   };
   attachProprietaryAndFilament(t2Tag);
@@ -2557,12 +2888,16 @@ export function exportFlipperNfc(tag) {
   if (isType2) {
     lines.push(`NTAG/Ultralight type: ${tag.chip || 'NTAG215'}`);
     lines.push('Data format version: 2');
+    if (tag.signature) lines.push(`Signature: ${tag.signature}`);
+    if (tag.version_hex) lines.push(`Mifare version: ${tag.version_hex}`);
+    if (tag.counter !== null && tag.counter !== undefined) lines.push(`Counter 0: ${tag.counter}`);
     lines.push(`Pages total: ${tag.pages.length}`);
     lines.push(`Pages read: ${tag.pages.length}`);
     for (const p of tag.pages) lines.push(`Page ${p.page}: ${p.hex}`);
   } else if (isMfc) {
     const is4k = (tag.chip || '').includes('4K') || tag.sectors.length > 16;
-    lines.push(`Mifare Classic type: ${is4k ? '4K' : '1K'}`);
+    const isMini = !is4k && ((tag.chip || '').includes('Mini') || tag.sectors.length === 5);
+    lines.push(`Mifare Classic type: ${is4k ? '4K' : (isMini ? 'MINI' : '1K')}`);
     lines.push('Data format version: 2');
     const unknownBlk = '?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ?? ??';
     for (const s of tag.sectors) {
@@ -2597,6 +2932,7 @@ export function importFlipperNfc(text) {
   const rawPages = [];
   const blockMap = new Map();
   let chip = 'NTAG215', ntagSubType = '', uid = '', atqa = '00 44', sak = '0x00', mfcType = '', commentNdef = '';
+  let flpSigHex = '', flpVerHex = '', flpCounter = null;
   for (const rawLine of String(text).split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -2608,6 +2944,9 @@ export function importFlipperNfc(text) {
     else if (line.startsWith('UID:')) uid = line.slice(4).trim();
     else if (line.startsWith('ATQA:')) atqa = line.slice(5).trim();
     else if (line.startsWith('SAK:')) sak = '0x' + line.slice(4).trim().replace(/^0x/i, '');
+    else if (line.startsWith('Signature:')) flpSigHex = fmtHex(parseHex(line.slice(10).trim()));
+    else if (line.startsWith('Mifare version:')) flpVerHex = fmtHex(parseHex(line.slice(15).trim()));
+    else if (line.startsWith('Counter 0:')) { const cNum = Number(line.slice(10).trim()); if (Number.isFinite(cNum)) flpCounter = cNum; }
     else if (line.startsWith('Page ')) {
       const m = line.match(/^Page\s+(\d+):\s*(.+)$/);
       if (m) {
@@ -2627,7 +2966,8 @@ export function importFlipperNfc(text) {
   if (blockMap.size > 0) {
     const maxBlk = Math.max(...blockMap.keys());
     const is4k = mfcType === '4K' || blockMap.size > 64 || maxBlk >= 64;
-    const totalSectors = is4k ? 40 : 16;
+    const isMini = !is4k && (mfcType.toUpperCase() === 'MINI' || (blockMap.size === 20 && maxBlk === 19));
+    const totalSectors = is4k ? 40 : (isMini ? 5 : 16);
     const sectors = [];
     const ndefChunks = [];
     for (let sec = 0; sec < totalSectors; sec++) {
@@ -2656,14 +2996,15 @@ export function importFlipperNfc(text) {
     }
     const ndef = unwrapNdefTlv(concatBytes(...ndefChunks));
     const mfcTag = {
-      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : 'MIFARE Classic 1K', family: 'mifare_classic',
+      protocol: 'ISO14443-A', chip: is4k ? 'MIFARE Classic 4K' : (isMini ? 'MIFARE Classic Mini' : 'MIFARE Classic 1K'), family: 'mifare_classic',
       uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
-      user_bytes: is4k ? 3440 : 752, used_bytes: ndef.length, writable: true, locked: false,
+      user_bytes: is4k ? 3440 : (isMini ? 192 : 752), used_bytes: ndef.length, writable: true, locked: false,
       password_protected: false, cc_hex: '', ndef_hex: fmtHex(ndef), records: decodeRecords(ndef),
-      pages: [], sectors, mifare: null, desfire: null, emv: null, timestamp: new Date().toISOString(),
+      pages: [], sectors, mifare: null, desfire: null, emv: null, filament_tag: null, proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
     };
     mfcTag.mifare = analyzeMifareClassic(mfcTag);
-    mfcTag.proprietary_tag = classifyProprietaryTag(mfcTag);
+    attachProprietaryAndFilament(mfcTag);
+    mfcTag.credentials = extractTagCredentials(mfcTag);
     return mfcTag;
   }
   const resolvedChip = ntagSubType || (chip === 'NTAG/Ultralight' ? 'NTAG215' : chip);
@@ -2689,14 +3030,40 @@ export function importFlipperNfc(text) {
   const ndef = userChunks.length
     ? (hasNdefCc ? unwrapNdefTlv(allUserBytes) : new Uint8Array(0))
     : (commentNdef ? parseHex(commentNdef) : new Uint8Array(0));
+  let flpSigStatus = 'not_present';
+  let flpSigVerified = null;
+  let flpSigKeyName = '';
+  const flpUidBytes = parseHex(uid);
+  if (flpSigHex) {
+    const sb = parseHex(flpSigHex);
+    if (isBlankSignaturePadding(sb)) {
+      flpSigStatus = 'blank_padding';
+    } else if (flpUidBytes.length === 7 && sb.length === 32) {
+      try {
+        const v = verifyNxpOriginalitySignature(flpUidBytes, sb);
+        flpSigVerified = v.verified;
+        flpSigStatus = v.verified ? 'verified' : 'failed';
+        flpSigKeyName = v.keyName || '';
+      } catch {
+        flpSigStatus = 'failed';
+        flpSigVerified = false;
+      }
+    } else {
+      flpSigStatus = 'present';
+    }
+  }
   const flpTag = {
     protocol: 'ISO14443-A', chip: resolvedChip, family: pages.length ? 'type2' : 'type4',
+    version_hex: flpVerHex,
+    supports_pwd: profile.supportsPwd,
     uid, uid_compact: uid.replace(/\s+/g, ''), atqa, sak,
     user_bytes: profile.userBytes, used_bytes: ndef.length, writable: true, locked: false,
-    password_protected: false, cc_hex: p3Obj ? p3Obj.hex : '',
+    password_protected: false, counter: flpCounter,
+    signature: flpSigHex, signature_status: flpSigStatus, signature_verified: flpSigVerified, signature_key_name: flpSigKeyName,
+    cc_hex: p3Obj ? p3Obj.hex : '',
     ndef_hex: fmtHex(ndef), records: (hasNdefCc || !userChunks.length) ? decodeRecords(ndef) : [], pages, sectors: [], desfire: null, emv: null,
-    security_card: null, hidden_data: (userChunks.length && hasNdefCc) ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
-    proprietary_tag: null, credentials: null, timestamp: new Date().toISOString(),
+    security_card: null, tlv_layout: (userChunks.length && hasNdefCc) ? inspectType2TlvLayout(allUserBytes, profile.userBytes) : null, hidden_data: (userChunks.length && hasNdefCc) ? detectHiddenTrailingData(allUserBytes) : { detected: false }, felica: null, ev1_counters: null, tamper_status: null,
+    proprietary_tag: null, filament_tag: null, credentials: null, timestamp: new Date().toISOString(),
   };
   attachProprietaryAndFilament(flpTag);
   flpTag.credentials = extractTagCredentials(flpTag);

@@ -193,6 +193,7 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
 * Click any of the **32 record types** to add it via a documented form with modal summaries and per-field hover tooltips (including **3D Printer Filament** for NDEF spool formats, with a direct link to **Clone & Other #4** for raw/MIFARE spool formats).
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar against NTAG213/215/216/Ultralight sizes.
 * **Optional Hidden Trailing Data (Post-`0xFE`):** Embed a password-optional post-`0xFE` vault (`0xF533` unencrypted or `0xF532` AES-128-CBC + CMAC encrypted) or raw hidden bytes strictly after the `0xFE` NDEF terminator on Type 2 tags while keeping visible NDEF records intact.
+* **Optional Factory Lock Control TLV (`0x01`):** Prepend the chip-matched 5-byte NXP factory Lock Control TLV (`0x01 0x03 ...`) at Page 4 before the `0x03` NDEF TLV (off by default; automatically detected on Read, decoded bit-by-bit in Memory Explorer, and preserved on **Edit in Write** / **Clone**) for embedded readers that hardcode factory `+5B` NDEF byte offsets.
 * **Write to Tag** writes and automatically reads back to verify every byte.
 * **Batch Write:** Toggle Batch Write to program stacks of tags back-to-back automatically.
 * **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.

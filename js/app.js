@@ -9,7 +9,7 @@ import {
 import { InteractionLog } from './logger.js';
 import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
 import { PN532Driver, buildPn532Frame } from './pn532.js';
-import { encodeRecords, wrapNdefTlv } from './ndef.js';
+import { encodeRecords, wrapNdefTlv, getFactoryLockControlTlv } from './ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot } from './tags.js';
 import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
 import { FILAMENT_PRESETS, CREALITY_CFS_MATERIALS, detectFilamentTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, encodeBambuTag, normalizeHexColor } from './filament_tags.js';
@@ -138,12 +138,15 @@ window.pn532App = function () {
     writeRecords: [],
     writePassword: '',
     writeVerify: true,
+    writePrependLockTlv: false,
+    writeLockTlvHex: '',
+    writeLockTlvSourceChip: '',
     writeHiddenMode: 'none', // 'none' | 'stego' | 'raw'
     writeHiddenText: '',
     writeHiddenPassphrase: '',
     writeHiddenAsHex: false,
     targetCapacity: 504,
-    ndefSize: { ndef_bytes: 0, tlv_bytes: 0 },
+    ndefSize: { ndef_bytes: 0, tlv_bytes: 0, lock_tlv_bytes: 0 },
     dragIdx: -1,
     dragOverIdx: -1,
     modalOpen: false,
@@ -841,7 +844,7 @@ window.pn532App = function () {
       }
     },
 
-    _activateReadTag(tag, { multiTargets = [], pauseAutoRead = false, keepBundle = false, autoRevealKeys = true } = {}) {
+    _activateReadTag(tag, { multiTargets = [], pauseAutoRead = false, keepBundle = false, autoRevealKeys = true, preserveDecrypted = false } = {}) {
       if (pauseAutoRead && this.autoRead) {
         this.autoRead = false;
       }
@@ -853,15 +856,17 @@ window.pn532App = function () {
       if (tag && !tag.filament_tag) {
         tag.filament_tag = detectFilamentTag(tag);
       }
-      this._applyKeyVaultToTag(tag, { autoReveal: autoRevealKeys });
+      this._applyKeyVaultToTag(tag, { autoReveal: autoRevealKeys, preserveExisting: preserveDecrypted });
       this.lastTag = tag;
       this.multiTargets = Array.isArray(multiTargets) ? multiTargets : [];
       this.showDecryptedPages = false;
       this.memViewPlaintext = false;
       this.readStegoDecrypted = '';
       this.readStegoPass = '';
-      this.emvPublicResult = null;
-      this.felicaServiceResult = null;
+      this.emvPublicResult = (tag && tag.emv && tag.emv.last_public_result) ? tag.emv.last_public_result : null;
+      this.felicaServiceResult = (tag && tag.felica && tag.felica.last_service_result) ? tag.felica.last_service_result : null;
+      if (tag && tag.ev1_counters) this.ev1Counters = tag.ev1_counters;
+      if (tag && tag.tamper_status) this.tamperResult = tag.tamper_status;
       this.expandedRecords = {};
       this.editPageNum = null;
       this.editPageHex = '';
@@ -874,6 +879,7 @@ window.pn532App = function () {
       this._initDefaultInspector(tag);
       if (tag && tag.user_bytes) {
         this.targetCapacity = tag.user_bytes;
+        this.updateNdefSize();
       }
       return tag;
     },
@@ -1180,9 +1186,14 @@ window.pn532App = function () {
     loadTagToWrite() {
       if (!this.lastTag) return;
       this.writeRecords = (this.lastTag.records || []).map((r) => ({ ...r, _uid: this._recSeq++ }));
+      const hasLockTlv = Boolean(this.lastTag.tlv_layout && this.lastTag.tlv_layout.has_lock_control);
+      this.writePrependLockTlv = hasLockTlv;
+      this.writeLockTlvHex = hasLockTlv ? (this.lastTag.tlv_layout.lock_control_hex || '') : '';
+      this.writeLockTlvSourceChip = hasLockTlv ? (this.lastTag.chip || '') : '';
       this.tab = 'write';
       this.updateNdefSize();
-      this.notify(`Loaded ${this.writeRecords.length} record(s) into Write tab`, 'info');
+      const lockNote = hasLockTlv ? ` · preserved Lock Control TLV (${this.writeLockTlvHex})` : '';
+      this.notify(`Loaded ${this.writeRecords.length} record(s) into Write tab${lockNote}`, 'info');
     },
 
     recordMeta(kindOrRec) {
@@ -1445,13 +1456,27 @@ window.pn532App = function () {
       this.dragOverIdx = -1;
     },
 
+    clearWriteRecords() {
+      this.writeRecords = [];
+      this.writeLockTlvHex = '';
+      this.writeLockTlvSourceChip = '';
+      this.updateNdefSize();
+    },
+
     updateNdefSize() {
       try {
         const ndef = encodeRecords(this.writeRecords);
-        const tlv = wrapNdefTlv(ndef);
-        this.ndefSize = { ndef_bytes: ndef.length, tlv_bytes: tlv.length };
+        const lockPrefix = this.writePrependLockTlv
+          ? getFactoryLockControlTlv(Number(this.targetCapacity) || 504, '')
+          : null;
+        const tlv = wrapNdefTlv(ndef, { prependLockTlv: Boolean(lockPrefix), lockTlvBytes: lockPrefix });
+        this.ndefSize = {
+          ndef_bytes: ndef.length,
+          tlv_bytes: ndef.length ? tlv.length : (lockPrefix ? lockPrefix.length : 0),
+          lock_tlv_bytes: lockPrefix ? lockPrefix.length : 0,
+        };
       } catch {
-        this.ndefSize = { ndef_bytes: 0, tlv_bytes: 0 };
+        this.ndefSize = { ndef_bytes: 0, tlv_bytes: 0, lock_tlv_bytes: 0 };
       }
     },
 
@@ -1467,13 +1492,17 @@ window.pn532App = function () {
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
           customKeys: this.customKeys,
           verify: this.writeVerify,
+          prependLockTlv: this.writePrependLockTlv,
+          lockTlvHex: this.writeLockTlvHex,
+          lockTlvSourceChip: this.writeLockTlvSourceChip,
           hiddenMode: this.writeHiddenMode,
           hiddenText: this.writeHiddenText,
           hiddenPassphrase: this.writeHiddenPassphrase,
           hiddenAsHex: this.writeHiddenAsHex,
         });
+        const lNote = res.lock_tlv_bytes ? ` + ${res.lock_tlv_bytes}B Lock TLV 0x01` : '';
         const hNote = res.hidden_bytes ? ` + ${res.hidden_bytes}B hidden after 0xFE` : '';
-        this.notify(`Wrote ${res.ndef_bytes}B${hNote} to ${res.chip} (verified=${res.verified})`);
+        this.notify(`Wrote ${res.ndef_bytes}B${lNote}${hNote} to ${res.chip} (verified=${res.verified})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -1506,7 +1535,19 @@ window.pn532App = function () {
             if (!found.length) { lastUid = ''; await sleep(250); continue; }
             const uid = fmtHex(found[0].uid);
             if (uid === lastUid) { await sleep(300); continue; }
-            await tags.writeNdef(this.writeRecords, { passwordHex: this.writePassword, verify: this.writeVerify });
+            await tags.writeNdef(this.writeRecords, {
+              passwordHex: this.writePassword,
+              ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
+              customKeys: this.customKeys,
+              verify: this.writeVerify,
+              prependLockTlv: this.writePrependLockTlv,
+              lockTlvHex: this.writeLockTlvHex,
+              lockTlvSourceChip: this.writeLockTlvSourceChip,
+              hiddenMode: this.writeHiddenMode,
+              hiddenText: this.writeHiddenText,
+              hiddenPassphrase: this.writeHiddenPassphrase,
+              hiddenAsHex: this.writeHiddenAsHex,
+            });
             lastUid = uid;
             this.batchWriteCount++;
             this.notify(`Batch #${this.batchWriteCount} written (${uid})`);
@@ -1526,13 +1567,21 @@ window.pn532App = function () {
     },
     saveProfile() {
       const name = this.profileName.trim() || `Profile ${this.profiles.length + 1}`;
-      this.profiles.unshift({ name, records: JSON.parse(JSON.stringify(this.writeRecords)), savedAt: new Date().toLocaleString() });
+      this.profiles.unshift({
+        name,
+        records: JSON.parse(JSON.stringify(this.writeRecords)),
+        prependLockTlv: Boolean(this.writePrependLockTlv),
+        savedAt: new Date().toLocaleString(),
+      });
       localStorage.setItem(PROFILES_KEY, JSON.stringify(this.profiles));
       this.profileName = '';
       this.notify(`Saved profile "${name}"`);
     },
     applyProfile(p) {
       this.writeRecords = p.records.map((r) => ({ ...r, _uid: this._recSeq++ }));
+      this.writePrependLockTlv = Boolean(p.prependLockTlv);
+      this.writeLockTlvHex = '';
+      this.writeLockTlvSourceChip = '';
       this.updateNdefSize();
       this.notify(`Loaded profile "${p.name}"`, 'info');
     },
@@ -1893,6 +1942,15 @@ window.pn532App = function () {
       this.busy = true;
       try {
         this.emvPublicResult = await tags.readEmvAppDetails(aidHex);
+        if (this.lastTag) {
+          const prevEmv = (this.lastTag.emv && typeof this.lastTag.emv === 'object') ? this.lastTag.emv : { apps: [] };
+          const aidKey = this.emvPublicResult.aid || String(aidHex || '').replace(/\s+/g, '').toUpperCase();
+          this.lastTag.emv = {
+            ...prevEmv,
+            public_details: { ...(prevEmv.public_details || {}), [aidKey]: this.emvPublicResult },
+            last_public_result: this.emvPublicResult,
+          };
+        }
         this.notify(`Read EMV public data for AID ${aidHex}`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -1903,6 +1961,15 @@ window.pn532App = function () {
       try {
         const r = await tags.requestFeliCaSystemCodes();
         this.felicaServiceResult = { ...r, blocks: [] };
+        if (this.lastTag) {
+          const prevFel = (this.lastTag.felica && typeof this.lastTag.felica === 'object') ? this.lastTag.felica : {};
+          this.lastTag.felica = {
+            ...prevFel,
+            idm: r.idm || prevFel.idm || '',
+            system_codes: r.systemCodes || [],
+            last_service_result: this.felicaServiceResult,
+          };
+        }
         this.notify(`FeliCa System Codes: ${r.systemCodes.join(', ') || 'none'}`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -1912,6 +1979,16 @@ window.pn532App = function () {
       this.busy = true;
       try {
         this.felicaServiceResult = await tags.readFeliCaService(this.felicaServiceHex, 0, 4);
+        if (this.lastTag) {
+          const prevFel = (this.lastTag.felica && typeof this.lastTag.felica === 'object') ? this.lastTag.felica : {};
+          const svcKey = (this.felicaServiceResult.service || this.felicaServiceHex || '').toUpperCase();
+          this.lastTag.felica = {
+            ...prevFel,
+            idm: this.felicaServiceResult.idm || prevFel.idm || '',
+            services: { ...(prevFel.services || {}), [svcKey]: this.felicaServiceResult.blocks || [] },
+            last_service_result: this.felicaServiceResult,
+          };
+        }
         this.notify(`Read ${this.felicaServiceResult.blocks.length} block(s) from FeliCa service ${this.felicaServiceHex}`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -1921,6 +1998,7 @@ window.pn532App = function () {
       this.busy = true;
       try {
         this.ev1Counters = await tags.readUltralightEv1Counters();
+        if (this.lastTag) this.lastTag.ev1_counters = this.ev1Counters;
         this.notify('Read Ultralight EV1 counters & tearing flags');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
@@ -2234,8 +2312,8 @@ window.pn532App = function () {
     loadFleetItemToRead(idx) {
       const item = this.caseFleet[idx];
       if (!item || !item.tag) return;
-      const cloned = JSON.parse(JSON.stringify(item.tag));
-      this._activateReadTag(cloned, { pauseAutoRead: true });
+      const cloned = importTagJson(JSON.parse(JSON.stringify(item.tag)));
+      this._activateReadTag(cloned, { pauseAutoRead: true, preserveDecrypted: true });
       this.tab = 'read';
       this.notify(`Loaded ${item.label} into Read tab`, 'info');
     },
@@ -2572,10 +2650,10 @@ window.pn532App = function () {
       if (!f) return;
       const name = f.name.toLowerCase();
       const rd = new FileReader();
-      const finish = (tag) => {
+      const finish = (tag, { preserveDecrypted = false } = {}) => {
         // Pause Auto-Scan so a virtual Simulator tag or tag resting on the coil
         // does not immediately overwrite the imported dump 120ms later!
-        this._activateReadTag(tag, { pauseAutoRead: true });
+        this._activateReadTag(tag, { pauseAutoRead: true, preserveDecrypted });
         const propNote = tag.filament_tag ? ` · ${tag.filament_tag.format_label}` : (tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '');
         const decNote = tag.decrypted_data && tag.decrypted_data.verified === true ? ' · Decrypted' : '';
         this.notify(`Imported ${f.name} (${tag.chip}${propNote}${decNote}, ${tag.records.length} record(s))`);
@@ -2616,7 +2694,7 @@ window.pn532App = function () {
         rd.readAsArrayBuffer(f);
       } else if (name.endsWith('.json')) {
         rd.onload = () => {
-          try { finish(importTagJson(rd.result)); }
+          try { finish(importTagJson(rd.result), { preserveDecrypted: true }); }
           catch (e) { this.notify(e.message, 'err'); }
         };
         rd.readAsText(f);
@@ -2671,12 +2749,17 @@ window.pn532App = function () {
       this.downloadBlob(slice, outName, 'application/octet-stream');
       this.notify(`Exported slot ${idx + 1}/${this.importedBundle.slotCount} (${slice.length}B) as ${outName}`);
     },
-    _applyKeyVaultToTag(tag, { autoReveal = true } = {}) {
+    _applyKeyVaultToTag(tag, { autoReveal = true, preserveExisting = false } = {}) {
       if (!tag) {
         if (autoReveal) this.showKeyVaultPanel = false;
         return null;
       }
-      const res = keyVault.applyToTag(tag);
+      const savedDec = (preserveExisting && tag.decrypted_data) ? tag.decrypted_data : null;
+      let res = keyVault.applyToTag(tag);
+      if (!res && savedDec && keyVault.listEntries().filter((e) => e.complete).length === 0) {
+        tag.decrypted_data = savedDec;
+        res = savedDec;
+      }
       if (autoReveal) {
         this.showKeyVaultPanel = Boolean(res);
       }
@@ -2887,13 +2970,33 @@ window.pn532App = function () {
       const rd = new FileReader();
       rd.onload = () => {
         try {
-          const arr = JSON.parse(rd.result);
-          this.writeRecords = arr.map((r) => ({ ...r, _uid: this._recSeq++ }));
+          const parsed = JSON.parse(rd.result);
+          let recs = null;
+          let hasLockTlv = false;
+          let lockHex = '';
+          let lockChip = '';
+          if (Array.isArray(parsed)) {
+            recs = parsed;
+          } else if (parsed && typeof parsed === 'object') {
+            if (Array.isArray(parsed.records) || parsed.ndef_hex || parsed.pages || parsed.sectors || parsed.format === 'field532-sealed-evidence-v1') {
+              const tag = importTagJson(parsed);
+              recs = tag.records || [];
+              hasLockTlv = Boolean(tag.tlv_layout && tag.tlv_layout.has_lock_control);
+              lockHex = hasLockTlv ? (tag.tlv_layout.lock_control_hex || '') : '';
+              lockChip = hasLockTlv ? (tag.chip || '') : '';
+            }
+          }
+          if (!Array.isArray(recs)) throw new Error('Invalid JSON file');
+          this.writeRecords = recs.map((r) => ({ ...r, _uid: this._recSeq++ }));
+          this.writePrependLockTlv = hasLockTlv || Boolean(parsed && parsed.prependLockTlv);
+          this.writeLockTlvHex = lockHex;
+          this.writeLockTlvSourceChip = lockChip;
           this.updateNdefSize();
           this.notify(`Loaded ${this.writeRecords.length} record(s)`);
         } catch { this.notify('Invalid JSON file', 'err'); }
       };
       rd.readAsText(f);
+      ev.target.value = '';
     },
     downloadBlob(content, filename, mime) {
       const blob = new Blob([content], { type: mime });
@@ -3395,6 +3498,7 @@ window.pn532App = function () {
       this.busy = true;
       try {
         this.tamperResult = await readTagTamperStatus(driver);
+        if (this.lastTag) this.lastTag.tamper_status = this.tamperResult;
         this.notify(`NTAG 213 TT: ${this.tamperResult.state}`, this.tamperResult.intact ? 'ok' : 'err');
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
