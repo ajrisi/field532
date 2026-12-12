@@ -173,12 +173,36 @@ export const FACTORY_LOCK_CONTROL_TLVS = {
   'MIFARE Ultralight C': new Uint8Array([0x01, 0x03, 0xA0, 0x10, 0x44]),
 };
 
-export function getFactoryLockControlTlv(chipOrCapacity = 'NTAG213', customHex = '') {
-  if (customHex) {
-    const raw = parseHex(customHex);
-    if (raw.length === 5 && raw[0] === 0x01 && raw[1] === 0x03) {
-      return raw;
+export const LOCK_CONTROL_TLV_PRESETS = [
+  { valueHex: 'A0 0C 34', fullHex: '01 03 A0 0C 34', label: 'NTAG213 (01 03 A0 0C 34)' },
+  { valueHex: '88 0A 66', fullHex: '01 03 88 0A 66', label: 'NTAG215 (01 03 88 0A 66)' },
+  { valueHex: 'E8 0E 66', fullHex: '01 03 E8 0E 66', label: 'NTAG216 / I2C+ (01 03 E8 0E 66)' },
+  { valueHex: '90 0A 34', fullHex: '01 03 90 0A 34', label: 'NTAG212 / UL EV1 128B (01 03 90 0A 34)' },
+  { valueHex: 'A0 10 44', fullHex: '01 03 A0 10 44', label: 'NTAG203 / UL-C (01 03 A0 10 44)' },
+];
+
+export function parseCustomLockControlTlv(customHex) {
+  const cleaned = String(customHex || '').trim().replace(/^0x/i, '').replace(/[\s:\-]+/g, '');
+  if (!cleaned) return null;
+  if (!/^[0-9A-Fa-f]+$/.test(cleaned)) {
+    throw new Error('Custom Lock Control TLV contains non-hex characters');
+  }
+  if (cleaned.length === 6) {
+    return new Uint8Array([0x01, 0x03, ...parseHex(cleaned)]);
+  }
+  if (cleaned.length === 10) {
+    const raw = parseHex(cleaned);
+    if (raw[0] !== 0x01 || raw[1] !== 0x03) {
+      throw new Error('5-byte Lock Control TLV must begin with 01 03 (or enter just the 3 value bytes, e.g. A0 0C 34)');
     }
+    return raw;
+  }
+  throw new Error('Custom Lock Control TLV must be 3 value bytes (e.g. A0 0C 34) or 5 TLV bytes (e.g. 01 03 A0 0C 34)');
+}
+
+export function getFactoryLockControlTlv(chipOrCapacity = 'NTAG213', customHex = '') {
+  if (customHex && String(customHex).trim()) {
+    return parseCustomLockControlTlv(customHex);
   }
   if (typeof chipOrCapacity === 'string') {
     if (chipOrCapacity === 'NTAG210' || chipOrCapacity === 'MIFARE Ultralight' || chipOrCapacity === 'MIFARE Ultralight EV1 (48B)') {

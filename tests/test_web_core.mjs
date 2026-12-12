@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
-import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, inspectType2TlvLayout, getFactoryLockControlTlv, decodeControlTlvValue, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
+import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, inspectType2TlvLayout, getFactoryLockControlTlv, parseCustomLockControlTlv, LOCK_CONTROL_TLV_PRESETS, decodeControlTlvValue, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
 import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiiboUid, deriveNtag215Password, computeBcc, parseDecryptedAmiibo, AMIIBO_APP_NAMES } from '../js/amiibo_crypto.js';
 import { createKeyVault, registerKeyProvider, getKeyProviders, KEY_VAULT_STORAGE_KEY } from '../js/key_vault.js';
@@ -4732,6 +4732,38 @@ describe('Suite 31: Type 2 Lock Control TLV (0x01) Detection, Prepending & Bit-L
     assert.equal(rWithLock.tlv_layout.ndef_tlv_offset, 5);
     assert.equal(rWithLock.records[0].text, 'B');
     await drv.disconnect();
+
+    // 5. Custom Lock Control TLV value presets & 3-byte / 5-byte hex override (e.g. NTAG203 01 03 A0 10 44 forced onto NTAG215)
+    assert.equal(LOCK_CONTROL_TLV_PRESETS.length, 5);
+    assert.equal(fmtHex(parseCustomLockControlTlv('A0 10 44')), '01 03 A0 10 44');
+    assert.equal(fmtHex(parseCustomLockControlTlv('0103900A34')), '01 03 90 0A 34');
+    assert.throws(() => parseCustomLockControlTlv('02 03 A0 10 44'), /begin with 01 03/i);
+    assert.throws(() => parseCustomLockControlTlv('AABB'), /3 value bytes/i);
+    assert.throws(() => parseCustomLockControlTlv('ZZ 10 44'), /non-hex/i);
+
+    const mockOverride = new MockNTAG215();
+    const drvOverride = new PN532Driver();
+    await drvOverride.connect(new MockPN532Transport(mockOverride));
+    const mgrOverride = new TagManager(drvOverride);
+    await mgrOverride.writeNdef(
+      [{ kind: 'text', lang: 'en', text: 'A' }],
+      { prependLockTlv: true, lockTlvHex: 'A0 10 44', lockTlvSourceChip: '' },
+    );
+    const readOverride = await mgrOverride.readTag();
+    await drvOverride.disconnect();
+    assert.equal(readOverride.tlv_layout.has_lock_control, true);
+    assert.equal(readOverride.tlv_layout.lock_control_hex, '01 03 A0 10 44');
+    assert.equal(readOverride.records[0].text, 'A');
+
+    // Saved Write Profile JSON with custom lockTlvHex preserves exact custom 01 03 bytes on importTagJson
+    const customProfileTag = importTagJson(JSON.stringify({
+      name: 'CloneSticker203',
+      records: [{ kind: 'text', lang: 'en', text: 'B' }],
+      prependLockTlv: true,
+      lockTlvMode: 'A0 10 44',
+      lockTlvHex: '01 03 A0 10 44',
+    }));
+    assert.equal(customProfileTag.tlv_layout.lock_control_hex, '01 03 A0 10 44');
   });
 });
 

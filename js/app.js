@@ -9,7 +9,7 @@ import {
 import { InteractionLog } from './logger.js';
 import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
 import { PN532Driver, buildPn532Frame } from './pn532.js';
-import { encodeRecords, wrapNdefTlv, getFactoryLockControlTlv } from './ndef.js';
+import { encodeRecords, wrapNdefTlv, getFactoryLockControlTlv, parseCustomLockControlTlv, decodeControlTlvValue, LOCK_CONTROL_TLV_PRESETS } from './ndef.js';
 import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot } from './tags.js';
 import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
 import { FILAMENT_PRESETS, CREALITY_CFS_MATERIALS, detectFilamentTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, encodeBambuTag, normalizeHexColor } from './filament_tags.js';
@@ -139,8 +139,11 @@ window.pn532App = function () {
     writePassword: '',
     writeVerify: true,
     writePrependLockTlv: false,
+    writeLockTlvMode: 'auto', // 'auto' | 'A0 0C 34' | '88 0A 66' | 'E8 0E 66' | '90 0A 34' | 'A0 10 44' | 'custom'
+    writeLockTlvCustomHex: 'A0 0C 34',
     writeLockTlvHex: '',
     writeLockTlvSourceChip: '',
+    lockTlvPresets: LOCK_CONTROL_TLV_PRESETS,
     writeHiddenMode: 'none', // 'none' | 'stego' | 'raw'
     writeHiddenText: '',
     writeHiddenPassphrase: '',
@@ -1187,9 +1190,8 @@ window.pn532App = function () {
       if (!this.lastTag) return;
       this.writeRecords = (this.lastTag.records || []).map((r) => ({ ...r, _uid: this._recSeq++ }));
       const hasLockTlv = Boolean(this.lastTag.tlv_layout && this.lastTag.tlv_layout.has_lock_control);
-      this.writePrependLockTlv = hasLockTlv;
-      this.writeLockTlvHex = hasLockTlv ? (this.lastTag.tlv_layout.lock_control_hex || '') : '';
-      this.writeLockTlvSourceChip = hasLockTlv ? (this.lastTag.chip || '') : '';
+      const srcLockHex = hasLockTlv ? (this.lastTag.tlv_layout.lock_control_hex || '') : '';
+      this._syncLockTlvStateFromSource(hasLockTlv, srcLockHex, hasLockTlv ? (this.lastTag.chip || '') : '');
       this.tab = 'write';
       this.updateNdefSize();
       const lockNote = hasLockTlv ? ` · preserved Lock Control TLV (${this.writeLockTlvHex})` : '';
@@ -1463,12 +1465,134 @@ window.pn532App = function () {
       this.updateNdefSize();
     },
 
+    _syncLockTlvStateFromSource(hasLockTlv, lockHex = '', sourceChip = '', savedMode = '') {
+      this.writePrependLockTlv = Boolean(hasLockTlv);
+      if (!hasLockTlv) {
+        this.writeLockTlvMode = 'auto';
+        this.writeLockTlvHex = '';
+        this.writeLockTlvSourceChip = '';
+        return;
+      }
+      if (savedMode && (savedMode === 'auto' || savedMode === 'custom' || LOCK_CONTROL_TLV_PRESETS.some((p) => p.valueHex === savedMode))) {
+        this.writeLockTlvMode = savedMode;
+        if (savedMode === 'custom' && lockHex) {
+          try {
+            const b = parseCustomLockControlTlv(lockHex);
+            if (b) this.writeLockTlvCustomHex = fmtHex(b.slice(2));
+          } catch {}
+        }
+        this.writeLockTlvHex = savedMode === 'auto' ? lockHex : '';
+        this.writeLockTlvSourceChip = savedMode === 'auto' ? sourceChip : '';
+        return;
+      }
+      if (!lockHex) {
+        this.writeLockTlvMode = 'auto';
+        this.writeLockTlvHex = '';
+        this.writeLockTlvSourceChip = '';
+        return;
+      }
+      try {
+        const parsed = parseCustomLockControlTlv(lockHex);
+        const fullNorm = fmtHex(parsed);
+        const val3 = fmtHex(parsed.slice(2));
+        if (sourceChip) {
+          const native = getFactoryLockControlTlv(sourceChip, '');
+          if (native && fmtHex(native) === fullNorm) {
+            this.writeLockTlvMode = 'auto';
+            this.writeLockTlvHex = fullNorm;
+            this.writeLockTlvSourceChip = sourceChip;
+            return;
+          }
+        }
+        const matchedPreset = LOCK_CONTROL_TLV_PRESETS.find((p) => p.valueHex === val3);
+        if (matchedPreset) {
+          this.writeLockTlvMode = matchedPreset.valueHex;
+          this.writeLockTlvHex = fullNorm;
+          this.writeLockTlvSourceChip = '';
+        } else {
+          this.writeLockTlvMode = 'custom';
+          this.writeLockTlvCustomHex = val3;
+          this.writeLockTlvHex = fullNorm;
+          this.writeLockTlvSourceChip = '';
+        }
+      } catch {
+        this.writeLockTlvMode = 'auto';
+        this.writeLockTlvHex = '';
+        this.writeLockTlvSourceChip = '';
+      }
+    },
+
+    onLockTlvModeChange() {
+      if (this.writeLockTlvMode !== 'auto') {
+        this.writeLockTlvSourceChip = '';
+      }
+      this.updateNdefSize();
+    },
+
+    resolveWriteLockTlvOptions() {
+      if (!this.writePrependLockTlv) {
+        return { prependLockTlv: false, lockTlvHex: '', lockTlvSourceChip: '' };
+      }
+      if (this.writeLockTlvMode === 'auto') {
+        return {
+          prependLockTlv: true,
+          lockTlvHex: this.writeLockTlvHex || '',
+          lockTlvSourceChip: this.writeLockTlvSourceChip || '',
+        };
+      }
+      if (this.writeLockTlvMode === 'custom') {
+        const parsed = parseCustomLockControlTlv(this.writeLockTlvCustomHex);
+        if (!parsed) throw new Error('Enter 3 hex value bytes for Custom Lock Control TLV (e.g. A0 0C 34)');
+        return { prependLockTlv: true, lockTlvHex: fmtHex(parsed), lockTlvSourceChip: '' };
+      }
+      return { prependLockTlv: true, lockTlvHex: `01 03 ${this.writeLockTlvMode}`, lockTlvSourceChip: '' };
+    },
+
+    lockTlvPreviewSummary() {
+      if (!this.writePrependLockTlv || this.writeLockTlvMode === 'auto') return '';
+      try {
+        const opts = this.resolveWriteLockTlvOptions();
+        const bytes = parseCustomLockControlTlv(opts.lockTlvHex);
+        const dec = decodeControlTlvValue(0x01, bytes.slice(2));
+        if (!dec) return opts.lockTlvHex;
+        return `P${dec.page}+${dec.pageByteOffset} · ${dec.count}b · ${dec.bytesPerLockBit}B/bit`;
+      } catch {
+        return 'Invalid hex';
+      }
+    },
+
+    lockTlvPreviewTooltip() {
+      if (!this.writePrependLockTlv) return '';
+      if (this.writeLockTlvMode === 'auto') {
+        return 'Auto mode selects the official NFC Forum / NXP 5-byte Lock Control TLV matching the detected target chip silicon.';
+      }
+      try {
+        const opts = this.resolveWriteLockTlvOptions();
+        const bytes = parseCustomLockControlTlv(opts.lockTlvHex);
+        const dec = decodeControlTlvValue(0x01, bytes.slice(2));
+        if (!dec) return `Explicit Lock Control TLV: ${opts.lockTlvHex}`;
+        return `Explicit Lock Control TLV (${opts.lockTlvHex}): dynamic lock bits at byte ${dec.byteAddr} (Page ${dec.page} + ${dec.pageByteOffset}), ${dec.count} lock bits, ${dec.bytesPerLockBit} bytes per lock bit (${dec.spanBytes}B lock span), PageControl PagesAddr step = ${dec.bytesPerPage}B.`;
+      } catch (e) {
+        return e.message;
+      }
+    },
+
     updateNdefSize() {
       try {
         const ndef = encodeRecords(this.writeRecords);
-        const lockPrefix = this.writePrependLockTlv
-          ? getFactoryLockControlTlv(Number(this.targetCapacity) || 504, '')
-          : null;
+        let lockPrefix = null;
+        if (this.writePrependLockTlv) {
+          if (this.writeLockTlvMode === 'auto') {
+            lockPrefix = getFactoryLockControlTlv(Number(this.targetCapacity) || 504, '');
+          } else {
+            try {
+              const opts = this.resolveWriteLockTlvOptions();
+              lockPrefix = getFactoryLockControlTlv(Number(this.targetCapacity) || 504, opts.lockTlvHex);
+            } catch {
+              lockPrefix = new Uint8Array(5);
+            }
+          }
+        }
         const tlv = wrapNdefTlv(ndef, { prependLockTlv: Boolean(lockPrefix), lockTlvBytes: lockPrefix });
         this.ndefSize = {
           ndef_bytes: ndef.length,
@@ -1484,6 +1608,12 @@ window.pn532App = function () {
       if (this.writeHiddenMode === 'stego' && !this.writeHiddenText) {
         this.notify('Enter hidden payload text for Post-0xFE Stego Vault', 'err'); return;
       }
+      let lockOpts;
+      try {
+        lockOpts = this.resolveWriteLockTlvOptions();
+      } catch (e) {
+        this.notify(e.message, 'err'); return;
+      }
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
@@ -1492,9 +1622,9 @@ window.pn532App = function () {
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
           customKeys: this.customKeys,
           verify: this.writeVerify,
-          prependLockTlv: this.writePrependLockTlv,
-          lockTlvHex: this.writeLockTlvHex,
-          lockTlvSourceChip: this.writeLockTlvSourceChip,
+          prependLockTlv: lockOpts.prependLockTlv,
+          lockTlvHex: lockOpts.lockTlvHex,
+          lockTlvSourceChip: lockOpts.lockTlvSourceChip,
           hiddenMode: this.writeHiddenMode,
           hiddenText: this.writeHiddenText,
           hiddenPassphrase: this.writeHiddenPassphrase,
@@ -1526,6 +1656,14 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.batchWriteRunning = true;
       this.batchWriteCount = 0;
+      let lockOpts;
+      try {
+        lockOpts = this.resolveWriteLockTlvOptions();
+      } catch (e) {
+        this.batchWriteRunning = false;
+        this.notify(e.message, 'err');
+        return;
+      }
       let lastUid = '';
       this.notify('Batch Write active - tap tags one after another', 'info');
       try {
@@ -1540,9 +1678,9 @@ window.pn532App = function () {
               ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
               customKeys: this.customKeys,
               verify: this.writeVerify,
-              prependLockTlv: this.writePrependLockTlv,
-              lockTlvHex: this.writeLockTlvHex,
-              lockTlvSourceChip: this.writeLockTlvSourceChip,
+              prependLockTlv: lockOpts.prependLockTlv,
+              lockTlvHex: lockOpts.lockTlvHex,
+              lockTlvSourceChip: lockOpts.lockTlvSourceChip,
               hiddenMode: this.writeHiddenMode,
               hiddenText: this.writeHiddenText,
               hiddenPassphrase: this.writeHiddenPassphrase,
@@ -1566,11 +1704,20 @@ window.pn532App = function () {
       try { this.profiles = JSON.parse(localStorage.getItem(PROFILES_KEY) || '[]'); } catch { this.profiles = []; }
     },
     saveProfile() {
+      let lockOpts = { prependLockTlv: false, lockTlvHex: '' };
+      try {
+        lockOpts = this.resolveWriteLockTlvOptions();
+      } catch (e) {
+        this.notify(e.message, 'err');
+        return;
+      }
       const name = this.profileName.trim() || `Profile ${this.profiles.length + 1}`;
       this.profiles.unshift({
         name,
         records: JSON.parse(JSON.stringify(this.writeRecords)),
-        prependLockTlv: Boolean(this.writePrependLockTlv),
+        prependLockTlv: Boolean(lockOpts.prependLockTlv),
+        lockTlvMode: lockOpts.prependLockTlv ? this.writeLockTlvMode : 'auto',
+        lockTlvHex: lockOpts.prependLockTlv ? (lockOpts.lockTlvHex || '') : '',
         savedAt: new Date().toLocaleString(),
       });
       localStorage.setItem(PROFILES_KEY, JSON.stringify(this.profiles));
@@ -1579,9 +1726,7 @@ window.pn532App = function () {
     },
     applyProfile(p) {
       this.writeRecords = p.records.map((r) => ({ ...r, _uid: this._recSeq++ }));
-      this.writePrependLockTlv = Boolean(p.prependLockTlv);
-      this.writeLockTlvHex = '';
-      this.writeLockTlvSourceChip = '';
+      this._syncLockTlvStateFromSource(Boolean(p.prependLockTlv), p.lockTlvHex || '', '', p.lockTlvMode || '');
       this.updateNdefSize();
       this.notify(`Loaded profile "${p.name}"`, 'info');
     },
@@ -2963,7 +3108,25 @@ window.pn532App = function () {
         this.downloadBlob(enc.bytes, `bambu-spool-${slug}.bin`, 'application/octet-stream');
       }
     },
-    saveTemplate() { this.downloadBlob(JSON.stringify(this.writeRecords, null, 2), 'ndef-layout.json', 'application/json'); },
+    saveTemplate() {
+      if (this.writePrependLockTlv) {
+        try {
+          const lockOpts = this.resolveWriteLockTlvOptions();
+          const payload = {
+            records: this.writeRecords,
+            prependLockTlv: true,
+            lockTlvMode: this.writeLockTlvMode,
+            lockTlvHex: lockOpts.lockTlvHex || '',
+          };
+          this.downloadBlob(JSON.stringify(payload, null, 2), 'ndef-layout.json', 'application/json');
+          return;
+        } catch (e) {
+          this.notify(e.message, 'err');
+          return;
+        }
+      }
+      this.downloadBlob(JSON.stringify(this.writeRecords, null, 2), 'ndef-layout.json', 'application/json');
+    },
     loadTemplate(ev) {
       const f = ev.target.files[0];
       if (!f) return;
@@ -2975,22 +3138,22 @@ window.pn532App = function () {
           let hasLockTlv = false;
           let lockHex = '';
           let lockChip = '';
+          let savedMode = '';
           if (Array.isArray(parsed)) {
             recs = parsed;
           } else if (parsed && typeof parsed === 'object') {
             if (Array.isArray(parsed.records) || parsed.ndef_hex || parsed.pages || parsed.sectors || parsed.format === 'field532-sealed-evidence-v1') {
               const tag = importTagJson(parsed);
               recs = tag.records || [];
-              hasLockTlv = Boolean(tag.tlv_layout && tag.tlv_layout.has_lock_control);
-              lockHex = hasLockTlv ? (tag.tlv_layout.lock_control_hex || '') : '';
-              lockChip = hasLockTlv ? (tag.chip || '') : '';
+              hasLockTlv = Boolean(tag.tlv_layout && tag.tlv_layout.has_lock_control) || Boolean(parsed.prependLockTlv);
+              lockHex = parsed.lockTlvHex || (tag.tlv_layout && tag.tlv_layout.lock_control_hex) || '';
+              lockChip = parsed.chip ? (tag.chip || '') : '';
+              savedMode = parsed.lockTlvMode || '';
             }
           }
           if (!Array.isArray(recs)) throw new Error('Invalid JSON file');
           this.writeRecords = recs.map((r) => ({ ...r, _uid: this._recSeq++ }));
-          this.writePrependLockTlv = hasLockTlv || Boolean(parsed && parsed.prependLockTlv);
-          this.writeLockTlvHex = lockHex;
-          this.writeLockTlvSourceChip = lockChip;
+          this._syncLockTlvStateFromSource(hasLockTlv, lockHex, lockChip, savedMode);
           this.updateNdefSize();
           this.notify(`Loaded ${this.writeRecords.length} record(s)`);
         } catch { this.notify('Invalid JSON file', 'err'); }

@@ -1460,8 +1460,9 @@ export class TagManager {
 
     let lockTlvBytes = null;
     if (prependLockTlv) {
-      const useCustom = lockTlvHex && (!lockTlvSourceChip || lockTlvSourceChip === chip);
-      lockTlvBytes = getFactoryLockControlTlv(chip, useCustom ? lockTlvHex : '');
+      const hasExplicitOverride = Boolean(lockTlvHex) && !lockTlvSourceChip;
+      const useSourceMatch = Boolean(lockTlvHex) && Boolean(lockTlvSourceChip) && lockTlvSourceChip === chip;
+      lockTlvBytes = getFactoryLockControlTlv(chip, (hasExplicitOverride || useSourceMatch) ? lockTlvHex : '');
     }
     const lockTlvWrittenBytes = lockTlvBytes ? lockTlvBytes.length : 0;
     let tlv = wrapNdefTlv(ndefBytes, { prependLockTlv: Boolean(lockTlvBytes), lockTlvBytes });
@@ -2298,7 +2299,11 @@ export function importTagJson(text) {
   // 3. Saved Write Profile JSON ({ name, records, prependLockTlv } without tag hardware fields)
   if (!obj.protocol && !obj.chip && !obj.pages && !obj.sectors && !obj.ndef_hex && Array.isArray(obj.records)) {
     const ndef = encodeRecords(obj.records);
-    const tlvBytes = wrapNdefTlv(ndef, { prependLockTlv: Boolean(obj.prependLockTlv), chip: 'NTAG213' });
+    const tlvBytes = wrapNdefTlv(ndef, {
+      prependLockTlv: Boolean(obj.prependLockTlv),
+      chip: 'NTAG213',
+      customLockTlvHex: obj.lockTlvHex || '',
+    });
     const profileTag = {
       protocol: 'NDEF', chip: obj.name ? `NDEF Profile: ${obj.name}` : 'NDEF Record Profile', family: 'ndef',
       profile_name: obj.name || '',

@@ -926,11 +926,23 @@
         </div>
       </div>
 
-      <div class="row" style="margin-top:14px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div class="row" style="margin-top:12px;flex-wrap:wrap;gap:10px;align-items:center">
+        <label class="row" style="font-size:12.5px" title="Prepend a 5-byte NFC Forum / NXP Lock Control TLV (0x01 0x03 <Position> <Size> <PageControl>) at Page 4 before the 0x03 NDEF TLV on Type 2 tags. Off by default to maximize NDEF capacity; enable for embedded readers that hardcode factory +5-byte NDEF page offsets (such as 137B-formatted NTAG213 tags) or exact Page 4 Lock Control headers. Auto-enabled when loading a tag with an existing 0x01 TLV via Edit in Write."><input type="checkbox" x-model="writePrependLockTlv" @change="updateNdefSize()"> Prepend Factory Lock Control TLV (0x01)</label>
+        <select x-show="writePrependLockTlv" x-model="writeLockTlvMode" @change="onLockTlvModeChange()" class="mono" style="width:auto;padding:4px 8px;font-size:12px" title="Select which 5-byte Lock Control TLV (0x01 0x03 <Position> <Size> <PageControl>) to write at Page 4. Auto selects the official NXP factory preset matching the detected target chip silicon; select a specific chip preset or Custom 3-Byte Value to force exact header bytes across clone or cross-chip stickers.">
+          <option value="auto">Auto (match target chip)</option>
+          <template x-for="preset in lockTlvPresets" :key="preset.valueHex">
+            <option :value="preset.valueHex" x-text="preset.label"></option>
+          </template>
+          <option value="custom">Custom 3-Byte Value...</option>
+        </select>
+        <input x-show="writePrependLockTlv && writeLockTlvMode === 'custom'" type="text" x-model="writeLockTlvCustomHex" @input="updateNdefSize()" placeholder="A0 0C 34" class="mono" style="width:128px;padding:4px 8px;font-size:12px" title="Enter the 3 Lock Control TLV value bytes (<Position> <Size> <PageControl>, e.g. A0 0C 34 or A0 10 44) or the full 5-byte TLV starting with 01 03 (e.g. 01 03 A0 10 44).">
+        <span x-show="writePrependLockTlv && writeLockTlvMode !== 'auto'" class="badge badge-dim mono" style="font-size:11px" x-text="lockTlvPreviewSummary()" :title="lockTlvPreviewTooltip()"></span>
+      </div>
+
+      <div class="row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap;gap:8px">
         <div class="row" style="flex-wrap:wrap;gap:10px">
           <input type="text" x-model="writePassword" placeholder="Optional PWD (8 hex)" style="width:165px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password if writing to a password-protected tag.">
           <label class="row" style="font-size:12.5px" title="Read back written pages after programming and verify every byte matches the intended NDEF payload."><input type="checkbox" x-model="writeVerify"> Verify read-back</label>
-          <label class="row" style="font-size:12.5px" title="Prepend the 5-byte NFC Forum / NXP factory Lock Control TLV (0x01 0x03 ...) at Page 4 before the 0x03 NDEF TLV on Type 2 tags with dynamic lock bytes (NTAG203/212/213/215/216, Ultralight EV1 128B, Ultralight C). Off by default to maximize NDEF capacity; enable for embedded readers that hardcode factory +5-byte NDEF page offsets (such as 137B-formatted NTAG213 tags). Auto-enabled when loading a tag with an existing 0x01 TLV via Edit in Write."><input type="checkbox" x-model="writePrependLockTlv" @change="updateNdefSize()"> Prepend Factory Lock Control TLV (0x01)</label>
         </div>
         <div class="row">
           <button class="btn-green" @click="emulateWriteRecords()" :disabled="!connected || !writeRecords.length">Emulate</button>
