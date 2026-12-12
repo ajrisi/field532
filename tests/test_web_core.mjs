@@ -8,7 +8,7 @@ import { parseHex, fmtHex, equalBytes } from '../js/constants.js';
 import { PN532Driver, PN532Error, buildPn532Frame, parsePn532Frame } from '../js/pn532.js';
 import { MockPN532Transport, MockNTAG215 } from '../js/transports.js';
 import { encodeRecords, decodeRecords, wrapNdefTlv, unwrapNdefTlv, encodeRawNdefMessage, TNF_WELL_KNOWN } from '../js/ndef.js';
-import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, encodeValueBlock, decodeValueBlock, detectHiddenTrailingData, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot, unpackAmiiboBundle, parseType2Header, extractTagCredentials } from '../js/tags.js';
 import { loadAmiiboKeys, encryptAmiibo, decryptAmiibo, verifyAmiibo, rekeyAmiiboUid, deriveNtag215Password, computeBcc, parseDecryptedAmiibo, AMIIBO_APP_NAMES } from '../js/amiibo_crypto.js';
 import { createKeyVault, registerKeyProvider, getKeyProviders, KEY_VAULT_STORAGE_KEY } from '../js/key_vault.js';
 import { deriveBambuKeys, encodeBambuTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, detectFilamentTag } from '../js/filament_tags.js';
@@ -4601,5 +4601,52 @@ describe('Suite 25: 3D Printer Filament Spool NFC/RFID Codec (Read & Write)', ()
     assert.equal(describeMifareBlockRole(bambuTag, 1, 5, false), 'RGBA/Weight');
     assert.equal(describeMifareBlockRole(bambuTag, 10, 40, false), 'RSA-2048');
     assert.equal(describeMifareBlockRole(bambuTag, 0, 3, true), 'HKDF Keys');
+  });
+});
+
+describe('Suite 30: Lazy Multi-Tag Bundle Indexing & Key Vault Tag Switching', () => {
+  it('indexes multi-tag binary bundles in O(N) header time, decodes slots lazily, and clears Key Vault state across non-matching tags', () => {
+    const slots = [];
+    for (let i = 0; i < 64; i++) {
+      const uid = new Uint8Array([0x04, 0x20, i & 0xFF, 0x10, 0x20, 0x30, (i * 3) & 0xFF]);
+      const { bcc0, bcc1 } = computeBcc(uid);
+      const s = new Uint8Array(572);
+      s.set([uid[0], uid[1], uid[2], bcc0, uid[3], uid[4], uid[5], uid[6]], 0);
+      s.set([bcc1, 0x48, 0x0F, 0xE0, 0xF1, 0x10, 0xFF, 0xEE], 8);
+      s.set([0x01, i & 0xFF, 0x00, 0x00], 21 * 4);
+      s.set([0x00, i & 0xFF, i % 2 === 0 ? 0x09 : 0x0C, 0x02], 22 * 4);
+      s.fill(0xFF, 540, 572);
+      slots.push(s);
+    }
+    const bundle = concatBytes(...slots);
+    const summary = summarizeMultiTagBundle(bundle, 'test64.bin');
+    assert.equal(summary.slotCount, 64);
+    assert.equal(summary.slotSize, 572);
+    assert.equal(summary.slots[0].series_name, 'The Legend of Zelda');
+    assert.equal(summary.slots[1].series_name, 'Kirby');
+    const tag7 = importBundleSlot(bundle, 7, 'test64.bin');
+    assert.equal(tag7.bundle_source.slot_index, 7);
+    assert.equal(tag7.uid_compact, summary.slots[7].uid_compact);
+    assert.equal(tag7.proprietary_tag.amiibo.series_name, 'Kirby');
+    assert.throws(() => importBundleSlot(bundle, 64, 'test64.bin'), RangeError);
+
+    // Verify Key Vault auto-applies on Amiibo and returns null when switching to a filament NTAG215
+    const synthKey = new Uint8Array(160);
+    for (let i = 0; i < 16; i++) { synthKey[i] = 0x21 + i; synthKey[80 + i] = 0xA1 + i; }
+    synthKey.set(new TextEncoder().encode('unfixed infos'), 0x10);
+    synthKey[0x1F] = 14;
+    synthKey.set(new TextEncoder().encode('locked secret'), 80 + 0x10);
+    synthKey[80 + 0x1F] = 16;
+    for (let i = 0; i < 32; i++) { synthKey[0x30 + i] = (i * 5 + 9) & 0xFF; synthKey[80 + 0x30 + i] = (i * 13 + 7) & 0xFF; }
+    const kv = createKeyVault({ storage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+    kv.importKeyFile(synthKey, 'key_retail.bin');
+    const osRec = encodeOpenSpoolNdefRecord({ brand: 'Polymaker', material: 'PLA', color_hex: '#112233', min_temp_c: 200, max_temp_c: 220 });
+    const osNtag = new Uint8Array(540);
+    osNtag.set([0x04, 0x11, 0x22, 0x88 ^ 0x04 ^ 0x11 ^ 0x22, 0x33, 0x44, 0x55, 0x66, 0x33 ^ 0x44 ^ 0x55 ^ 0x66, 0x48, 0x00, 0x00, 0xE1, 0x10, 0x3E, 0x00], 0);
+    osNtag.set(wrapNdefTlv(encodeRecords([osRec])), 16);
+    const osTag = importRawBinary(osNtag, 'openspool_pla.bin');
+    assert.equal(kv.applyToTag(osTag), null);
+    assert.equal(osTag.proprietary_tag, null);
+    assert.equal(osTag.filament_tag.format, 'openspool');
   });
 });

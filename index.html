@@ -96,15 +96,15 @@
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:185px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x PWD_AUTH password for reading password-protected Type 2 tags.">
           <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Keys panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
-          <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || tagDiff" :disabled="busy" title="Clear the current tag scan and reset the Read page back to empty for a fresh card.">Clear</button>
-          <label class="btn btn-sm btn-accent-outline" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), raw .bin/.mfd/.dmp/.dump binary dump, or .ndef file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
+          <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || importedBundle || tagDiff" :disabled="busy" title="Clear the current tag scan or loaded bundle and reset the Read page back to empty for a fresh card.">Clear</button>
+          <label class="btn btn-sm btn-accent-outline" style="margin:0" title="Import any Field532 .json, Flipper Zero .nfc (Type 2 / MIFARE Classic / Type 4), single or multi-tag .bin/.mfd/.dmp/.dump binary dump, .ndef file, or decryption key file.">Import Tag<input type="file" accept=".json,.nfc,.bin,.mfd,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
           <button class="btn-primary" @click="readTag()" :disabled="!connected || busy" title="Poll for up to 8 seconds for any NFC tag, MIFARE Classic, DESFire, EMV, FeliCa, or security smartcard.">
             <span x-text="busy ? 'Waiting / Scanning…' : 'Tap &amp; Read Tag'">Tap &amp; Read Tag</span>
           </button>
         </div>
       </h3>
 
-      <template x-if="!lastTag && !multiTargets.length">
+      <template x-if="!lastTag && !multiTargets.length && !importedBundle">
         <div class="muted" style="padding:28px 0;text-align:center">
           <span x-show="!connected">Connect your PN532 (or switch to <b>Simulator Mode</b> to try it immediately), tap a tag, and click <b>Tap &amp; Read Tag</b>.</span>
           <span x-show="connected && busy" style="color:var(--accent);font-weight:600">◉ Waiting for tag - hold an NFC tag or card against the PN532 reader…</span>
@@ -112,6 +112,31 @@
           <span x-show="connected && !busy && !autoRead">PN532 connected and ready - place a tag on the reader and click <b>Tap &amp; Read Tag</b> (or enable <b>Auto-Scan</b>).</span>
         </div>
       </template>
+
+      <!-- Multi-Tag Binary Bundle Browser (lazy on-demand slot decoding for multi-tag .bin archives) -->
+      <div class="kv" x-show="importedBundle" style="display:none;margin-bottom:12px;border-left:3px solid var(--purple)">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <div class="kv-label" style="margin:0">
+            <span class="tip-label" title="Concatenated multi-tag binary archive loaded offline. Slot headers are indexed immediately and individual slots decode on demand as you browse.">Multi-Tag Binary Bundle:</span>
+            <span class="mono" style="color:var(--text);margin-left:4px" x-text="importedBundle ? importedBundle.filename : ''"></span>
+            <span class="pill pill-purple" style="margin-left:6px" title="Active slot position, total slots in this archive, and raw byte stride per tag slot." x-text="importedBundle ? ('Slot ' + (importedBundle.activeSlot + 1) + ' of ' + importedBundle.slotCount + ' (' + importedBundle.slotSize + 'B each)') : ''"></span>
+          </div>
+          <div class="row" style="gap:6px">
+            <button type="button" class="btn-sm" @click="stepBundleSlot(-1)" :disabled="!filteredBundleSlots().length" title="Load the previous tag slot in the current bundle view (wraps around).">Prev</button>
+            <button type="button" class="btn-sm" @click="stepBundleSlot(1)" :disabled="!filteredBundleSlots().length" title="Load the next tag slot in the current bundle view (wraps around).">Next</button>
+            <button type="button" class="btn-sm btn-blue" @click="exportCurrentBundleSlot()" title="Download the standalone raw binary slice (.bin) for the currently selected slot.">Export Slot .bin</button>
+          </div>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input type="text" x-model="bundleSearch" placeholder="Filter slots by series, UID, character ID, or machine..." style="width:270px" title="Filter the bundle slot dropdown by Amiibo series name, character hex ID, vehicle/machine name, figure type, or 7-byte UID.">
+          <select style="flex:1;min-width:240px" class="mono" :value="importedBundle ? importedBundle.activeSlot : 0" @change="selectBundleSlot($event.target.value)" title="Select any tag slot in the multi-tag bundle to decode, verify/decrypt with saved Decryption Keys, and inspect in Memory Explorer.">
+            <template x-for="s in filteredBundleSlots()" :key="s.index">
+              <option :value="s.index" :selected="importedBundle && s.index === importedBundle.activeSlot" x-text="s.label"></option>
+            </template>
+          </select>
+          <span class="muted mono" style="font-size:11.5px" x-show="bundleSearch.trim()" title="Number of slots matching the active filter query." x-text="filteredBundleSlots().length + ' match(es)'"></span>
+        </div>
+      </div>
 
       <template x-if="lastTag">
         <div>
@@ -166,7 +191,7 @@
       </template>
 
       <!-- Multi-Tag Anti-Collision Results (auto-shown when 2+ tags detected, or whenever Multi-Tag (2) is clicked) -->
-      <div class="kv" :class="multiTargets.length > 1 ? 'multi-tag-warn' : ''" style="margin-top:12px" x-show="multiTargets.length > 0">
+      <div class="kv" :class="multiTargets.length > 1 ? 'multi-tag-warn' : ''" style="display:none;margin-top:12px" x-show="multiTargets.length > 0">
         <div class="kv-label" x-text="multiTargets.length > 1 ? ('Multiple Tags Detected on Coil (' + multiTargets.length + ' targets - click a tag below to read & display it)') : ('Multi-Tag Anti-Collision Scan (' + multiTargets.length + ' ISO 14443-A target - click to read)')"></div>
         <template x-for="mt in multiTargets" :key="mt.uid_compact || mt.tg">
           <button type="button" class="multi-tag-row mono" :class="(lastTag && lastTag.uid_compact === mt.uid_compact) ? 'active' : ''" @click="readMultiTarget(mt)" :disabled="!connected || busy" :title="'Click to select and read Tg #' + mt.tg + ' (UID ' + mt.uid + ')'">
@@ -178,7 +203,7 @@
     </div>
 
     <!-- MIFARE Classic 1K / 4K Sector & Directory Inspector Card -->
-    <div class="card" x-show="lastTag && lastTag.mifare">
+    <div class="card" x-show="lastTag && lastTag.mifare" style="display:none">
       <h3>
         <span>MIFARE Classic Sector &amp; Directory Inspector</span>
         <span class="pill pill-blue" x-text="lastTag && lastTag.mifare ? lastTag.mifare.summary_text : ''"></span>
@@ -319,7 +344,7 @@
     </div>
 
     <!-- Hidden Post-0xFE Trailing Data / Storage Vault Card -->
-    <div class="card" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected" style="border-color:var(--purple)">
+    <div class="card" x-show="lastTag && lastTag.hidden_data && lastTag.hidden_data.detected" style="display:none;border-color:var(--purple)">
       <h3>
         <span>Hidden Post-<code>0xFE</code> Trailing Data Detected</span>
         <span class="pill pill-purple" x-text="lastTag && lastTag.hidden_data ? (lastTag.hidden_data.hasCryptoCard ? 'Field532 Hidden Crypto Card (0xF534)' : (lastTag.hidden_data.hasStegoVault ? (lastTag.hidden_data.vaultEncrypted ? 'Field532 AES-128 Vault (0xF532)' : 'Field532 Post-0xFE Vault (Unencrypted 0xF533)') : (lastTag.hidden_data.totalBytes + ' hidden trailing bytes'))) : ''"></span>
@@ -350,7 +375,7 @@
     </div>
 
     <!-- Cryptographic & Security Smartcard Card (FIDO2 / OpenPGP / PIV / ePassport) -->
-    <div class="card" x-show="lastTag && lastTag.security_card">
+    <div class="card" x-show="lastTag && lastTag.security_card" style="display:none">
       <h3>
         <span>Cryptographic &amp; Security Smartcard Inspector (Read-Only)</span>
         <span class="pill pill-blue">ISO 7816-4</span>
@@ -406,7 +431,7 @@
     </div>
 
     <!-- DESFire / NTAG 424 DNA Inspector Card -->
-    <div class="card" x-show="lastTag && lastTag.desfire">
+    <div class="card" x-show="lastTag && lastTag.desfire" style="display:none">
       <h3>
         <span>MIFARE DESFire / NTAG 424 DNA Inspector</span>
         <span class="pill pill-purple" x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
@@ -455,7 +480,7 @@
     </div>
 
     <!-- Contactless EMV / Smart Card Applications Card -->
-    <div class="card" x-show="lastTag && lastTag.emv">
+    <div class="card" x-show="lastTag && lastTag.emv" style="display:none">
       <h3>
         <span>Contactless EMV / Smart Card (PPSE)</span>
         <span class="pill pill-blue" x-text="lastTag && lastTag.emv ? (lastTag.emv.apps.length + ' application(s)') : ''"></span>
@@ -476,7 +501,7 @@
     </div>
 
     <!-- FeliCa System Codes & Custom Service Inspector Card -->
-    <div class="card" x-show="lastTag && lastTag.protocol && lastTag.protocol.startsWith('FeliCa')">
+    <div class="card" x-show="lastTag && lastTag.protocol && lastTag.protocol.startsWith('FeliCa')" style="display:none">
       <h3>FeliCa System Codes &amp; Custom Service Inspector</h3>
       <div class="row" style="margin-bottom:10px">
         <button class="btn-sm btn-blue" @click="scanFeliCaSystems()" :disabled="!connected || busy" title="Send FeliCa RequestSystemCode (0x0C) to list all system codes on the card.">Scan System Codes (0x0C)</button>
@@ -516,7 +541,7 @@
     </div>
 
     <!-- Gaming & Proprietary Binary Tag Inspector (Air-Gapped Structural & Entropy Analysis) -->
-    <div class="card" x-show="lastTag && lastTag.proprietary_tag" style="border-color:var(--purple)">
+    <div class="card" x-show="lastTag && lastTag.proprietary_tag" style="display:none;border-color:var(--purple)">
       <h3>
         <span x-text="lastTag && lastTag.proprietary_tag ? ((lastTag.proprietary_tag.is_gaming ? 'Gaming Tag Analysis: ' : 'Non-NDEF Binary Analysis: ') + lastTag.proprietary_tag.platform) : ''"></span>
         <span class="pill pill-purple" x-text="lastTag && lastTag.proprietary_tag ? ('Confidence: ' + lastTag.proprietary_tag.confidence) : ''"></span>
@@ -589,7 +614,7 @@
     </div>
 
     <!-- Decoded NDEF Records (Click to Expand) -->
-    <div class="card" x-show="lastTag">
+    <div class="card" x-show="lastTag" style="display:none">
       <h3>
         <span>NDEF Records (<span x-text="lastTag ? lastTag.records.length : 0"></span>) <span class="muted" style="font-size:11.5px;font-weight:500">- click any record to inspect full contents</span></span>
         <span class="mono muted" style="font-size:12px" x-show="lastTag && lastTag.ndef_hex" x-text="lastTag ? (lastTag.used_bytes + 'B NDEF') : ''"></span>
@@ -669,10 +694,11 @@
     </div>
 
     <!-- Memory Explorer -->
-    <div class="card" x-show="lastTag && (lastTag.pages.length || lastTag.sectors.length)">
+    <div class="card" x-show="lastTag && (lastTag.pages.length || lastTag.sectors.length)" style="display:none">
       <h3>
         <span>Memory Explorer <span class="muted" style="font-size:11.5px;font-weight:500">- hover over any page, block, or hex byte to inspect bit-by-bit (click to pin)</span></span>
         <div class="row" style="font-size:11.5px">
+          <button type="button" class="btn-sm" :class="memViewPlaintext ? 'btn-blue' : ''" x-show="lastTag && lastTag.decrypted_data && lastTag.decrypted_data.plain_pages && lastTag.decrypted_data.plain_pages.length" @click="toggleMemViewPlaintext()" title="Toggle Memory Explorer between raw on-tag ciphertext pages and decrypted internal plaintext pages (live page editing is disabled while viewing decrypted pages)." x-text="memViewPlaintext ? 'Viewing Decrypted Plaintext' : 'View Decrypted Pages'"></button>
           <span class="reg-uid">■ UID / Blk 0</span>
           <span class="reg-lock">■ Lock</span>
           <span class="reg-cc">■ CC / MAD</span>
@@ -686,9 +712,9 @@
         <div>
           <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.pages.length">
             <table class="mem-table">
-              <thead><tr><th>Page</th><th>Bytes (Hover / Click)</th><th>ASCII</th><th>Region</th><th></th></tr></thead>
+              <thead><tr><th>Page</th><th>Bytes (Hover / Click)</th><th>ASCII</th><th>Region / Role</th><th></th></tr></thead>
               <tbody>
-                <template x-for="p in (lastTag ? lastTag.pages : [])" :key="p.page">
+                <template x-for="p in displayType2Pages(lastTag)" :key="p.page">
                   <tr :class="'reg-' + p.region" @mouseenter="inspectType2(p.page, null)">
                     <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
                     <td>
@@ -708,9 +734,9 @@
                       </template>
                     </td>
                     <td x-text="p.ascii"></td>
-                    <td x-text="p.region"></td>
+                    <td x-text="type2PageRole(p)"></td>
                     <td>
-                      <template x-if="p.region === 'user' && editPageNum !== p.page">
+                      <template x-if="!memViewPlaintext && p.region === 'user' && editPageNum !== p.page">
                         <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected">Edit</button>
                       </template>
                       <template x-if="editPageNum === p.page">
@@ -739,8 +765,9 @@
                 <table class="mem-table" x-show="s.blocks.length">
                   <template x-for="b in s.blocks" :key="b.block">
                     <tr :class="b.block === 0 ? 'reg-uid' : (b.is_trailer ? 'reg-config' : (s.sector === 0 && lastTag && lastTag.mifare && lastTag.mifare.mad && (b.block === 1 || b.block === 2) ? 'reg-cc' : ''))" @mouseenter="inspectMifare(s.sector, b.block, null)">
-                      <td style="width:76px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)">
+                      <td style="width:118px;cursor:pointer" @click="inspectMifare(s.sector, b.block, null, true)">
                         <span x-text="'Blk ' + String(b.block).padStart(2, '0')"></span>
+                        <span class="pill pill-blue" style="font-size:10px;padding:1px 5px;margin-left:3px" x-show="mifareBlockRole(s, b)" x-text="mifareBlockRole(s, b)" title="Decoded field role for this MIFARE Classic block."></span>
                         <span class="pill pill-purple" style="font-size:10px;padding:1px 5px" x-show="b.value_block" x-text="b.value_block ? ('=' + b.value_block.value) : ''"></span>
                       </td>
                       <td>

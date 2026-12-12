@@ -17,7 +17,7 @@ import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } fro
 import { unlockGen1aMagic } from './ciuhacks.js';
 import { packStegoVault, unpackStegoVault } from './labs_strange.js';
 import { unpackHiddenF532Crypto } from './keypair_lab.js';
-import { classifyProprietaryTag } from './gaming_forensics.js';
+import { classifyProprietaryTag, AMIIBO_FIGURE_TYPES, AMIIBO_SERIES_NAMES, KIRBY_AIR_RIDERS_MACHINES } from './gaming_forensics.js';
 import { deriveBambuKeys, detectFilamentTag } from './filament_tags.js';
 import { deriveNtag215Password } from './amiibo_crypto.js';
 
@@ -738,25 +738,57 @@ export class TagManager {
     }
     if (!targets.length) throw new PN532Error('No NFC tag detected - place a tag on the reader and try again');
 
-    // If caller clicked a specific UID from the Multi-Tag list, select that exact target (even if Tg #1/#2 order flipped)
+    // If caller clicked a specific UID from the Multi-Tag list, select that exact target (never silently read a different UID)
+    const wantedUid = targetUidCompact ? String(targetUidCompact).replace(/\s+/g, '').toUpperCase() : '';
     let t = targets[0];
-    if (targetUidCompact) {
-      const want = String(targetUidCompact).replace(/\s+/g, '').toUpperCase();
-      const match = targets.find((x) => fmtHexCompact(x.uid) === want);
-      if (match) t = match;
+    let alreadyIsolated = false;
+    if (wantedUid) {
+      let match = targets.find((x) => fmtHexCompact(x.uid) === wantedUid);
+      if (!match && (wantedUid.length === 8 || wantedUid.length === 14)) {
+        try {
+          await coldRfReset();
+          const uidBytes = parseHex(wantedUid);
+          const initUid = uidBytes.length === 7
+            ? new Uint8Array([0x88, uidBytes[0], uidBytes[1], uidBytes[2]])
+            : uidBytes.slice(0, 4);
+          const sel = await this.drv.inListPassiveTarget(1, 0x00, initUid, 400);
+          if (sel.length && fmtHexCompact(sel[0].uid) === wantedUid) {
+            match = sel[0];
+            alreadyIsolated = true;
+          }
+        } catch {}
+      }
+      if (!match) {
+        throw new PN532Error(`Target UID ${wantedUid} was not detected on the reader coil`);
+      }
+      t = match;
     }
     // When 2+ ISO 14443-A cards are stacked, MaxTg=2 leaves Tg #1 in HALT (for Type 2 / Classic).
     // Use PN532 native UID-targeted anti-collision (InListPassiveTarget MaxTg=1 with 4B/7B UID prefix)
     // after a 45ms cold RF reset so ONLY the chosen card is active as tg=1 (~23ms on real hardware).
-    if ((targets.length > 1 || targetUidCompact) && (t.protocol || 'ISO14443-A') === 'ISO14443-A' && t.uid && t.uid.length >= 4) {
+    const expectedUid = fmtHexCompact(t.uid);
+    if (!alreadyIsolated && (targets.length > 1 || wantedUid) && (t.protocol || 'ISO14443-A') === 'ISO14443-A' && t.uid && t.uid.length >= 4) {
       try {
         await coldRfReset();
         const initUid = t.uid.length === 7
           ? new Uint8Array([0x88, t.uid[0], t.uid[1], t.uid[2]])
           : t.uid.slice(0, 4);
         const sel = await this.drv.inListPassiveTarget(1, 0x00, initUid, 400);
-        if (sel.length) t = sel[0];
-      } catch {
+        if (sel.length && fmtHexCompact(sel[0].uid) === expectedUid) {
+          t = sel[0];
+        } else {
+          await coldRfReset();
+          const both = await this.drv.inListPassiveTarget(2, 0x00, new Uint8Array(0), 400);
+          const exact = both.find((x) => fmtHexCompact(x.uid) === expectedUid);
+          if (exact) {
+            t = exact;
+            if (t.tg > 1) await this.drv.inSelect(t.tg).catch(() => {});
+          } else if (wantedUid) {
+            throw new PN532Error(`Target UID ${wantedUid} was not detected on the reader coil`);
+          }
+        }
+      } catch (err) {
+        if (err instanceof PN532Error && wantedUid && String(err.message).includes('was not detected')) throw err;
         if (t.tg > 1) await this.drv.inSelect(t.tg).catch(() => {});
       }
     }
@@ -2396,6 +2428,92 @@ export function importRawBinary(bytes, filename = '') {
   attachProprietaryAndFilament(t2Tag);
   t2Tag.credentials = extractTagCredentials(t2Tag);
   return t2Tag;
+}
+
+/**
+ * Build a fast header-only slot index for a concatenated multi-tag binary bundle
+ * (e.g. 5x572B or 947x572B) without per-slot ECDSA verification or full page parsing.
+ */
+export function summarizeMultiTagBundle(bytes, filename = '') {
+  const bundle = detectMultiTagBundle(bytes);
+  if (!bundle) {
+    throw new Error(`File "${filename || '(buffer)'}" is not a recognized multi-tag Amiibo bundle`);
+  }
+  const slots = [];
+  for (let i = 0; i < bundle.slotCount; i++) {
+    const offset = i * bundle.slotSize;
+    const hdrSlice = bytes.subarray(offset, offset + 16);
+    const hdr = parseType2Header(hdrSlice);
+    const uidHex = fmtHex(hdr.uid);
+    const uidCompact = fmtHexCompact(hdr.uid);
+    const isAmiibo = hdrSlice[12] === 0xF1 && hdrSlice[13] === 0x10 && hdrSlice[14] === 0xFF && hdrSlice[15] === 0xEE;
+    const head = bytes.subarray(offset + 84, offset + 88);
+    const tail = bytes.subarray(offset + 88, offset + 92);
+    const amiiboId = isAmiibo ? `${fmtHexCompact(head)}-${fmtHexCompact(tail)}` : '';
+    const seriesId = tail[2];
+    const formatVer = tail[3];
+    const figType = head[3];
+    const charIdHex = `0x${(((head[0] << 8) | head[1]) >>> 0).toString(16).toUpperCase().padStart(4, '0')}`;
+    const seriesName = isAmiibo
+      ? (AMIIBO_SERIES_NAMES[seriesId] || `Series 0x${seriesId.toString(16).toUpperCase().padStart(2, '0')}`)
+      : 'Type 2 Dump';
+    const figureTypeName = isAmiibo
+      ? (AMIIBO_FIGURE_TYPES[figType] || `Type 0x${figType.toString(16).toUpperCase().padStart(2, '0')}`)
+      : '';
+    const machineHex = (isAmiibo && bundle.slotSize >= 2048 && seriesId === 0x1E)
+      ? fmtHexCompact(bytes.subarray(offset + 960, offset + 964))
+      : '';
+    const machineName = machineHex ? (KIRBY_AIR_RIDERS_MACHINES[machineHex] || '') : '';
+    const label = isAmiibo
+      ? `#${i + 1}: ${seriesName}${machineName ? ` (${machineName})` : ''} · ${figureTypeName} · Char ${charIdHex} · UID ${uidCompact || 'Unknown'}`
+      : `#${i + 1}: Type 2 Slot (${bundle.slotSize}B) · UID ${uidCompact || 'Unknown'}`;
+    slots.push({
+      index: i,
+      offset,
+      uid: uidHex,
+      uid_compact: uidCompact,
+      series_id: isAmiibo ? seriesId : null,
+      series_name: seriesName,
+      figure_type_name: figureTypeName,
+      character_id_hex: isAmiibo ? charIdHex : '',
+      format_version: isAmiibo ? formatVer : null,
+      amiibo_id: amiiboId,
+      machine_name: machineName,
+      label,
+    });
+  }
+  return {
+    filename,
+    totalBytes: bytes.length,
+    slotSize: bundle.slotSize,
+    slotCount: bundle.slotCount,
+    slots,
+  };
+}
+
+/**
+ * Decode a single slot from a concatenated multi-tag binary bundle on demand.
+ */
+export function importBundleSlot(bytes, slotIndex, filename = '') {
+  const bundle = detectMultiTagBundle(bytes);
+  if (!bundle) {
+    throw new Error(`File "${filename || '(buffer)'}" is not a recognized multi-tag Amiibo bundle`);
+  }
+  const idx = Number(slotIndex);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= bundle.slotCount) {
+    throw new RangeError(`Bundle slot index ${slotIndex} out of range (0..${bundle.slotCount - 1})`);
+  }
+  const offset = idx * bundle.slotSize;
+  const slice = bytes.slice(offset, offset + bundle.slotSize);
+  const tag = importRawBinary(slice, `${filename}#${idx}`);
+  tag.bundle_source = {
+    file: filename,
+    slot_index: idx,
+    total_slots: bundle.slotCount,
+    slot_size_bytes: bundle.slotSize,
+    byte_offset: offset,
+  };
+  return tag;
 }
 
 /**

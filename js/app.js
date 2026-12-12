@@ -10,14 +10,15 @@ import { InteractionLog } from './logger.js';
 import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
 import { PN532Driver, buildPn532Frame } from './pn532.js';
 import { encodeRecords, wrapNdefTlv } from './ndef.js';
-import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile } from './tags.js';
+import { TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary, exportFlipperNfc, importFlipperNfc, diffTags, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot } from './tags.js';
 import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
 import { FILAMENT_PRESETS, CREALITY_CFS_MATERIALS, detectFilamentTag, encodeOpenSpoolNdefRecord, encodeOpenTag3DNdefRecord, encodeAnycubicAcePages, encodeCrealityCfsBlocks, encodeBambuTag, normalizeHexColor } from './filament_tags.js';
 
 const keyVault = createKeyVault();
+let activeBundleBytes = null;
 import { CardEmulator } from './emulator.js';
 import { ReaderHoneypot, formatHoneypotReport } from './reader_honeypot.js';
-import { describeType2Byte, describeMifareClassicByte } from './memdocs.js';
+import { describeType2Byte, describeMifareClassicByte, describeType2PageRole, describeMifareBlockRole } from './memdocs.js';
 import { renderMarkdown } from './markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS, TNF_DOCS, TAG_FAMILY_DOCS } from './ndefdocs.js';
 import { APDU_PRESETS } from './iso7816.js';
@@ -108,6 +109,9 @@ window.pn532App = function () {
     keyVaultEntries: [],
     showKeyVaultPanel: false,
     showDecryptedPages: false,
+    memViewPlaintext: false,
+    importedBundle: null,
+    bundleSearch: '',
     readStegoPass: '',
     readStegoDecrypted: '',
     multiTargets: [],
@@ -810,10 +814,20 @@ window.pn532App = function () {
     },
 
     _initDefaultInspector(tag) {
-      if (!tag) { this.inspected = null; return; }
+      if (!tag) {
+        this.inspected = null;
+        this._lastInspectedPage = null;
+        this._lastInspectedByte = null;
+        return;
+      }
       if (tag.pages && tag.pages.length) {
-        this.inspected = describeType2Byte(tag, tag.family === 'type1' ? 0 : 3, 0);
+        const defaultPage = tag.family === 'type1' ? 0 : 3;
+        this._lastInspectedPage = defaultPage;
+        this._lastInspectedByte = 0;
+        this.inspected = describeType2Byte(tag, defaultPage, 0, { viewPlaintext: this.memViewPlaintext });
       } else if (tag.sectors && tag.sectors.length) {
+        this._lastInspectedPage = null;
+        this._lastInspectedByte = null;
         const firstAuthed = tag.sectors.find((s) => s.authed && s.blocks && s.blocks.length);
         if (firstAuthed) {
           this.inspected = describeMifareClassicByte(tag, firstAuthed.sector, firstAuthed.blocks[0].block, null);
@@ -821,13 +835,57 @@ window.pn532App = function () {
           this.inspected = null;
         }
       } else {
+        this._lastInspectedPage = null;
+        this._lastInspectedByte = null;
         this.inspected = null;
       }
     },
 
+    _activateReadTag(tag, { multiTargets = [], pauseAutoRead = false, keepBundle = false, autoRevealKeys = true } = {}) {
+      if (pauseAutoRead && this.autoRead) {
+        this.autoRead = false;
+      }
+      if (!keepBundle) {
+        activeBundleBytes = null;
+        this.importedBundle = null;
+        this.bundleSearch = '';
+      }
+      if (tag && !tag.filament_tag) {
+        tag.filament_tag = detectFilamentTag(tag);
+      }
+      this._applyKeyVaultToTag(tag, { autoReveal: autoRevealKeys });
+      this.lastTag = tag;
+      this.multiTargets = Array.isArray(multiTargets) ? multiTargets : [];
+      this.showDecryptedPages = false;
+      this.memViewPlaintext = false;
+      this.readStegoDecrypted = '';
+      this.readStegoPass = '';
+      this.emvPublicResult = null;
+      this.felicaServiceResult = null;
+      this.expandedRecords = {};
+      this.editPageNum = null;
+      this.editPageHex = '';
+      this.tagDiff = null;
+      if (!this.keyScanRunning) {
+        this.keyScanProgress = null;
+        this.keyScanResult = null;
+      }
+      this.inspectPinned = false;
+      this._initDefaultInspector(tag);
+      if (tag && tag.user_bytes) {
+        this.targetCapacity = tag.user_bytes;
+      }
+      return tag;
+    },
+
     clearReadTab() {
+      activeBundleBytes = null;
+      this.importedBundle = null;
+      this.bundleSearch = '';
       this.lastTag = null;
       this.inspected = null;
+      this._lastInspectedPage = null;
+      this._lastInspectedByte = null;
       this.inspectPinned = false;
       this.multiTargets = [];
       this.tagDiff = null;
@@ -844,6 +902,7 @@ window.pn532App = function () {
       }
       this.showKeyVaultPanel = false;
       this.showDecryptedPages = false;
+      this.memViewPlaintext = false;
       tags.lastReadTag = null;
       this.notify('Read page cleared - ready to scan a fresh card', 'info');
     },
@@ -860,17 +919,8 @@ window.pn532App = function () {
           timeoutMs: silent ? 1500 : 8000,
           resetRf: !silent,
         });
-        this._applyKeyVaultToTag(tag);
-        this.lastTag = tag;
-        this.showDecryptedPages = false;
-        this.multiTargets = (tag.co_detected_targets && tag.co_detected_targets.length > 1) ? tag.co_detected_targets : [];
-        this.readStegoDecrypted = '';
-        this.emvPublicResult = null;
-        this.felicaServiceResult = null;
-        this.expandedRecords = {};
-        this.inspectPinned = false;
-        this._initDefaultInspector(tag);
-        if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
+        const nextMulti = (tag.co_detected_targets && tag.co_detected_targets.length > 1) ? tag.co_detected_targets : [];
+        this._activateReadTag(tag, { multiTargets: nextMulti });
         if (!silent) {
           const extra = tag.mifare
             ? `${tag.mifare.unlocked_sectors}/${tag.mifare.total_sectors} sectors unlocked, ${tag.records.length} record${tag.records.length === 1 ? '' : 's'}`
@@ -952,7 +1002,39 @@ window.pn532App = function () {
       if (!this.lastTag) return;
       if (this.inspectPinned && !forcePin) return;
       if (forcePin) this.inspectPinned = true;
-      this.inspected = describeType2Byte(this.lastTag, pageNum, byteIdx);
+      this._lastInspectedPage = pageNum;
+      this._lastInspectedByte = byteIdx;
+      this.inspected = describeType2Byte(this.lastTag, pageNum, byteIdx, { viewPlaintext: this.memViewPlaintext });
+    },
+
+    toggleMemViewPlaintext() {
+      this.memViewPlaintext = !this.memViewPlaintext;
+      this.editPageNum = null;
+      if (this.lastTag && this.lastTag.pages && this.lastTag.pages.length) {
+        const pg = typeof this._lastInspectedPage === 'number'
+          ? this._lastInspectedPage
+          : (this.lastTag.family === 'type1' ? 0 : 3);
+        const bi = this._lastInspectedByte !== undefined ? this._lastInspectedByte : 0;
+        this.inspected = describeType2Byte(this.lastTag, pg, bi, { viewPlaintext: this.memViewPlaintext });
+      }
+    },
+
+    displayType2Pages(tag) {
+      if (!tag || !Array.isArray(tag.pages)) return [];
+      if (this.memViewPlaintext && tag.decrypted_data && Array.isArray(tag.decrypted_data.plain_pages) && tag.decrypted_data.plain_pages.length === tag.pages.length) {
+        return tag.decrypted_data.plain_pages;
+      }
+      return tag.pages;
+    },
+
+    type2PageRole(p) {
+      if (!this.lastTag || !p) return '';
+      return describeType2PageRole(this.lastTag, p.page, p.region);
+    },
+
+    mifareBlockRole(s, b) {
+      if (!this.lastTag || !s || !b) return '';
+      return describeMifareBlockRole(this.lastTag, s.sector, b.block, Boolean(b.is_trailer));
     },
 
     inspectMifare(secNum, blkNum, byteIdx = null, forcePin = false) {
@@ -1050,12 +1132,7 @@ window.pn532App = function () {
                   });
                   if (t) {
                     failedPresentKey = '';
-                    this._applyKeyVaultToTag(t);
-                    this.lastTag = t;
-                    this.showDecryptedPages = false;
-                    this.multiTargets = coTargets.length > 1 ? coTargets : [];
-                    this.inspectPinned = false;
-                    this._initDefaultInspector(t);
+                    this._activateReadTag(t, { multiTargets: coTargets.length > 1 ? coTargets : [] });
                     const multiNote = this.multiTargets.length > 1 ? ` · ${this.multiTargets.length} tags on coil!` : '';
                     this.notify(`Auto-read ${t.chip} (${t.uid}${multiNote})`, 'info');
                   } else {
@@ -1787,6 +1864,7 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
+        const prevMulti = this.multiTargets.length > 1 ? [...this.multiTargets] : [];
         const tag = await tags.readTag({
           passwordHex: this.readPassword,
           ulcKeyHex: this.ulcForm.activeForReadWrite ? this.ulcForm.keyHex : '',
@@ -1795,18 +1873,13 @@ window.pn532App = function () {
           resetRf: true,
           targetUidCompact: mt.uid_compact,
         });
-        this.lastTag = tag;
-        if (tag.co_detected_targets && tag.co_detected_targets.length > 1) {
-          this.multiTargets = tag.co_detected_targets;
-        }
-        this.readStegoDecrypted = '';
-        this.emvPublicResult = null;
-        this.felicaServiceResult = null;
-        this.expandedRecords = {};
-        this.inspectPinned = false;
-        this._initDefaultInspector(tag);
-        if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
-        this.notify(`Viewing ${tag.chip} (UID ${tag.uid})`);
+        const nextMulti = (tag.co_detected_targets && tag.co_detected_targets.length > 1)
+          ? tag.co_detected_targets
+          : prevMulti;
+        this._activateReadTag(tag, { multiTargets: nextMulti });
+        const propNote = tag.filament_tag ? ` · ${tag.filament_tag.format_label}` : (tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '');
+        const decNote = tag.decrypted_data && tag.decrypted_data.verified === true ? ' · Decrypted' : '';
+        this.notify(`Viewing ${tag.chip} (UID ${tag.uid}${propNote}${decNote})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally {
         if (this._autoReadActive && this.connected) {
@@ -1966,9 +2039,10 @@ window.pn532App = function () {
       this.busy = true;
       try {
         const raw1k = await readGen1aBackdoorDump(driver);
-        this.lastTag = importRawBinary(raw1k, 'gen1a-backdoor.mfd');
+        const dumped = importRawBinary(raw1k, 'gen1a-backdoor.mfd');
+        this._activateReadTag(dumped, { pauseAutoRead: true });
         this.tab = 'read';
-        this.notify(`Dumped 64 blocks via Gen1a backdoor (UID=${this.lastTag.uid})`);
+        this.notify(`Dumped 64 blocks via Gen1a backdoor (UID=${dumped.uid})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -2142,7 +2216,8 @@ window.pn532App = function () {
     // --- Forensic Case Workspace, Badge Fleet, Sealed Bundles, Air-Gap & Zeroize ---
     addCurrentTagToFleet() {
       if (!this.lastTag) { this.notify('Scan a tag first before adding to Case Fleet', 'err'); return; }
-      const label = `Card #${this.caseFleet.length + 1} (${this.lastTag.chip})`;
+      const slotSuffix = this.lastTag.bundle_source ? ` · Slot #${this.lastTag.bundle_source.slot_index + 1}` : '';
+      const label = `Card #${this.caseFleet.length + 1} (${this.lastTag.chip}${slotSuffix})`;
       this.caseFleet.push({
         id: Date.now() + Math.random(),
         label,
@@ -2160,11 +2235,7 @@ window.pn532App = function () {
       const item = this.caseFleet[idx];
       if (!item || !item.tag) return;
       const cloned = JSON.parse(JSON.stringify(item.tag));
-      this._applyKeyVaultToTag(cloned);
-      this.lastTag = cloned;
-      this.showDecryptedPages = false;
-      this.inspectPinned = false;
-      this._initDefaultInspector(this.lastTag);
+      this._activateReadTag(cloned, { pauseAutoRead: true });
       this.tab = 'read';
       this.notify(`Loaded ${item.label} into Read tab`, 'info');
     },
@@ -2210,9 +2281,13 @@ window.pn532App = function () {
         try { localStorage.removeItem(k); } catch {}
       }
       keyVault.clear();
+      activeBundleBytes = null;
+      this.importedBundle = null;
+      this.bundleSearch = '';
       this.keyVaultEntries = [];
       this.showKeyVaultPanel = false;
       this.showDecryptedPages = false;
+      this.memViewPlaintext = false;
       this.customKeys = [];
       this.profiles = [];
       this.keyScanCustomKeys = [];
@@ -2500,19 +2575,7 @@ window.pn532App = function () {
       const finish = (tag) => {
         // Pause Auto-Scan so a virtual Simulator tag or tag resting on the coil
         // does not immediately overwrite the imported dump 120ms later!
-        if (this.autoRead) this.autoRead = false;
-        this.multiTargets = [];
-        this.tagDiff = null;
-        this._applyKeyVaultToTag(tag);
-        this.lastTag = tag;
-        this.showDecryptedPages = false;
-        this.readStegoDecrypted = '';
-        this.emvPublicResult = null;
-        this.felicaServiceResult = null;
-        this.expandedRecords = {};
-        this.inspectPinned = false;
-        this._initDefaultInspector(tag);
-        if (tag.user_bytes) this.targetCapacity = tag.user_bytes;
+        this._activateReadTag(tag, { pauseAutoRead: true });
         const propNote = tag.filament_tag ? ` · ${tag.filament_tag.format_label}` : (tag.proprietary_tag ? ` · ${tag.proprietary_tag.platform}` : '');
         const decNote = tag.decrypted_data && tag.decrypted_data.verified === true ? ' · Decrypted' : '';
         this.notify(`Imported ${f.name} (${tag.chip}${propNote}${decNote}, ${tag.records.length} record(s))`);
@@ -2526,10 +2589,24 @@ window.pn532App = function () {
               const entry = keyVault.importKeyFile(rawBytes, f.name);
               this.keyVaultEntries = keyVault.listEntries();
               this.showKeyVaultPanel = true;
-              if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+              if (this.lastTag) {
+                this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+                this._initDefaultInspector(this.lastTag);
+              }
               this.notify(entry.complete
                 ? `Loaded key file ${f.name} into Decryption Keys (auto-applied to matching tags)`
                 : (entry.warnings[0] || `Loaded partial key file ${f.name} into Decryption Keys`), entry.complete ? 'ok' : 'info');
+              return;
+            }
+            if (detectMultiTagBundle(rawBytes)) {
+              const summary = summarizeMultiTagBundle(rawBytes, f.name);
+              activeBundleBytes = rawBytes;
+              this.importedBundle = { ...summary, activeSlot: 0 };
+              this.bundleSearch = '';
+              const firstTag = importBundleSlot(rawBytes, 0, f.name);
+              this._activateReadTag(firstTag, { pauseAutoRead: true, keepBundle: true });
+              const decNote = firstTag.decrypted_data && firstTag.decrypted_data.verified === true ? ' · Decrypted' : '';
+              this.notify(`Loaded multi-tag bundle ${f.name} (${summary.slotCount} x ${summary.slotSize}B slots) - viewing slot 1/${summary.slotCount}${decNote}`);
               return;
             }
             finish(importRawBinary(rawBytes, f.name));
@@ -2551,6 +2628,48 @@ window.pn532App = function () {
         rd.readAsText(f);
       }
       ev.target.value = '';
+    },
+    filteredBundleSlots() {
+      if (!this.importedBundle || !Array.isArray(this.importedBundle.slots)) return [];
+      const q = (this.bundleSearch || '').trim().toLowerCase();
+      if (!q) return this.importedBundle.slots;
+      return this.importedBundle.slots.filter((s) =>
+        s.label.toLowerCase().includes(q)
+        || (s.amiibo_id && s.amiibo_id.toLowerCase().includes(q))
+      );
+    },
+    selectBundleSlot(slotIdx) {
+      if (!this.importedBundle || !activeBundleBytes) return;
+      const idx = Number(slotIdx);
+      if (!Number.isInteger(idx) || idx < 0 || idx >= this.importedBundle.slotCount) return;
+      try {
+        const tag = importBundleSlot(activeBundleBytes, idx, this.importedBundle.filename);
+        this.importedBundle.activeSlot = idx;
+        this._activateReadTag(tag, { pauseAutoRead: true, keepBundle: true });
+      } catch (e) {
+        this.notify(e.message, 'err');
+      }
+    },
+    stepBundleSlot(delta) {
+      if (!this.importedBundle || !activeBundleBytes) return;
+      const list = this.filteredBundleSlots();
+      if (!list.length) return;
+      const curPos = list.findIndex((s) => s.index === this.importedBundle.activeSlot);
+      const nextPos = curPos === -1
+        ? (delta >= 0 ? 0 : list.length - 1)
+        : (curPos + delta + list.length) % list.length;
+      this.selectBundleSlot(list[nextPos].index);
+    },
+    exportCurrentBundleSlot() {
+      if (!this.importedBundle || !activeBundleBytes) return;
+      const idx = this.importedBundle.activeSlot;
+      const off = idx * this.importedBundle.slotSize;
+      const slice = activeBundleBytes.slice(off, off + this.importedBundle.slotSize);
+      const base = (this.importedBundle.filename || 'bundle').replace(/\.[^.]+$/, '');
+      const uidPart = (this.lastTag && this.lastTag.uid_compact) ? `-${this.lastTag.uid_compact}` : '';
+      const outName = `${base}-slot-${String(idx + 1).padStart(3, '0')}${uidPart}.bin`;
+      this.downloadBlob(slice, outName, 'application/octet-stream');
+      this.notify(`Exported slot ${idx + 1}/${this.importedBundle.slotCount} (${slice.length}B) as ${outName}`);
     },
     _applyKeyVaultToTag(tag, { autoReveal = true } = {}) {
       if (!tag) {
@@ -2582,6 +2701,7 @@ window.pn532App = function () {
       if (loadedCount > 0) {
         if (this.lastTag) {
           this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+          this._initDefaultInspector(this.lastTag);
         }
         if (lastEntry && !lastEntry.complete && lastEntry.warnings.length) {
           this.notify(lastEntry.warnings[0], 'info');
@@ -2596,16 +2716,24 @@ window.pn532App = function () {
     removeKeyVaultEntry(id) {
       if (keyVault.removeEntry(id)) {
         this.keyVaultEntries = keyVault.listEntries();
-        if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
         this.showDecryptedPages = false;
+        this.memViewPlaintext = false;
+        if (this.lastTag) {
+          this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+          this._initDefaultInspector(this.lastTag);
+        }
         this.notify('Removed key from Decryption Keys', 'info');
       }
     },
     clearKeyVault() {
       keyVault.clear();
       this.keyVaultEntries = [];
-      if (this.lastTag) this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
       this.showDecryptedPages = false;
+      this.memViewPlaintext = false;
+      if (this.lastTag) {
+        this._applyKeyVaultToTag(this.lastTag, { autoReveal: false });
+        this._initDefaultInspector(this.lastTag);
+      }
       this.notify('Cleared all keys from Decryption Keys', 'info');
     },
     downloadDecryptedBinary() {
@@ -4305,7 +4433,7 @@ window.pn532App = function () {
                   preselectedTargets: [t],
                 });
                 if (fullTag) {
-                  this.lastTag = fullTag;
+                  this._activateReadTag(fullTag);
                   lastPresentUid = uidCompact;
                   lastFiredByUid.set(uidCompact, Date.now());
                   this.hooks.watchState = 'triggered';
