@@ -9310,3 +9310,702 @@ describe('Suite 48: Teyleten V2.0 CH340E Profile, NULLLAB & Teyleten WebUSB OTG 
     assert.ok(html.includes('boardProfile.isTeyleten'));
   });
 });
+
+describe('Suite 49: CP210x/FTDI/PL2303/ACR122U WebUSB, FeliCa Type 3 Emulation & Lite-S/Octopus, DESFire/424DNA/MIFARE Plus SL3, ePassport SM, PPS & Calypso/Clipper', () => {
+  it('drives CP2102, FTDI FT232R (with 2B status stripping), Prolific PL2303 & ACS ACR122U (CCID) end-to-end over WebUsbTransport', async () => {
+    const tr = await import('../js/transports.js');
+    const c = await import('../js/constants.js');
+    const { PN532Driver, buildPn532Frame, parsePn532Frame } = await import('../js/pn532.js');
+
+    // 1. FTDI baud divisor & 2-byte status prefix stripping
+    const ftdi115 = tr.computeFtdiBaudRegisters(115200);
+    assert.ok(Math.abs(ftdi115.errorPct) < 0.5);
+    const stripped = tr.stripFtdiStatusPackets(parseHex('0160 AA BB CC'), 64);
+    assert.equal(fmtHexCompact(stripped), 'AABBCC');
+
+    // 2. CCID Escape frame build & parse
+    const esc = tr.buildCcidEscapeFrame(new Uint8Array([0x02]), 7);
+    assert.equal(esc[0], 0x6B);
+    assert.equal(esc[6], 7);
+    assert.equal(fmtHexCompact(esc.slice(10)), 'FF00000002D402');
+    const ccidResp = new Uint8Array([0x83, 0x08, 0x00, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0xD5, 0x03, 0x32, 0x01, 0x06, 0x07, 0x90, 0x00]);
+    const parsedCcid = tr.parseCcidEscapeResponse(ccidResp);
+    assert.equal(parsedCcid.sw, '9000');
+    assert.equal(fmtHexCompact(parsedCcid.pn532Payload), '0332010607');
+
+    // Helper: create a mock WebUSB device that speaks PN532 HSU (or FTDI-prefixed or CCID-wrapped)
+    function makeMockUsb({ vendorId, productId, interfaceClass = 0xFF, ftdiPrefix = false, ccid = false }) {
+      const rxQueue = [];
+      let waiter = null;
+      const ctrlCalls = [];
+      const pushRx = (u8) => {
+        const chunk = ftdiPrefix ? concatBytes(new Uint8Array([0x01, 0x60]), u8) : u8;
+        rxQueue.push(chunk);
+        if (waiter) { const w = waiter; waiter = null; w(); }
+      };
+      return {
+        vendorId, productId, manufacturerName: 'Mock', productName: 'PN532',
+        configuration: {
+          interfaces: [{
+            interfaceNumber: 0,
+            alternate: {
+              interfaceClass,
+              endpoints: [
+                { type: 'bulk', direction: 'in', endpointNumber: 1, packetSize: 64 },
+                { type: 'bulk', direction: 'out', endpointNumber: 2, packetSize: 64 },
+              ],
+            },
+          }],
+        },
+        ctrlCalls,
+        async open() {},
+        async selectConfiguration() {},
+        async claimInterface() {},
+        async releaseInterface() {},
+        async close() { if (waiter) { const w = waiter; waiter = null; w(); } },
+        async controlTransferOut(setup, data) { ctrlCalls.push({ dir: 'out', setup, data }); return { status: 'ok' }; },
+        async controlTransferIn(setup, len) { ctrlCalls.push({ dir: 'in', setup, len }); return { status: 'ok', data: new DataView(new Uint8Array(len).buffer) }; },
+        async transferOut(_ep, data) {
+          const u8 = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+          if (ccid) {
+            // Expect PC_to_RDR_Escape 0x6B -> D4 <cmd>
+            const cmd = u8[16];
+            const seq = u8[6];
+            let body = new Uint8Array([0xD5, (cmd + 1) & 0xFF]);
+            if (cmd === 0x02) body = new Uint8Array([0xD5, 0x03, 0x32, 0x01, 0x06, 0x07]);
+            const full = concatBytes(body, new Uint8Array([0x90, 0x00]));
+            const hdr = new Uint8Array(10);
+            hdr[0] = 0x83;
+            new DataView(hdr.buffer).setUint32(1, full.length, true);
+            hdr[6] = seq;
+            pushRx(concatBytes(hdr, full));
+            return { status: 'ok' };
+          }
+          let p;
+          try { p = parsePn532Frame(u8); } catch { return { status: 'ok' }; }
+          const cmd = p.payload[0];
+          const respData = cmd === 0x02 ? new Uint8Array([0x32, 0x01, 0x06, 0x07]) : new Uint8Array(0);
+          const frame = concatBytes(c.ACK_FRAME, buildPn532Frame(concatBytes(new Uint8Array([(cmd + 1) & 0xFF]), respData), c.TFI_PN532_TO_HOST));
+          pushRx(frame);
+          return { status: 'ok' };
+        },
+        async transferIn() {
+          while (!rxQueue.length) await new Promise((r) => { waiter = r; });
+          const next = rxQueue.shift();
+          return { status: 'ok', data: new DataView(next.buffer, next.byteOffset, next.byteLength) };
+        },
+      };
+    }
+
+    // 3. Test CP2102, FTDI FT232R, Prolific PL2303, and ACS ACR122U CCID end-to-end
+    const cases = [
+      { name: 'cp210x', dev: makeMockUsb({ vendorId: 0x10C4, productId: 0xEA60, interfaceClass: 0xFF }), expectProto: 'cp210x' },
+      { name: 'ftdi', dev: makeMockUsb({ vendorId: 0x0403, productId: 0x6001, interfaceClass: 0xFF, ftdiPrefix: true }), expectProto: 'ftdi' },
+      { name: 'pl2303', dev: makeMockUsb({ vendorId: 0x067B, productId: 0x2303, interfaceClass: 0x02 }), expectProto: 'pl2303' },
+      { name: 'acr122u_ccid', dev: makeMockUsb({ vendorId: 0x072F, productId: 0x2200, interfaceClass: 0x0B, ccid: true }), expectProto: 'acr122u_ccid' },
+    ];
+    for (const tc of cases) {
+      const usbT = new tr.WebUsbTransport();
+      const drv = new PN532Driver();
+      await drv.connect(usbT, { baudrate: 115200, device: tc.dev, settleMs: 0 });
+      assert.equal(usbT._protocol, tc.expectProto);
+      const fw = await drv.getFirmwareVersion();
+      assert.equal(fw.icName, 'PN532');
+      assert.equal(fw.firmware, '1.6');
+      await drv.disconnect();
+    }
+  });
+
+  it('serves NFC Forum Type 3 FeliCa blocks (Check/Update/RequestSystemCode) in CardEmulator and decodes Octopus + FeliCa Lite-S MC', async () => {
+    const { CardEmulator } = await import('../js/emulator.js');
+    const { decodeOctopusBalanceBlock, decodeFelicaLiteSMcBlock } = await import('../js/labs_strange.js');
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(null));
+    const emu = new CardEmulator(drv);
+    emu.felicaIdm = parseHex('01FE112233445566');
+    emu.ndefBytes = encodeRecords([{ kind: 'text', lang: 'en', text: 'FeliCaType3' }]);
+    emu.writable = true;
+
+    // 1. Request System Code (0x0C) -> 0x12FC
+    const rsc = emu.handleFelicaCommand(concatBytes(new Uint8Array([0x0C]), emu.felicaIdm));
+    assert.equal(rsc[1], 0x0D);
+    assert.equal(fmtHexCompact(rsc.slice(11, 13)), '12FC');
+
+    // 2. Check (0x06) Block 0 (Attribute Info Block) + Block 1 (NDEF data)
+    const chkCmd = concatBytes(new Uint8Array([0x06]), emu.felicaIdm, new Uint8Array([0x01, 0x0B, 0x00, 0x02, 0x80, 0x00, 0x80, 0x01]));
+    const chkResp = emu.handleFelicaCommand(chkCmd);
+    assert.equal(chkResp[1], 0x07);
+    assert.equal(chkResp[10], 0x00); // SF1
+    assert.equal(chkResp[12], 0x02); // 2 blocks
+    const aib = chkResp.slice(13, 29);
+    assert.equal(aib[0], 0x10); // Mapping v1.0
+    const ln = (aib[11] << 16) | (aib[12] << 8) | aib[13];
+    assert.equal(ln, emu.ndefBytes.length);
+
+    // 3. Writable Update (0x08) updates NDEF block 1 + AIB length
+    const newNdef = encodeRecords([{ kind: 'text', lang: 'en', text: 'Updated!' }]);
+    const newAib = new Uint8Array(16);
+    newAib[13] = newNdef.length;
+    const newBlk1 = new Uint8Array(16);
+    newBlk1.set(newNdef.slice(0, 16));
+    const updCmd = concatBytes(new Uint8Array([0x08]), emu.felicaIdm, new Uint8Array([0x01, 0x09, 0x00, 0x02, 0x80, 0x00, 0x80, 0x01]), newAib, newBlk1);
+    const updResp = emu.handleFelicaCommand(updCmd);
+    assert.equal(updResp[1], 0x09);
+    assert.equal(updResp[10], 0x00);
+    assert.equal(decodeRecords(emu.ndefBytes)[0].text, 'Updated!');
+
+    // 4. Hong Kong Octopus balance block + FeliCa Lite-S MC block decoder
+    const octBlk = new Uint8Array(16);
+    new DataView(octBlk.buffer).setUint32(0, 1850, false); // (1850 - 350) / 10 = 150.0 HKD
+    assert.equal(decodeOctopusBalanceBlock(octBlk).balanceHkd, 150.0);
+    const mcBlk = parseHex('FF FF 01 01 00 00 00 00 00 00 00 00 00 00 00 00');
+    const mc = decodeFelicaLiteSMcBlock(mcBlk);
+    assert.equal(mc.ndefEnabled, true);
+    assert.equal(mc.mcLocked, false);
+    assert.equal(mc.ckWriteLocked, true);
+    await drv.disconnect();
+  });
+
+  it('supports DESFire full provisioning (Format/CreateApp/DeleteApp/Std/Value/Record), NTAG 424 SetConfiguration & SDMEncFileData, and ISO 14443-4 PPS (InPSL)', async () => {
+    const df = await import('../js/desfire.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    // 1. NTAG 424 DNA SDMEncFileData encrypt/decrypt round-trip (NXP AN12196 §4.3.3)
+    const uid7 = parseHex('04112233445566');
+    const sdmKey = parseHex('00112233445566778899AABBCCDDEEFF');
+    const secretPlain = new TextEncoder().encode('FIELD532_SECRET!'); // 16 bytes
+    const enc = df.encryptNtag424SdmFileData({ uidBytes: uid7, counter: 42, sdmFileReadKeyBytes: sdmKey, plainBytes: secretPlain });
+    assert.equal(enc.encBytes.length, 16);
+    const dec = df.decryptNtag424SdmFileData({ uidBytes: uid7, counter: 42, sdmFileReadKeyBytes: sdmKey, encHex: enc.encHex });
+    assert.equal(dec.text, 'FIELD532_SECRET!');
+
+    // 2. DESFire provisioning commands + InPSL 424 kbps negotiation
+    const seenCmds = [];
+    let seenPsl = null;
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x4E) { // InPSL
+        seenPsl = p.payload.slice(1);
+        t._enqueue(cmd, new Uint8Array([0x00]));
+        return;
+      }
+      if (cmd === 0x40) { // InDataExchange -> ISO-wrapped DESFire (90 <ins> 00 00 ...)
+        const ins = p.payload[3];
+        seenCmds.push(ins);
+        t._enqueue(cmd, new Uint8Array([0x00, 0x91, 0x00]));
+        return;
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    // Negotiate 424 kbps from ATS TA1 = 0x33 (supports 212 & 424 both directions)
+    const pps = await drv.negotiateHighSpeedIso14443A(1, parseHex('05 78 33 70 02'), { maxKbps: 424 });
+    assert.equal(pps.negotiated, true);
+    assert.equal(pps.kbps, 424);
+    assert.equal(fmtHexCompact(seenPsl), '010202');
+
+    await df.desfireFormatPicc(drv, 1);
+    await df.desfireCreateApplication(drv, 1, { aidHex: 'F53201' });
+    await df.desfireCreateStdDataFile(drv, 1, { aidHex: 'F53201', fileId: 0, fileSize: 128 });
+    await df.desfireCreateValueFile(drv, 1, { aidHex: 'F53201', fileId: 1, lowerLimit: 0, upperLimit: 5000, initialValue: 100 });
+    await df.desfireCreateLinearRecordFile(drv, 1, { aidHex: 'F53201', fileId: 2, recordSize: 16, maxRecords: 8 });
+    await df.desfireDeleteApplication(drv, 1, 'F53201');
+    assert.ok(seenCmds.includes(0xFC));
+    assert.ok(seenCmds.includes(0xCA));
+    assert.ok(seenCmds.includes(0xCD));
+    assert.ok(seenCmds.includes(0xCC));
+    assert.ok(seenCmds.includes(0xC1));
+    assert.ok(seenCmds.includes(0xDA));
+    await drv.disconnect();
+  });
+
+  it('runs MIFARE Plus SL0 WritePerso/CommitPerso & SL3 AES-128 FirstAuth/Read/Write end-to-end', async () => {
+    const sc = await import('../js/security_cards.js');
+    const ce = await import('../js/crypto_extra.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    const aesKey = parseHex('00112233445566778899AABBCCDDEEFF');
+    const rndB = parseHex('102030405060708090A0B0C0D0E0F001');
+    const rndA = parseHex('A1B2C3D4E5F60718293A4B5C6D7E8F90');
+    const ti = parseHex('DEADBEEF');
+    const sl3Block4 = parseHex('54657374204D465020534C3320426C6B');
+    let writtenEnc = null;
+
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      if (p.payload[0] === 0x40) {
+        const apdu = p.payload.slice(2);
+        const ins = apdu[0];
+        if (ins === 0xA8 || ins === 0xAA) {
+          t._enqueue(0x40, new Uint8Array([0x00, 0x90]));
+          return;
+        }
+        if (ins === 0x70) {
+          const encRndB = ce.aes128CbcEncrypt(rndB, aesKey, new Uint8Array(16));
+          t._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x90]), encRndB));
+          return;
+        }
+        if (ins === 0x72) {
+          const decAB = ce.aes128CbcDecrypt(apdu.slice(1, 33), aesKey, new Uint8Array(16));
+          const gotRndA = decAB.slice(0, 16);
+          const rndAPrime = concatBytes(gotRndA.slice(1), gotRndA.slice(0, 1));
+          const respPlain = concatBytes(ti, rndAPrime, parseHex('010203040506'), new Uint8Array(6));
+          const encResp = ce.aes128CbcEncrypt(respPlain, aesKey, new Uint8Array(16));
+          t._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x90]), encResp));
+          return;
+        }
+        if (ins === 0x31) {
+          t._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x90]), sl3Block4, new Uint8Array(8)));
+          return;
+        }
+        if (ins === 0xA1) {
+          writtenEnc = apdu.slice(3, 19);
+          t._enqueue(0x40, concatBytes(new Uint8Array([0x00, 0x90]), new Uint8Array(8)));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    assert.equal((await sc.mifarePlusSl0WritePerso(drv, 1, 0x4000, fmtHexCompact(aesKey))).ok, true);
+    assert.equal((await sc.mifarePlusSl0CommitPerso(drv, 1)).ok, true);
+
+    const sess = await sc.mifarePlusSl3FirstAuth(drv, 1, { keyBlock: 0x4000, keyHex: fmtHexCompact(aesKey), rndAOverride: rndA });
+    assert.equal(sess.authenticated, true);
+    assert.equal(sess.tiHex, 'DEADBEEF');
+
+    const rd = await sc.mifarePlusSl3ReadBlock(drv, 1, sess, 4, 1);
+    assert.equal(fmtHexCompact(rd.data), fmtHexCompact(sl3Block4));
+    assert.equal(sess.rCtr, 1);
+
+    const wr = await sc.mifarePlusSl3WriteBlock(drv, 1, sess, 4, '00112233445566778899AABBCCDDEEFF');
+    assert.equal(wr.ok, true);
+    assert.equal(sess.wCtr, 1);
+    assert.equal(writtenEnc.length, 16);
+    await drv.disconnect();
+  });
+
+  it('wraps/unwraps ICAO 9303 ePassport BAC Secure Messaging, parses DG1 MRZ & DG2 Portrait, and decodes Calypso SFI + Clipper DESFire', async () => {
+    const sc = await import('../js/security_cards.js');
+    const { des3CbcEncrypt, desRetailMac } = await import('../js/des3.js');
+
+    // 1. BAC Secure Messaging wrap + unwrap round-trip with SSC increment & Retail MAC verification
+    const ksEnc = parseHex('0123456789ABCDEF0123456789ABCDEF');
+    const ksMac = parseHex('FEDCBA9876543210FEDCBA9876543210');
+    const sess = { ksEnc, ksMac, ssc: parseHex('0000000000000001') };
+    const wrapped = sc.wrapBacSecureApdu(parseHex('00A4020C020101'), sess);
+    assert.equal(wrapped[0], 0x0C);
+    assert.equal(sess.sscHex, '0000000000000002');
+
+    // Build a valid SM response carrying plaintext DG1 TLV
+    const mrzStr = 'P<UTOERIKSSON<<ANNA<MARIA<<<<<<<<<<<<<<<<<<<L898902C36UTO7408122F1204159ZE184226B<<<<<10';
+    const mrzBytes = new TextEncoder().encode(mrzStr);
+    const dg1Tlv = concatBytes(new Uint8Array([0x61, mrzBytes.length + 3, 0x5F, 0x1F, mrzBytes.length]), mrzBytes);
+    const padLen = 8 - (dg1Tlv.length % 8);
+    const padded = new Uint8Array(dg1Tlv.length + padLen);
+    padded.set(dg1Tlv);
+    padded[dg1Tlv.length] = 0x80;
+    const encDg1 = des3CbcEncrypt(padded, ksEnc, new Uint8Array(8));
+    const do87 = concatBytes(new Uint8Array([0x87, encDg1.length + 1, 0x01]), encDg1);
+    const do99 = new Uint8Array([0x99, 0x02, 0x90, 0x00]);
+    const nextSsc = sc.incrementBacSsc(sess.ssc);
+    const macIn = concatBytes(nextSsc, do87, do99);
+    const macPadLen = 8 - (macIn.length % 8);
+    const macPadded = new Uint8Array(macIn.length + macPadLen);
+    macPadded.set(macIn);
+    macPadded[macIn.length] = 0x80;
+    const do8e = concatBytes(new Uint8Array([0x8E, 0x08]), desRetailMac(macPadded, ksMac));
+    const smResp = concatBytes(do87, do99, do8e, new Uint8Array([0x90, 0x00]));
+
+    const unwrapped = sc.unwrapBacSecureResponse(smResp, sess);
+    assert.equal(unwrapped.ok, true);
+    assert.equal(unwrapped.macVerified, true);
+    const parsedMrz = sc.parseEPassportDg1Mrz(unwrapped.data);
+    assert.equal(parsedMrz.format, 'TD3');
+    assert.equal(parsedMrz.issuingState, 'UTO');
+    assert.equal(parsedMrz.surname, 'ERIKSSON');
+    assert.equal(parsedMrz.givenNames, 'ANNA MARIA');
+    assert.equal(parsedMrz.docNumber, 'L898902C3');
+
+    // 2. DG2 Portrait extraction (JPEG & JP2)
+    const dg2Jpeg = concatBytes(new Uint8Array([0x75, 0x20, 0x00, 0x00]), parseHex('FFD8FFE000104A464946'));
+    const img = sc.extractEPassportDg2Portrait(dg2Jpeg);
+    assert.equal(img.format, 'JPEG');
+    assert.equal(img.offset, 4);
+
+    // 3. Calypso SFI 0x07/0x08/0x09 & Clipper DESFire decoders
+    const env = sc.decodeCalypsoEnvironmentRecord(parseHex('04 25 00 10 02 10 00 00'));
+    assert.ok(env && env.countryCodeHex);
+    const ev = sc.decodeCalypsoEventRecord(parseHex('28 00 84 60 00 42 00 00'));
+    assert.ok(ev && ev.date.startsWith('20'));
+    const ctr = sc.decodeCalypsoContractRecord(parseHex('05 00 10 28 00 29 00 00'));
+    assert.equal(ctr.provider, 5);
+
+    const clipF8 = parseHex('00 4A 81 7C 80 00 00 00'); // Serial 1250000000
+    const clipF2 = new Uint8Array(32);
+    new DataView(clipF2.buffer).setUint16(12, 17, false);
+    new DataView(clipF2.buffer).setInt16(18, 2450, false); // $24.50
+    const clip = sc.decodeClipperCardData(clipF8, clipF2);
+    assert.equal(clip.serialNumber, 1250000000);
+    assert.equal(clip.balanceUsd, 24.5);
+    assert.equal(clip.txCounter, 17);
+  });
+});
+
+describe('Suite 50: Stateful Virtual FIDO2/U2F P-256 Key, Lab #28 MIFARE Classic Weak-PRNG Audit & Python Bridge ACR122U/USB-UART Hardware Support', () => {
+  it('emulates a stateful WebCrypto ECDSA P-256 FIDO2/U2F security key (SELECT, VERSION, REGISTER, AUTHENTICATE & monotonic counter)', async () => {
+    const { VirtualFido2KeyEmulator } = await import('../js/emulator.js');
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(null));
+    const fido = new VirtualFido2KeyEmulator(drv);
+
+    const st = await fido.selfTestRegisterAndAuth();
+    assert.equal(st.selectOk, true);
+    assert.equal(st.registerOk, true);
+    assert.equal(st.authOk, true);
+    assert.equal(st.counter, 1);
+    assert.equal(fido.credentials.size, 1);
+
+    // Check-only authenticate (P1=0x07) returns 69 85 (user presence required) for known handle, 6A 80 for unknown
+    const kh = parseHex(st.keyHandleHex);
+    const dummy64 = new Uint8Array(64);
+    const chkKnown = await fido.handleApdu(concatBytes(new Uint8Array([0x00, 0x02, 0x07, 0x00, 65 + kh.length]), dummy64, new Uint8Array([kh.length]), kh));
+    assert.equal(fmtHexCompact(chkKnown), '6985');
+    const chkUnknown = await fido.handleApdu(concatBytes(new Uint8Array([0x00, 0x02, 0x07, 0x00, 65 + 4]), dummy64, new Uint8Array([4, 1, 2, 3, 4])));
+    assert.equal(fmtHexCompact(chkUnknown), '6A80');
+
+    // Second real auth increments counter to 2
+    const auth2 = await fido.handleApdu(concatBytes(new Uint8Array([0x00, 0x02, 0x03, 0x00, 65 + kh.length]), dummy64, new Uint8Array([kh.length]), kh));
+    const ctr2 = ((auth2[1] << 24) | (auth2[2] << 16) | (auth2[3] << 8) | auth2[4]) >>> 0;
+    assert.equal(ctr2, 2);
+    await drv.disconnect();
+  });
+
+  it('classifies Static Nonce (FM11RF08S), Repeated Nonce, Weak LFSR PRNG, and Hardened PRNG in Lab #28 MIFARE Classic Posture Audit', async () => {
+    const { classifyMifareNonces, crypto1PrngSuccessor } = await import('../js/ciuhacks.js');
+
+    const stat = classifyMifareNonces(['01200145', '01200145', '01200145', '01200145']);
+    assert.equal(stat.verdict, 'static_nonce');
+    assert.equal(stat.severity, 'critical');
+
+    const rep = classifyMifareNonces(['AABBCCDD', '11223344', 'AABBCCDD', '55667788']);
+    assert.equal(rep.verdict, 'repeated_nonce');
+    assert.equal(rep.severity, 'high');
+
+    const nt0 = 0x12345678;
+    const nt1 = crypto1PrngSuccessor(nt0, 12);
+    const weak = classifyMifareNonces([
+      nt0.toString(16).padStart(8, '0'),
+      nt1.toString(16).padStart(8, '0'),
+      'DEADBEEF',
+      'CAFEBABE',
+    ]);
+    assert.equal(weak.verdict, 'weak_prng');
+    assert.equal(weak.severity, 'medium');
+
+    const hard = classifyMifareNonces(['A1B2C3D4', '9F8E7D6C', '13579BDF', '2468ACE0']);
+    assert.equal(hard.verdict, 'hardened_prng');
+    assert.equal(hard.severity, 'ok');
+  });
+
+  it('verifies pn532_bridge.py hardware profiles (CP210x/FTDI/PL2303/CH340E/CH343P/ACR122U) and HSU <-> ACR122U frame translation', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const out = execFileSync('python3', ['-c', `
+import json, sys, types
+if 'serial' not in sys.modules:
+    try: import serial
+    except ImportError:
+        s = types.ModuleType('serial'); st = types.ModuleType('serial.tools'); slp = types.ModuleType('serial.tools.list_ports')
+        slp.comports = lambda: []; s.Serial = object; s.tools = st; st.list_ports = slp
+        sys.modules['serial'] = s; sys.modules['serial.tools'] = st; sys.modules['serial.tools.list_ports'] = slp
+import pn532_bridge as b
+profs = {k: b.identify_usb_hardware(v[0], v[1])['id'] for k, v in {
+  'nulllab': ('1a86', '55d3'), 'teyleten': ('1a86', '7523'), 'cp2102': ('10c4', 'ea60'),
+  'ftdi': ('0403', '6001'), 'pl2303': ('067b', '2303'), 'acr122u': ('072f', '2200')
+}.items()}
+hsu_cmd = bytes.fromhex('0000FF02FED4022A00')
+payload = b.extract_pn532_hsu_payload(hsu_cmd)
+wrapped = b.wrap_acr122u_response_as_hsu(bytes.fromhex('D503320106079000'))
+print(json.dumps({'profs': profs, 'payload': payload.hex().upper(), 'wrapped': wrapped.hex().upper()}))
+`], { cwd: new URL('..', import.meta.url).pathname, encoding: 'utf8' });
+    const res = JSON.parse(out.trim());
+    assert.equal(res.profs.nulllab, 'nulllab_ch343p');
+    assert.equal(res.profs.teyleten, 'teyleten_ch340e');
+    assert.equal(res.profs.cp2102, 'silabs_cp210x');
+    assert.equal(res.profs.ftdi, 'ftdi_ft232');
+    assert.equal(res.profs.pl2303, 'prolific_pl2303');
+    assert.equal(res.profs.acr122u, 'acr122u_ccid');
+    assert.equal(res.payload, '02');
+    assert.ok(res.wrapped.startsWith('0000FF00FF000000FF06FAD50332010607'));
+  });
+
+  it('verifies detectBoardProfile, WebUSB baud/signal control transfers (CP210x/FTDI/PL2303/ACR122U) & multi-packet FTDI/CCID RX reassembly', async () => {
+    const tr = await import('../js/transports.js');
+    const c = await import('../js/constants.js');
+
+    // 1. Hardware VID:PID detection across all newly added bridges
+    assert.equal(c.detectBoardProfile({ vid: '067b', pid: '2303' }).id, 'prolific_pl2303');
+    assert.equal(c.detectBoardProfile({ vid: '067b', pid: '23a3' }).id, 'prolific_pl2303');
+    assert.equal(c.detectBoardProfile({ vid: '072f', pid: '2200' }).id, 'acr122u_ccid');
+    assert.equal(c.detectBoardProfile({ vid: '072f', pid: '2214' }).id, 'acr122u_ccid');
+    assert.equal(c.detectBoardProfile({ vid: '0403', pid: '6014' }).id, 'ftdi_ft232');
+    assert.equal(c.detectBoardProfile({ vid: '10c4', pid: 'ea71' }).id, 'silabs_cp210x');
+
+    // 2. Multi-chunk (2x 64B) FTDI modem-status prefix stripping
+    const p1 = concatBytes(new Uint8Array([0x01, 0x60]), new Uint8Array(62).fill(0xAA));
+    const p2 = concatBytes(new Uint8Array([0x01, 0x60]), new Uint8Array([0xBB, 0xCC, 0xDD]));
+    const cleanFtdi = tr.stripFtdiStatusPackets(concatBytes(p1, p2), 64);
+    assert.equal(cleanFtdi.length, 65);
+    assert.equal(cleanFtdi[0], 0xAA);
+    assert.equal(cleanFtdi[61], 0xAA);
+    assert.equal(cleanFtdi[62], 0xBB);
+    assert.equal(cleanFtdi[64], 0xDD);
+
+    // 3. CP210x setBaudRate (0x1E) + setSignals (0x07) control transfers
+    const cpCtrls = [];
+    const mockCp = {
+      vendorId: 0x10C4, productId: 0xEA60, manufacturerName: 'SiLabs', productName: 'CP2102N',
+      configuration: { interfaces: [{ interfaceNumber: 0, alternate: { interfaceClass: 0xFF, endpoints: [{ type: 'bulk', direction: 'in', endpointNumber: 1, packetSize: 64 }, { type: 'bulk', direction: 'out', endpointNumber: 2, packetSize: 64 }] } }] },
+      async open() {}, async selectConfiguration() {}, async claimInterface() {}, async releaseInterface() {}, async close() {},
+      async controlTransferOut(setup, data) { cpCtrls.push({ req: setup.request, val: setup.value, data }); return { status: 'ok' }; },
+      async controlTransferIn(_s, len) { return { status: 'ok', data: new DataView(new Uint8Array(len).buffer) }; },
+      async transferOut() { return { status: 'ok' }; },
+      async transferIn() { return new Promise(() => {}); },
+    };
+    const usbCp = new tr.WebUsbTransport();
+    await usbCp.open({ baudrate: 115200, device: mockCp, settleMs: 0 });
+    await usbCp.setBaudRate(460800);
+    await usbCp.setSignals({ dataTerminalReady: true, requestToSend: false });
+    assert.ok(cpCtrls.some((x) => x.req === 0x1E && x.data && new DataView(x.data.buffer).getUint32(0, true) === 460800));
+    assert.ok(cpCtrls.some((x) => x.req === 0x07 && x.val === 0x0301));
+    await usbCp.close();
+
+    // 4. FTDI setBaudRate (0x03) + setSignals (0x01) control transfers
+    const ftdiCtrls = [];
+    const mockFtdi = {
+      ...mockCp, vendorId: 0x0403, productId: 0x6001, productName: 'FT232R',
+      async controlTransferOut(setup, data) { ftdiCtrls.push({ req: setup.request, val: setup.value, idx: setup.index, data }); return { status: 'ok' }; },
+    };
+    const usbFtdi = new tr.WebUsbTransport();
+    await usbFtdi.open({ baudrate: 115200, device: mockFtdi, settleMs: 0 });
+    await usbFtdi.setBaudRate(921600);
+    await usbFtdi.setSignals({ dataTerminalReady: false, requestToSend: true });
+    assert.ok(ftdiCtrls.some((x) => x.req === 0x03));
+    assert.ok(ftdiCtrls.some((x) => x.req === 0x01 && x.val === 0x0302));
+    await usbFtdi.close();
+  });
+
+  it('reads live FeliCa Lite-S system blocks (0x80..0x88), Octopus 0x0117 transit fallback & rejects read-only FeliCa Update (0xFF 0xA6)', async () => {
+    const { readFelicaLiteSSystemBlocks, readFeliCaTransitHistory } = await import('../js/labs_strange.js');
+    const { CardEmulator } = await import('../js/emulator.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    const idm = parseHex('0114AA2233445566');
+    const pmm = parseHex('00F0000000000000');
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x4A && p.payload[2] === 0x01) { // InListPassiveTarget FeliCa
+        const resp = concatBytes(new Uint8Array([0x01, 0x01, 0x14, 0x01]), idm, pmm, new Uint8Array([0x88, 0xB4]));
+        t._enqueue(cmd, resp);
+        return;
+      }
+      if (cmd === 0x40) { // InDataExchange FeliCa Check
+        const fc = p.payload.slice(2);
+        const svcLo = fc[11], svcHi = fc[12];
+        const blkAddr = fc[15];
+        if (svcLo === 0x0B && svcHi === 0x00) { // Lite-S System Block read
+          const b16 = new Uint8Array(16);
+          if (blkAddr === 0x86) { b16[0] = 0x03; b16[1] = 0x00; } // CKV = 3
+          if (blkAddr === 0x88) { b16[0] = 0xFF; b16[1] = 0x00; b16[2] = 0x01; b16[3] = 0x01; } // MC: NDEF enabled
+          const resp = concatBytes(new Uint8Array([0x00, 0x1D, 0x07]), idm, new Uint8Array([0x00, 0x00, 0x01]), b16);
+          t._enqueue(cmd, resp);
+          return;
+        }
+        if (svcLo === 0x17 && svcHi === 0x01) { // Hong Kong Octopus 0x0117
+          const b16 = new Uint8Array(16);
+          new DataView(b16.buffer).setUint32(0, 1230, false); // (1230 - 350) / 10 = 88.0 HKD
+          const resp = concatBytes(new Uint8Array([0x00, 0x1D, 0x07]), idm, new Uint8Array([0x00, 0x00, 0x01]), b16);
+          t._enqueue(cmd, resp);
+          return;
+        }
+        t._enqueue(cmd, new Uint8Array([0x00, 0x0C, 0x07, ...idm, 0xFF, 0xA1]));
+        return;
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    const liteS = await readFelicaLiteSSystemBlocks(drv);
+    assert.equal(liteS.ckv, 3);
+    assert.equal(liteS.mc.ndefEnabled, true);
+    assert.equal(liteS.blocks.length, 8);
+
+    const transit = await readFeliCaTransitHistory(drv, 2);
+    assert.equal(transit.latestBalanceHkd, 88.0);
+
+    // Read-only CardEmulator rejects FeliCa Update (0x08) with 0xFF 0xA6
+    const emu = new CardEmulator(drv);
+    emu.felicaIdm = idm;
+    emu.writable = false;
+    const rej = emu.handleFelicaCommand(concatBytes(new Uint8Array([0x08]), idm, new Uint8Array([0x01, 0x09, 0x00, 0x01, 0x80, 0x01]), new Uint8Array(16)));
+    assert.equal(rej[1], 0x09);
+    assert.equal(rej[10], 0xFF);
+    assert.equal(rej[11], 0xA6);
+    await drv.disconnect();
+  });
+
+  it('executes live ntag424SetConfiguration (0x5C) and live readEPassportDg1Mrz over BAC Secure Messaging', async () => {
+    const df = await import('../js/desfire.js');
+    const sc = await import('../js/security_cards.js');
+    const ce = await import('../js/crypto_extra.js');
+    const { des3CbcEncrypt, desRetailMac } = await import('../js/des3.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    // 1. Live ntag424SetConfiguration (0x5C) with EV2 MAC verification
+    const ev2Session = {
+      ti: parseHex('11223344'),
+      cmdCtr: 0,
+      sesAuthEncKey: parseHex('00112233445566778899AABBCCDDEEFF'),
+      sesAuthMacKey: parseHex('FFEEDDCCBBAA99887766554433221100'),
+    };
+    let seen5C = false;
+    const t1 = new MockPN532Transport(null);
+    const origW1 = t1.write.bind(t1);
+    t1.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW1(bytes); }
+      if (p.payload[0] === 0x40 && p.payload[3] === 0x5C) {
+        seen5C = true;
+        // Compute valid EV2 response MAC for ctr=1, SW=00
+        const macIn = concatBytes(new Uint8Array([0x00, 0x01, 0x00]), ev2Session.ti);
+        const rMac = df.truncateEv2Mac(ce.aes128Cmac(ev2Session.sesAuthMacKey, macIn));
+        t1._enqueue(0x40, concatBytes(new Uint8Array([0x00]), rMac, new Uint8Array([0x91, 0x00])));
+        return;
+      }
+      return origW1(bytes);
+    };
+    const drv1 = new PN532Driver();
+    await drv1.connect(t1);
+    const cfgRes = await df.ntag424SetConfiguration(drv1, 1, { session: ev2Session, option: 0x00, configBytes: new Uint8Array([0x02]) });
+    assert.equal(seen5C, true);
+    assert.equal(cfgRes.ok, true);
+    await drv1.disconnect();
+
+    // 2. Live readEPassportDg1Mrz over BAC Secure Messaging (SELECT 0101 + READ BINARY)
+    const ksEnc = parseHex('0123456789ABCDEF0123456789ABCDEF');
+    const ksMac = parseHex('FEDCBA9876543210FEDCBA9876543210');
+    const bacSess = { ksEnc, ksMac, ssc: parseHex('0000000000000001') };
+    let cardSsc = parseHex('0000000000000001');
+    const buildSmResp = (plainData = new Uint8Array(0)) => {
+      cardSsc = sc.incrementBacSsc(cardSsc); // cmd SSC
+      cardSsc = sc.incrementBacSsc(cardSsc); // resp SSC
+      let do87 = new Uint8Array(0);
+      if (plainData.length) {
+        const padLen = 8 - (plainData.length % 8);
+        const pad = new Uint8Array(plainData.length + padLen);
+        pad.set(plainData); pad[plainData.length] = 0x80;
+        const enc = des3CbcEncrypt(pad, ksEnc, new Uint8Array(8));
+        do87 = concatBytes(new Uint8Array([0x87, enc.length + 1, 0x01]), enc);
+      }
+      const do99 = new Uint8Array([0x99, 0x02, 0x90, 0x00]);
+      const mIn = concatBytes(cardSsc, do87, do99);
+      const mPadLen = 8 - (mIn.length % 8);
+      const mPad = new Uint8Array(mIn.length + mPadLen);
+      mPad.set(mIn); mPad[mIn.length] = 0x80;
+      const do8e = concatBytes(new Uint8Array([0x8E, 0x08]), desRetailMac(mPad, ksMac));
+      return concatBytes(do87, do99, do8e, new Uint8Array([0x90, 0x00]));
+    };
+    const mrzStr = 'P<USAFIELD<<TESTER<<<<<<<<<<<<<<<<<<<<<<<<<<1234567890USA8501011M3501011<<<<<<<<<<<<<<04';
+    const mrzBytes = new TextEncoder().encode(mrzStr);
+    const dg1Tlv = concatBytes(new Uint8Array([0x61, mrzBytes.length + 3, 0x5F, 0x1F, mrzBytes.length]), mrzBytes);
+
+    let step = 0;
+    const t2 = new MockPN532Transport(null);
+    const origW2 = t2.write.bind(t2);
+    t2.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW2(bytes); }
+      if (p.payload[0] === 0x40) {
+        step++;
+        const resp = step === 1 ? buildSmResp() : buildSmResp(dg1Tlv);
+        t2._enqueue(0x40, concatBytes(new Uint8Array([0x00]), resp));
+        return;
+      }
+      return origW2(bytes);
+    };
+    const drv2 = new PN532Driver();
+    await drv2.connect(t2);
+    const dg1 = await sc.readEPassportDg1Mrz(drv2, 1, bacSess);
+    assert.equal(dg1.macVerified, true);
+    assert.equal(dg1.mrz.surname, 'FIELD');
+    assert.equal(dg1.mrz.givenNames, 'TESTER');
+    assert.equal(dg1.mrz.issuingState, 'USA');
+    await drv2.disconnect();
+  });
+
+  it('runs live auditMifareClassicPrng against a mock FM11RF08S static-nonce card and tests VirtualFido2KeyEmulator U2F_VERSION & clearCredentials', async () => {
+    const { auditMifareClassicPrng } = await import('../js/ciuhacks.js');
+    const { VirtualFido2KeyEmulator } = await import('../js/emulator.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      if (p.payload[0] === 0x42) { // InCommunicateThru
+        const raw = p.payload.slice(1);
+        if (raw.length === 1 && (raw[0] === 0x52 || raw[0] === 0x26)) {
+          t._enqueue(0x42, new Uint8Array([0x00, 0x04, 0x00])); // ATQA
+          return;
+        }
+        if (raw.length === 2 && raw[0] === 0x93 && raw[1] === 0x20) {
+          t._enqueue(0x42, new Uint8Array([0x00, 0x11, 0x22, 0x33, 0x44, 0x11 ^ 0x22 ^ 0x33 ^ 0x44])); // UID + BCC
+          return;
+        }
+        if (raw.length >= 7 && raw[0] === 0x93 && raw[1] === 0x70) {
+          t._enqueue(0x42, new Uint8Array([0x00, 0x08])); // SAK = 0x08
+          return;
+        }
+        if (raw.length === 2 && raw[0] === 0x60) {
+          t._enqueue(0x42, parseHex('00 01 20 01 45')); // Static FM11RF08S nt = 01200145
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const audit = await auditMifareClassicPrng(drv, { samples: 4, block: 0 });
+    assert.equal(audit.verdict, 'static_nonce');
+    assert.equal(audit.severity, 'critical');
+    assert.equal(audit.uidHex, '11223344');
+    assert.equal(audit.nonces.length, 4);
+
+    // VirtualFido2KeyEmulator U2F_VERSION (0x03) + clearCredentials()
+    const fido = new VirtualFido2KeyEmulator(drv);
+    const ver = await fido.handleApdu(parseHex('0003000000'));
+    assert.equal(new TextDecoder().decode(ver.slice(0, -2)), 'U2F_V2');
+    await fido.selfTestRegisterAndAuth();
+    assert.equal(fido.credentials.size, 1);
+    fido.clearCredentials();
+    assert.equal(fido.credentials.size, 0);
+    await drv.disconnect();
+  });
+});

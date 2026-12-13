@@ -213,7 +213,20 @@ export const WEBUSB_DEVICE_FILTERS = [
   { vendorId: 0x1A86, productId: 0x5523 }, // WCH CH341A
   { vendorId: 0x1A86, productId: 0x55D4 }, // WCH CH9102
   { vendorId: 0x1A86, productId: 0x55D2 }, // WCH CH342
+  { vendorId: 0x10C4, productId: 0xEA60 }, // Silicon Labs CP2102 / CP2104 / CP2102N
+  { vendorId: 0x10C4, productId: 0xEA70 }, // Silicon Labs CP2105 Dual UART
+  { vendorId: 0x10C4, productId: 0xEA71 }, // Silicon Labs CP2108 Quad UART
+  { vendorId: 0x0403, productId: 0x6001 }, // FTDI FT232R
+  { vendorId: 0x0403, productId: 0x6010 }, // FTDI FT2232D/H
+  { vendorId: 0x0403, productId: 0x6014 }, // FTDI FT232H
+  { vendorId: 0x0403, productId: 0x6015 }, // FTDI FT231X / FT230X
+  { vendorId: 0x067B, productId: 0x2303 }, // Prolific PL2303 / PL2303HX
+  { vendorId: 0x067B, productId: 0x23A3 }, // Prolific PL2303GC
+  { vendorId: 0x067B, productId: 0x23C3 }, // Prolific PL2303GT
+  { vendorId: 0x072F, productId: 0x2200 }, // ACS ACR122U (PN532 over USB CCID)
+  { vendorId: 0x072F, productId: 0x2214 }, // ACS ACR1222L (PN532 over USB CCID)
   { classCode: 0x02 },                     // Standard USB CDC-ACM serial bridges
+  { classCode: 0x0B },                     // USB CCID smartcard readers (ACR122U)
 ];
 
 /**
@@ -347,11 +360,116 @@ export function computeCh343VendorBaud(baudRate) {
   };
 }
 
+/**
+ * Compute FTDI FT232R / FT231X / FT232H baud-rate divisor (3,000,000 Hz base clock, 1/8 sub-integer encoding).
+ * Returns { value, index, actualBaud, errorPct } for FTDI SIO_SET_BAUD_RATE (request 0x03).
+ */
+export function computeFtdiBaudRegisters(baudRate) {
+  const target = Number(baudRate);
+  if (!Number.isFinite(target) || target <= 0 || target > 3000000) {
+    throw new Error(`Unsupported FTDI baud rate: ${baudRate}`);
+  }
+  const fracCode = [0, 3, 2, 4, 1, 5, 6, 7];
+  if (target >= 3000000) return { value: 0, index: 0, actualBaud: 3000000, errorPct: 0 };
+  if (target === 2000000) return { value: 1, index: 0, actualBaud: 2000000, errorPct: 0 };
+  const div8 = Math.max(16, Math.round(24000000 / target)); // 3MHz * 8 / target
+  const intPart = div8 >> 3;
+  const fracPart = div8 & 0x07;
+  const encodedFrac = fracCode[fracPart];
+  const encoded = (intPart & 0x3FFF) | ((encodedFrac & 0x03) << 14) | ((encodedFrac & 0x04) << 14);
+  const value = encoded & 0xFFFF;
+  const index = (encoded >> 16) & 0x01;
+  const actualBaud = 24000000 / div8;
+  const errorPct = +(((actualBaud - target) / target) * 100).toFixed(2);
+  return { value, index, actualBaud: +actualBaud.toFixed(1), errorPct };
+}
+
+/**
+ * Strip the 2-byte FTDI modem/line status prefix from every bulk-IN USB packet chunk.
+ */
+export function stripFtdiStatusPackets(bytes, maxPacketSize = 64) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+  const pktSize = Math.max(4, Number(maxPacketSize) || 64);
+  const chunks = [];
+  for (let off = 0; off < u8.length; off += pktSize) {
+    const end = Math.min(u8.length, off + pktSize);
+    if (end - off > 2) chunks.push(u8.slice(off + 2, end));
+  }
+  return chunks.length ? concatBytes(...chunks) : new Uint8Array(0);
+}
+
+/**
+ * Wrap a PN532 command payload ([cmd, ...params]) inside an ACS ACR122U USB CCID
+ * PC_to_RDR_Escape (0x6B) packet carrying pseudo-APDU FF 00 00 00 <Lc> D4 <cmd> <params>.
+ */
+export function buildCcidEscapeFrame(pn532Payload, seq = 0) {
+  const payload = pn532Payload instanceof Uint8Array ? pn532Payload : new Uint8Array(pn532Payload || []);
+  const bodyLen = payload.length + 1; // 0xD4 + payload
+  const apdu = new Uint8Array(5 + bodyLen);
+  apdu[0] = 0xFF;
+  apdu[1] = 0x00;
+  apdu[2] = 0x00;
+  apdu[3] = 0x00;
+  apdu[4] = bodyLen & 0xFF;
+  apdu[5] = TFI_HOST_TO_PN532; // 0xD4
+  apdu.set(payload, 6);
+
+  const pkt = new Uint8Array(10 + apdu.length);
+  pkt[0] = 0x6B; // PC_to_RDR_Escape
+  const dv = new DataView(pkt.buffer);
+  dv.setUint32(1, apdu.length, true);
+  pkt[5] = 0x00; // bSlot
+  pkt[6] = seq & 0xFF; // bSeq
+  pkt[7] = 0x00;
+  pkt[8] = 0x00;
+  pkt[9] = 0x00;
+  pkt.set(apdu, 10);
+  return pkt;
+}
+
+/**
+ * Parse an ACS ACR122U USB CCID RDR_to_PC_Escape (0x83) response packet and extract the
+ * PN532 response payload (bytes following TFI 0xD5, with trailing ISO 7816 SW 90 00 stripped).
+ */
+export function parseCcidEscapeResponse(ccidBytes) {
+  const u8 = ccidBytes instanceof Uint8Array ? ccidBytes : new Uint8Array(ccidBytes || []);
+  if (u8.length < 10) throw new Error(`CCID response too short (${u8.length}B)`);
+  const msgType = u8[0];
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const dataLen = dv.getUint32(1, true);
+  const seq = u8[6];
+  const status = u8[7];
+  const error = u8[8];
+  if (msgType !== 0x83 && msgType !== 0x80) {
+    throw new Error(`Unexpected CCID message type 0x${msgType.toString(16)}`);
+  }
+  if (u8.length < 10 + dataLen) {
+    throw new Error(`Truncated CCID payload (${u8.length - 10}/${dataLen}B)`);
+  }
+  let data = u8.slice(10, 10 + dataLen);
+  let sw = null;
+  if (data.length >= 2) {
+    const sw1 = data[data.length - 2];
+    const sw2 = data[data.length - 1];
+    if (sw1 === 0x90 && sw2 === 0x00) {
+      sw = '9000';
+      data = data.slice(0, -2);
+    } else if (sw1 === 0x63 && sw2 === 0x00) {
+      sw = '6300';
+      data = data.slice(0, -2);
+    }
+  }
+  const pn532Payload = (data.length && data[0] === TFI_PN532_TO_HOST) ? data.slice(1) : data;
+  return { msgType, seq, status, error, sw, pn532Payload, rawData: data };
+}
+
 export class WebUsbTransport extends BufferedTransport {
   constructor() {
     super('WebUSB');
     this._device = null;
-    this._protocol = 'cdc_ch343'; // 'ch340' | 'cdc_ch343'
+    this._protocol = 'cdc_ch343'; // 'ch340' | 'cdc_ch343' | 'cp210x' | 'ftdi' | 'pl2303' | 'acr122u_ccid'
+    this._ccidSeq = 0;
+    this._ccidRxBuf = new Uint8Array(0);
     this._claimedInterfaces = [];
     this._controlInterfaceNumber = 0;
     this._epIn = null;
@@ -406,13 +524,23 @@ export class WebUsbTransport extends BufferedTransport {
     const dtr = Boolean(dataTerminalReady);
     const rts = Boolean(requestToSend);
     this.signals = { dataTerminalReady: dtr, requestToSend: rts };
-    if (!this._device) return;
+    if (!this._device || this._protocol === 'acr122u_ccid') return;
     if (this._protocol === 'ch340') {
       // CH34x: SCL_DTR = 0x20, SCL_RTS = 0x40, active-low bitmask in wValue of vendor request 0xA4
       const mask = (~((dtr ? 0x20 : 0) | (rts ? 0x40 : 0))) & 0xFFFF;
       await this._ctrlOutVendor(0xA4, mask, 0);
+    } else if (this._protocol === 'cp210x') {
+      // CP210x SET_MHS (0x07): bits 0-1 = DTR/RTS state, bits 8-9 = DTR/RTS write mask (0x0300)
+      const val = 0x0300 | (dtr ? 0x01 : 0x00) | (rts ? 0x02 : 0x00);
+      await this._device.controlTransferOut({
+        requestType: 'vendor', recipient: 'interface', request: 0x07, value: val, index: this._controlInterfaceNumber,
+      });
+    } else if (this._protocol === 'ftdi') {
+      // FTDI SIO_MODEM_CTRL (0x01): bits 0-1 = DTR/RTS, bits 8-9 = write enable mask (0x0300)
+      const val = 0x0300 | (dtr ? 0x01 : 0x00) | (rts ? 0x02 : 0x00);
+      await this._ctrlOutVendor(0x01, val, this._controlInterfaceNumber);
     } else {
-      // Standard CDC-ACM SET_CONTROL_LINE_STATE (0x22): bit 0 = DTR, bit 1 = RTS
+      // Standard CDC-ACM / PL2303 SET_CONTROL_LINE_STATE (0x22): bit 0 = DTR, bit 1 = RTS
       const state = (dtr ? 0x01 : 0x00) | (rts ? 0x02 : 0x00);
       try {
         await this._ctrlOutClass(0x22, state);
@@ -436,11 +564,33 @@ export class WebUsbTransport extends BufferedTransport {
 
   async _applyDeviceBaud(baudrate) {
     const target = Number(baudrate) || 115200;
+    if (this._protocol === 'acr122u_ccid') {
+      this.baudRate = 115200;
+      return;
+    }
     if (this._protocol === 'ch340') {
       const regs = computeCh340BaudRegisters(target);
       await this._ctrlOutVendor(0x9A, 0x1312, regs.reg1312);
       await this._ctrlOutVendor(0x9A, 0x0F2C, regs.reg0f2c);
       await this._ctrlOutVendor(0x9A, 0x2518, regs.lcr);
+    } else if (this._protocol === 'cp210x') {
+      const baudBuf = new Uint8Array(4);
+      new DataView(baudBuf.buffer).setUint32(0, target >>> 0, true);
+      await this._device.controlTransferOut(
+        { requestType: 'vendor', recipient: 'interface', request: 0x1E, value: 0, index: this._controlInterfaceNumber },
+        baudBuf,
+      );
+      // SET_LINE_CTL (0x03): 0x0800 = 8 data bits, no parity, 1 stop bit
+      await this._device.controlTransferOut({
+        requestType: 'vendor', recipient: 'interface', request: 0x03, value: 0x0800, index: this._controlInterfaceNumber,
+      });
+    } else if (this._protocol === 'ftdi') {
+      const regs = computeFtdiBaudRegisters(target);
+      await this._ctrlOutVendor(0x03, regs.value, (regs.index << 8) | (this._controlInterfaceNumber & 0xFF));
+      await this._ctrlOutVendor(0x04, 0x0008, this._controlInterfaceNumber); // 8N1
+    } else if (this._protocol === 'pl2303') {
+      const coding = buildCdcLineCoding(target);
+      await this._ctrlOutClass(0x20, 0, coding);
     } else {
       const coding = buildCdcLineCoding(target);
       let cdcOk = false;
@@ -478,15 +628,6 @@ export class WebUsbTransport extends BufferedTransport {
     this.usbInfo = { vid, pid };
     this.boardProfile = detectBoardProfile({ vid, pid, description: desc });
 
-    const isCh340Family = (vidNum === 0x1A86 && (pidNum === 0x7523 || pidNum === 0x5523 || pidNum === 0x5512));
-    this._protocol = isCh340Family ? 'ch340' : 'cdc_ch343';
-
-    // Claim required interfaces and locate Bulk IN / Bulk OUT endpoints
-    this._claimedInterfaces = [];
-    this._epIn = null;
-    this._epOut = null;
-    this._controlInterfaceNumber = 0;
-
     const ifaces = (usbDevice.configuration && usbDevice.configuration.interfaces) || [];
     if (!ifaces.length) {
       await usbDevice.close().catch(() => {});
@@ -494,15 +635,43 @@ export class WebUsbTransport extends BufferedTransport {
       throw new Error('USB device exposes no configuration interfaces');
     }
 
+    const hasCcidIface = ifaces.some((iface) => {
+      const alt = iface.alternate || (iface.alternates && iface.alternates[0]);
+      return alt && alt.interfaceClass === 0x0B;
+    });
+    const isCh340Family = (vidNum === 0x1A86 && (pidNum === 0x7523 || pidNum === 0x5523 || pidNum === 0x5512));
+    const isCp210xFamily = (vidNum === 0x10C4 && (pidNum === 0xEA60 || pidNum === 0xEA70 || pidNum === 0xEA71));
+    const isFtdiFamily = (vidNum === 0x0403 && (pidNum === 0x6001 || pidNum === 0x6010 || pidNum === 0x6014 || pidNum === 0x6015));
+    const isPl2303Family = (vidNum === 0x067B && (pidNum === 0x2303 || pidNum === 0x23A3 || pidNum === 0x23C3));
+    const isAcr122u = (vidNum === 0x072F && (pidNum === 0x2200 || pidNum === 0x2214 || pidNum === 0x2224)) || hasCcidIface;
+
+    if (isAcr122u) this._protocol = 'acr122u_ccid';
+    else if (isCh340Family) this._protocol = 'ch340';
+    else if (isCp210xFamily) this._protocol = 'cp210x';
+    else if (isFtdiFamily) this._protocol = 'ftdi';
+    else if (isPl2303Family) this._protocol = 'pl2303';
+    else this._protocol = 'cdc_ch343';
+
+    this._ccidSeq = 0;
+    this._ccidRxBuf = new Uint8Array(0);
+
+    // Claim required interfaces and locate Bulk IN / Bulk OUT endpoints
+    this._claimedInterfaces = [];
+    this._epIn = null;
+    this._epOut = null;
+    this._controlInterfaceNumber = 0;
+
     for (const iface of ifaces) {
       const alt = iface.alternate || (iface.alternates && iface.alternates[0]);
       if (!alt) continue;
       const cls = alt.interfaceClass;
-      // Claim CDC Control (0x02), CDC Data (0x0A), or Vendor-Specific (0xFF) serial interfaces
-      if (cls === 0x02 || cls === 0x0A || cls === 0xFF || ifaces.length === 1) {
+      // Claim CDC Control (0x02), CDC Data (0x0A), CCID (0x0B), or Vendor-Specific (0xFF) interfaces
+      if (cls === 0x02 || cls === 0x0A || cls === 0x0B || cls === 0xFF || ifaces.length === 1) {
         await usbDevice.claimInterface(iface.interfaceNumber);
         this._claimedInterfaces.push(iface.interfaceNumber);
-        if (cls === 0x02) this._controlInterfaceNumber = iface.interfaceNumber;
+        if (cls === 0x02 || cls === 0x0B || (cls === 0xFF && this._claimedInterfaces.length === 1)) {
+          this._controlInterfaceNumber = iface.interfaceNumber;
+        }
         for (const ep of (alt.endpoints || [])) {
           if (ep.type === 'bulk' && ep.direction === 'in' && this._epIn === null) {
             this._epIn = ep.endpointNumber;
@@ -520,9 +689,11 @@ export class WebUsbTransport extends BufferedTransport {
       throw new Error('Could not locate USB Bulk IN/OUT endpoints on PN532 bridge');
     }
 
-    // Initialize UART bridge chip & de-assert DTR/RTS cleanly
+    // Initialize bridge chip & de-assert DTR/RTS cleanly
     const targetBaud = Number(baudrate) || 115200;
-    if (this._protocol === 'ch340') {
+    if (this._protocol === 'acr122u_ccid') {
+      this.baudRate = 115200;
+    } else if (this._protocol === 'ch340') {
       await this._ctrlInVendor(0x5F, 0, 0, 2).catch(() => {});
       await this._ctrlOutVendor(0xA1, 0, 0);
       await this._applyDeviceBaud(targetBaud);
@@ -530,6 +701,30 @@ export class WebUsbTransport extends BufferedTransport {
       await this._ctrlOutVendor(0x9A, 0x2518, 0xC3);
       await this._ctrlInVendor(0x95, 0x0706, 0, 2).catch(() => {});
       await this._ctrlOutVendor(0xA1, 0x501F, 0xD90A);
+      await this._applyDeviceBaud(targetBaud);
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } else if (this._protocol === 'cp210x') {
+      // IFC_ENABLE (0x00, value=0x0001) + PURGE (0x12, value=0x000F)
+      await this._device.controlTransferOut({
+        requestType: 'vendor', recipient: 'interface', request: 0x00, value: 0x0001, index: this._controlInterfaceNumber,
+      });
+      await this._device.controlTransferOut({
+        requestType: 'vendor', recipient: 'interface', request: 0x12, value: 0x000F, index: this._controlInterfaceNumber,
+      }).catch(() => {});
+      await this._applyDeviceBaud(targetBaud);
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } else if (this._protocol === 'ftdi') {
+      // SIO_RESET (0x00): 0 = reset, 1 = purge RX, 2 = purge TX; SIO_SET_FLOW_CTRL (0x02): 0 = none
+      await this._ctrlOutVendor(0x00, 0x0000, this._controlInterfaceNumber);
+      await this._ctrlOutVendor(0x00, 0x0001, this._controlInterfaceNumber).catch(() => {});
+      await this._ctrlOutVendor(0x00, 0x0002, this._controlInterfaceNumber).catch(() => {});
+      await this._ctrlOutVendor(0x02, 0x0000, this._controlInterfaceNumber).catch(() => {});
+      await this._applyDeviceBaud(targetBaud);
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } else if (this._protocol === 'pl2303') {
+      // Legacy PL2303HX FIFO reset (best-effort; newer PL2303GC/GT ignore gracefully)
+      await this._ctrlOutVendor(0x01, 0x0008, 0x0000).catch(() => {});
+      await this._ctrlOutVendor(0x01, 0x0009, 0x0000).catch(() => {});
       await this._applyDeviceBaud(targetBaud);
       await this.setSignals({ dataTerminalReady: false, requestToSend: false });
     } else {
@@ -557,7 +752,28 @@ export class WebUsbTransport extends BufferedTransport {
           continue;
         }
         if (res && res.data && res.data.byteLength > 0) {
-          this._pushBytes(new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength));
+          const raw = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+          if (this._protocol === 'ftdi') {
+            const clean = stripFtdiStatusPackets(raw, this._packetSizeIn);
+            if (clean.length) this._pushBytes(clean);
+          } else if (this._protocol === 'acr122u_ccid') {
+            this._ccidRxBuf = concatBytes(this._ccidRxBuf, raw);
+            while (this._ccidRxBuf.length >= 10) {
+              const dv = new DataView(this._ccidRxBuf.buffer, this._ccidRxBuf.byteOffset, this._ccidRxBuf.byteLength);
+              const totalLen = 10 + dv.getUint32(1, true);
+              if (this._ccidRxBuf.length < totalLen) break;
+              const pkt = this._ccidRxBuf.slice(0, totalLen);
+              this._ccidRxBuf = this._ccidRxBuf.slice(totalLen);
+              try {
+                const parsed = parseCcidEscapeResponse(pkt);
+                if (parsed.pn532Payload.length) {
+                  this._pushBytes(buildPn532Frame(parsed.pn532Payload, TFI_PN532_TO_HOST));
+                }
+              } catch {}
+            }
+          } else {
+            this._pushBytes(raw);
+          }
         }
       }
     } catch {
@@ -572,6 +788,25 @@ export class WebUsbTransport extends BufferedTransport {
       throw new Error('WebUSB not connected');
     }
     const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    if (this._protocol === 'acr122u_ccid') {
+      // ACR122U encapsulates PN532 commands via CCID PC_to_RDR_Escape (no UART wakeup/ACK)
+      if (equalBytes(u8, WAKEUP_SEQUENCE) || equalBytes(u8, ACK_FRAME)) return;
+      let parsed;
+      try { parsed = parsePn532Frame(u8); } catch { return; }
+      if (parsed.tfi !== TFI_HOST_TO_PN532 || !parsed.payload.length) return;
+      const ccidPkt = buildCcidEscapeFrame(parsed.payload, this._ccidSeq = (this._ccidSeq + 1) & 0xFF);
+      const chunkMax = Math.max(32, this._packetSizeOut || 64);
+      for (let off = 0; off < ccidPkt.length; off += chunkMax) {
+        const slice = ccidPkt.slice(off, off + chunkMax);
+        const res = await this._device.transferOut(this._epOut, slice);
+        if (res && res.status && res.status !== 'ok') {
+          throw new Error(`WebUSB CCID transferOut failed (${res.status})`);
+        }
+      }
+      // Synthesize PN532 ACK frame immediately so PN532Driver proceeds to await RDR_to_PC_Escape
+      this._pushBytes(ACK_FRAME);
+      return;
+    }
     const chunkMax = Math.max(32, this._packetSizeOut || 64);
     for (let off = 0; off < u8.length; off += chunkMax) {
       const slice = u8.slice(off, off + chunkMax);

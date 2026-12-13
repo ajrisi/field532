@@ -900,6 +900,39 @@ export class PN532Driver {
     const r = await this.sendCommand(CMD_IN_PSL, new Uint8Array([tg, brIt, brTi]));
     return r[0] || 0;
   }
+
+  /**
+   * Parse ISO 14443-4 ATS TA1 bitrate capabilities and negotiate the highest supported
+   * symmetric RF bitrate (212 / 424 / 848 kbps) via PN532 InPSL (0x4E).
+   */
+  async negotiateHighSpeedIso14443A(tg, atsBytes, { maxKbps = 424 } = {}) {
+    const ats = atsBytes instanceof Uint8Array ? atsBytes : new Uint8Array(atsBytes || []);
+    const supportedKbps = [106];
+    let bestCode = 0x00;
+    let bestKbps = 106;
+    // ATS format: [TL, T0, (TA1 if T0 & 0x10), ...]
+    if (ats.length >= 3 && (ats[1] & 0x10)) {
+      const ta1 = ats[2];
+      const both212 = Boolean((ta1 & 0x01) && (ta1 & 0x10));
+      const both424 = Boolean((ta1 & 0x02) && (ta1 & 0x20));
+      const both848 = Boolean((ta1 & 0x04) && (ta1 & 0x40));
+      if (both212) supportedKbps.push(212);
+      if (both424) supportedKbps.push(424);
+      if (both848) supportedKbps.push(848);
+      if (both848 && maxKbps >= 848) { bestCode = 0x03; bestKbps = 848; }
+      else if (both424 && maxKbps >= 424) { bestCode = 0x02; bestKbps = 424; }
+      else if (both212 && maxKbps >= 212) { bestCode = 0x01; bestKbps = 212; }
+    }
+    if (bestCode === 0x00) {
+      return { negotiated: false, kbps: 106, brCode: 0x00, supportedKbps };
+    }
+    const status = await this.inPSL(tg, bestCode, bestCode);
+    if (status === 0x00) {
+      this.log.add(`ISO 14443-4 PPS negotiated ${bestKbps} kbps via InPSL (0x4E)`, { level: 'tag', category: 'pn532' });
+      return { negotiated: true, kbps: bestKbps, brCode: bestCode, supportedKbps };
+    }
+    return { negotiated: false, kbps: 106, brCode: 0x00, status, supportedKbps };
+  }
   async inSelect(tg) {
     const r = await this.sendCommand(CMD_IN_SELECT, new Uint8Array([tg]));
     return r[0] || 0;

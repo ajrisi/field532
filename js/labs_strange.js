@@ -430,15 +430,76 @@ export function decodeFeliCaTransitBlock(block16) {
   };
 }
 
+export function decodeOctopusBalanceBlock(block16) {
+  if (!block16 || block16.length < 4) return null;
+  if (block16.every((b) => b === 0x00)) return null;
+  const raw = ((block16[0] << 24) | (block16[1] << 16) | (block16[2] << 8) | block16[3]) >>> 0;
+  // Standard Hong Kong Octopus encoding: (raw - 350) / 10 = HKD balance (negative allowed down to -35.0 HKD)
+  const balanceHkd = +(((raw - 350) / 10).toFixed(1));
+  return { raw, balanceHkd, rawHex: fmtHex(block16) };
+}
+
+export function decodeFelicaLiteSMcBlock(block16) {
+  if (!block16 || block16.length < 16) return null;
+  const mcAll = block16[2];
+  const sysOp = block16[3];
+  const rfPrm = block16[4];
+  const ckLock = Boolean(block16[1] & 0x80);
+  const mcLocked = mcAll === 0x00;
+  return {
+    ndefEnabled: Boolean(sysOp & 0x01),
+    sysOpHex: `0x${sysOp.toString(16).toUpperCase().padStart(2, '0')}`,
+    rfPrmHex: `0x${rfPrm.toString(16).toUpperCase().padStart(2, '0')}`,
+    mcLocked,
+    ckWriteLocked: ckLock,
+    rwLockMaskHex: fmtHex(block16.slice(0, 2)),
+    rawHex: fmtHex(block16),
+  };
+}
+
+export async function readFelicaLiteSSystemBlocks(drv) {
+  let targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0x88, 0xB4, 0x01, 0x00]), 1200);
+  if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
+  if (!targets.length) throw new PN532Error('No FeliCa Lite-S card (System Code 0x88B4) detected');
+  const t = targets[0];
+  const idm = t.uid.slice(0, 8);
+  const blockSpecs = [
+    [0x80, 'RC (Random Challenge)'],
+    [0x81, 'MAC (MAC / MAC_A)'],
+    [0x82, 'ID (Card ID / DFC)'],
+    [0x83, 'D_ID (Device ID)'],
+    [0x84, 'SER_C (Service Code)'],
+    [0x85, 'SYS_C (System Code)'],
+    [0x86, 'CKV (Card Key Version)'],
+    [0x88, 'MC (Memory Config)'],
+  ];
+  const blocks = [];
+  let mcDecoded = null;
+  let ckv = null;
+  for (const [addr, name] of blockSpecs) {
+    // Service 0x000B (Read-Only) -> LE [0x0B, 0x00]
+    const body = concatBytes(new Uint8Array([0x06]), idm, new Uint8Array([0x01, 0x0B, 0x00, 0x01, 0x80, addr]));
+    const r = await drv.inDataExchange(t.tg, concatBytes(new Uint8Array([body.length + 1]), body), 1200);
+    if (r.status === 0 && r.data.length >= 29 && r.data[10] === 0x00) {
+      const b16 = r.data.slice(13, 29);
+      blocks.push({ addr, addrHex: `0x${addr.toString(16).toUpperCase()}`, name, hex: fmtHex(b16) });
+      if (addr === 0x88) mcDecoded = decodeFelicaLiteSMcBlock(b16);
+      if (addr === 0x86) ckv = b16[0] | (b16[1] << 8);
+    }
+  }
+  return { idm: fmtHex(idm), ckv, mc: mcDecoded, blocks };
+}
+
 export async function readFeliCaTransitHistory(drv, count = 6) {
   let targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0x00, 0x03, 0x01, 0x00]), 1200);
+  if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0x80, 0x08, 0x01, 0x00]), 1200);
   if (!targets.length) targets = await drv.inListPassiveTarget(1, 0x01, new Uint8Array([0x00, 0xFF, 0xFF, 0x01, 0x00]), 1200);
-  if (!targets.length) throw new PN532Error('No FeliCa transit card (Suica/PASMO/ICOCA) detected');
+  if (!targets.length) throw new PN532Error('No FeliCa transit card (Suica/PASMO/ICOCA/Octopus) detected');
   const t = targets[0];
   const idm = t.uid.slice(0, 8);
   const rides = [];
   for (let b = 0; b < count; b++) {
-    // Service 0x090F -> LE bytes [0x0F, 0x09]
+    // Service 0x090F (Suica/PASMO/ICOCA) -> LE bytes [0x0F, 0x09]
     const body = concatBytes(new Uint8Array([0x06]), idm, new Uint8Array([0x01, 0x0F, 0x09, 0x01, 0x80, b & 0xFF]));
     const r = await drv.inDataExchange(t.tg, concatBytes(new Uint8Array([body.length + 1]), body), 1200);
     if (r.status === 0 && r.data.length >= 29 && r.data[10] === 0x00) {
@@ -446,7 +507,22 @@ export async function readFeliCaTransitHistory(drv, count = 6) {
       if (dec) rides.push({ block: b, ...dec });
     }
   }
-  return { idm: fmtHex(idm), latestBalanceYen: rides.length ? rides[0].balanceYen : null, rides };
+  let octopus = null;
+  if (!rides.length) {
+    // Service 0x0117 (Hong Kong Octopus) -> LE bytes [0x17, 0x01]
+    const body = concatBytes(new Uint8Array([0x06]), idm, new Uint8Array([0x01, 0x17, 0x01, 0x01, 0x80, 0x00]));
+    const r = await drv.inDataExchange(t.tg, concatBytes(new Uint8Array([body.length + 1]), body), 1200);
+    if (r.status === 0 && r.data.length >= 29 && r.data[10] === 0x00) {
+      octopus = decodeOctopusBalanceBlock(r.data.slice(13, 29));
+    }
+  }
+  return {
+    idm: fmtHex(idm),
+    latestBalanceYen: rides.length ? rides[0].balanceYen : null,
+    latestBalanceHkd: octopus ? octopus.balanceHkd : null,
+    octopus,
+    rides,
+  };
 }
 
 // =============================================================================

@@ -5,7 +5,7 @@
 
 import { fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes } from './constants.js';
 import { parseBerTlv } from './iso7816.js';
-import { sha256Hex, sha1Bytes, aes128CbcEncrypt, aes128Cmac } from './crypto_extra.js';
+import { sha256Hex, sha1Bytes, aes128EncryptBlock, aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac } from './crypto_extra.js';
 import { des3CbcEncrypt, des3CbcDecrypt, desRetailMac } from './des3.js';
 
 function isSw9000(r) {
@@ -1076,6 +1076,8 @@ export async function authenticateEPassportBac(drv, tg, { docNumber, dob, expiry
   for (let i = 0; i < 16; i++) kSeedSession[i] = kIfd[i] ^ kIc[i];
   const ksEnc = adjustDesOddParity(sha1Bytes(concatBytes(kSeedSession, new Uint8Array([0x00, 0x00, 0x00, 0x01]))).slice(0, 16));
   const ksMac = adjustDesOddParity(sha1Bytes(concatBytes(kSeedSession, new Uint8Array([0x00, 0x00, 0x00, 0x02]))).slice(0, 16));
+  // Initial 8-byte Send Sequence Counter (SSC) = RND.IC[4..7] || RND.IFD[4..7] (ICAO 9303 Part 11 §9.8.6)
+  const ssc = concatBytes(rndIc.slice(4, 8), rndIfd.slice(4, 8));
 
   drv.log.add('ICAO 9303 ePassport BAC mutual authentication succeeded (session keys established)', { level: 'tag', category: 'tag' });
   return {
@@ -1084,6 +1086,481 @@ export async function authenticateEPassportBac(drv, tg, { docNumber, dob, expiry
     rndIcHex: fmtHexCompact(rndIc),
     ksEncHex: fmtHexCompact(ksEnc),
     ksMacHex: fmtHexCompact(ksMac),
+    sscHex: fmtHexCompact(ssc),
+  };
+}
+
+// =============================================================================
+// ICAO 9303 ePASSPORT BAC SECURE MESSAGING (DG1 MRZ + DG2 PORTRAIT)
+// =============================================================================
+
+function iso9797Pad8(bytes) {
+  const padLen = 8 - (bytes.length % 8);
+  const out = new Uint8Array(bytes.length + padLen);
+  out.set(bytes);
+  out[bytes.length] = 0x80;
+  return out;
+}
+
+function iso9797Unpad8(bytes) {
+  for (let i = bytes.length - 1; i >= 0; i--) {
+    if (bytes[i] === 0x80) return bytes.slice(0, i);
+    if (bytes[i] !== 0x00) break;
+  }
+  return bytes;
+}
+
+function encodeBerLen(n) {
+  if (n < 0x80) return new Uint8Array([n]);
+  if (n < 0x100) return new Uint8Array([0x81, n]);
+  return new Uint8Array([0x82, (n >> 8) & 0xFF, n & 0xFF]);
+}
+
+export function incrementBacSsc(ssc8) {
+  const out = new Uint8Array(ssc8 instanceof Uint8Array ? ssc8 : parseHex(ssc8));
+  if (out.length !== 8) throw new Error('BAC SSC must be 8 bytes');
+  for (let i = 7; i >= 0; i--) {
+    out[i] = (out[i] + 1) & 0xFF;
+    if (out[i] !== 0) break;
+  }
+  return out;
+}
+
+/**
+ * Wrap a plaintext ISO 7816-4 APDU into an ICAO 9303 BAC Secure Messaging APDU
+ * (CLA |= 0x0C, DO'87' encrypted command data, DO'97' Le, DO'8E' ISO 9797-1 Alg 3 Retail MAC).
+ * Mutates `session.ssc` (+1 before MAC).
+ */
+export function wrapBacSecureApdu(plainApdu, session) {
+  const apdu = plainApdu instanceof Uint8Array ? plainApdu : parseHex(plainApdu);
+  const ksEnc = session.ksEnc instanceof Uint8Array ? session.ksEnc : parseHex(session.ksEncHex);
+  const ksMac = session.ksMac instanceof Uint8Array ? session.ksMac : parseHex(session.ksMacHex);
+  session.ssc = incrementBacSsc(session.ssc || session.sscHex);
+  session.sscHex = fmtHexCompact(session.ssc);
+
+  const cla = apdu[0] | 0x0C;
+  const cmdHdr = new Uint8Array([cla, apdu[1], apdu[2], apdu[3]]);
+  const paddedHdr = iso9797Pad8(cmdHdr);
+
+  let cmdData = new Uint8Array(0);
+  let le = null;
+  if (apdu.length === 5) {
+    le = apdu[4];
+  } else if (apdu.length > 5) {
+    const lc = apdu[4];
+    cmdData = apdu.slice(5, 5 + lc);
+    if (apdu.length > 5 + lc) le = apdu[5 + lc];
+  }
+
+  let do87 = new Uint8Array(0);
+  if (cmdData.length) {
+    const enc = des3CbcEncrypt(iso9797Pad8(cmdData), ksEnc, new Uint8Array(8));
+    const val = concatBytes(new Uint8Array([0x01]), enc);
+    do87 = concatBytes(new Uint8Array([0x87]), encodeBerLen(val.length), val);
+  }
+  const do97 = le !== null ? new Uint8Array([0x97, 0x01, le & 0xFF]) : new Uint8Array(0);
+
+  const m = concatBytes(paddedHdr, do87, do97);
+  const n = iso9797Pad8(concatBytes(session.ssc, m));
+  const cc = desRetailMac(n, ksMac);
+  const do8e = concatBytes(new Uint8Array([0x8E, 0x08]), cc);
+
+  const body = concatBytes(do87, do97, do8e);
+  return concatBytes(cmdHdr, new Uint8Array([body.length]), body, new Uint8Array([0x00]));
+}
+
+/**
+ * Verify and decrypt an ICAO 9303 BAC Secure Messaging response (DO'87', DO'99', DO'8E').
+ * Increments `session.ssc` (+1 before verifying DO'8E').
+ */
+export function unwrapBacSecureResponse(respBytes, session) {
+  const raw = respBytes instanceof Uint8Array ? respBytes : parseHex(respBytes);
+  const ksEnc = session.ksEnc instanceof Uint8Array ? session.ksEnc : parseHex(session.ksEncHex);
+  const ksMac = session.ksMac instanceof Uint8Array ? session.ksMac : parseHex(session.ksMacHex);
+  session.ssc = incrementBacSsc(session.ssc || session.sscHex);
+  session.sscHex = fmtHexCompact(session.ssc);
+
+  // Strip trailing outer SW1/SW2 if present
+  const body = raw.length >= 2 ? raw.slice(0, -2) : raw;
+  const outerSw = raw.length >= 2 ? ((raw[raw.length - 2] << 8) | raw[raw.length - 1]) : 0;
+
+  // Walk top-level SM DOs: 0x87 (encrypted data), 0x99 (status), 0x8E (MAC)
+  let pos = 0;
+  let do87Raw = new Uint8Array(0);
+  let do87Val = null;
+  let do99Raw = new Uint8Array(0);
+  let innerSw = outerSw;
+  let do8eMac = null;
+
+  while (pos < body.length) {
+    const start = pos;
+    const tag = body[pos++];
+    if (pos >= body.length) break;
+    let len = body[pos++];
+    if (len === 0x81) len = body[pos++];
+    else if (len === 0x82) { len = (body[pos] << 8) | body[pos + 1]; pos += 2; }
+    const val = body.slice(pos, pos + len);
+    const full = body.slice(start, pos + len);
+    pos += len;
+    if (tag === 0x87) { do87Raw = full; do87Val = val; }
+    else if (tag === 0x99) { do99Raw = full; if (val.length === 2) innerSw = (val[0] << 8) | val[1]; }
+    else if (tag === 0x8E) { do8eMac = val; }
+  }
+
+  let macVerified = false;
+  if (do8eMac && do8eMac.length === 8) {
+    const k = iso9797Pad8(concatBytes(session.ssc, do87Raw, do99Raw));
+    const expected = desRetailMac(k, ksMac);
+    macVerified = equalBytes(expected, do8eMac);
+    if (!macVerified) throw new Error('ePassport BAC Secure Messaging response MAC verification failed');
+  }
+
+  let data = new Uint8Array(0);
+  if (do87Val && do87Val.length > 1 && do87Val[0] === 0x01) {
+    data = iso9797Unpad8(des3CbcDecrypt(do87Val.slice(1), ksEnc, new Uint8Array(8)));
+  }
+  return { ok: innerSw === 0x9000, sw: innerSw, macVerified, data };
+}
+
+/**
+ * Parse ICAO 9303 EF.DG1 (BER-TLV 61 -> 5F 1F -> ASCII MRZ) for TD3 passports (2x44) or TD1 IDs (3x30).
+ */
+export function parseEPassportDg1Mrz(dg1Bytes) {
+  const raw = dg1Bytes instanceof Uint8Array ? dg1Bytes : parseHex(dg1Bytes);
+  // Locate tag 5F 1F inside DG1 (or accept raw ASCII MRZ bytes directly)
+  let mrzBytes = raw;
+  for (let i = 0; i + 2 < raw.length; i++) {
+    if (raw[i] === 0x5F && raw[i + 1] === 0x1F) {
+      let len = raw[i + 2];
+      let off = i + 3;
+      if (len === 0x81) { len = raw[off++]; }
+      mrzBytes = raw.slice(off, off + len);
+      break;
+    }
+  }
+  const mrz = new TextDecoder().decode(mrzBytes).replace(/[\r\n]/g, '');
+  if (mrz.length >= 88) {
+    const l1 = mrz.slice(0, 44);
+    const l2 = mrz.slice(44, 88);
+    const nameParts = l1.slice(5).split('<<');
+    return {
+      format: 'TD3',
+      docType: l1.slice(0, 2).replace(/</g, ''),
+      issuingState: l1.slice(2, 5).replace(/</g, ''),
+      surname: (nameParts[0] || '').replace(/</g, ' ').trim(),
+      givenNames: (nameParts[1] || '').replace(/</g, ' ').trim(),
+      docNumber: l2.slice(0, 9).replace(/</g, ''),
+      nationality: l2.slice(10, 13).replace(/</g, ''),
+      dob: l2.slice(13, 19),
+      sex: l2.slice(20, 21),
+      expiry: l2.slice(21, 27),
+      rawMrz: `${l1}\n${l2}`,
+    };
+  }
+  if (mrz.length >= 90) {
+    const l1 = mrz.slice(0, 30);
+    const l2 = mrz.slice(30, 60);
+    const l3 = mrz.slice(60, 90);
+    const nameParts = l3.split('<<');
+    return {
+      format: 'TD1',
+      docType: l1.slice(0, 2).replace(/</g, ''),
+      issuingState: l1.slice(2, 5).replace(/</g, ''),
+      docNumber: l1.slice(5, 14).replace(/</g, ''),
+      dob: l2.slice(0, 6),
+      sex: l2.slice(7, 8),
+      expiry: l2.slice(8, 14),
+      nationality: l2.slice(15, 18).replace(/</g, ''),
+      surname: (nameParts[0] || '').replace(/</g, ' ').trim(),
+      givenNames: (nameParts[1] || '').replace(/</g, ' ').trim(),
+      rawMrz: `${l1}\n${l2}\n${l3}`,
+    };
+  }
+  return { format: 'UNKNOWN', rawMrz: mrz };
+}
+
+/**
+ * Extract the embedded JPEG or JPEG2000 facial portrait from ICAO 9303 EF.DG2 biometric container.
+ */
+export function extractEPassportDg2Portrait(dg2Bytes) {
+  const raw = dg2Bytes instanceof Uint8Array ? dg2Bytes : parseHex(dg2Bytes);
+  for (let i = 0; i + 3 < raw.length; i++) {
+    if (raw[i] === 0xFF && raw[i + 1] === 0xD8 && raw[i + 2] === 0xFF) {
+      return { format: 'JPEG', offset: i, byteLength: raw.length - i, imageBytes: raw.slice(i) };
+    }
+    if (i + 5 < raw.length && raw[i] === 0x00 && raw[i + 1] === 0x00 && raw[i + 2] === 0x00 && raw[i + 3] === 0x0C && raw[i + 4] === 0x6A && raw[i + 5] === 0x50) {
+      return { format: 'JPEG2000 (JP2)', offset: i, byteLength: raw.length - i, imageBytes: raw.slice(i) };
+    }
+    if (raw[i] === 0xFF && raw[i + 1] === 0x4F && raw[i + 2] === 0xFF && raw[i + 3] === 0x51) {
+      return { format: 'JPEG2000 Codestream', offset: i, byteLength: raw.length - i, imageBytes: raw.slice(i) };
+    }
+  }
+  return null;
+}
+
+/**
+ * Select and read EF.DG1 (01 01) over an established ePassport BAC Secure Messaging session.
+ */
+export async function readEPassportDg1Mrz(drv, tg, bacSession) {
+  const selApdu = wrapBacSecureApdu(parseHex('00A4020C020101'), bacSession);
+  const rSel = await drv.inDataExchange(tg, selApdu, 1500);
+  if (rSel.status !== 0) throw new Error('ePassport SM SELECT EF.DG1 failed');
+  const uSel = unwrapBacSecureResponse(rSel.data, bacSession);
+  if (!uSel.ok) throw new Error(`ePassport SELECT EF.DG1 rejected (SW=0x${uSel.sw.toString(16).toUpperCase()})`);
+
+  const rdApdu = wrapBacSecureApdu(parseHex('00B0000060'), bacSession);
+  const rRd = await drv.inDataExchange(tg, rdApdu, 1500);
+  if (rRd.status !== 0) throw new Error('ePassport SM READ BINARY EF.DG1 failed');
+  const uRd = unwrapBacSecureResponse(rRd.data, bacSession);
+  if (!uRd.ok) throw new Error(`ePassport READ EF.DG1 rejected (SW=0x${uRd.sw.toString(16).toUpperCase()})`);
+  return { rawHex: fmtHex(uRd.data), macVerified: uRd.macVerified, mrz: parseEPassportDg1Mrz(uRd.data) };
+}
+
+// =============================================================================
+// MIFARE PLUS SL0->SL3 PERSONALIZATION & SL3 AES-128 AUTH / READ / WRITE
+// =============================================================================
+
+export async function mifarePlusSl0WritePerso(drv, tg, blockAddr, data16Hex) {
+  const data = parseHex(data16Hex);
+  if (data.length !== 16) throw new Error('MIFARE Plus WritePerso data must be 16 bytes (32 hex chars)');
+  const cmd = concatBytes(new Uint8Array([0xA8, blockAddr & 0xFF, (blockAddr >> 8) & 0xFF]), data);
+  const r = await drv.inDataExchange(tg, cmd, 1500);
+  if (r.status !== 0 || !r.data.length || r.data[0] !== 0x90) {
+    throw new Error(`MIFARE Plus SL0 WritePerso (0xA8) failed (SC=0x${(r.data?.[0] ?? 0).toString(16).toUpperCase()})`);
+  }
+  return { ok: true, blockAddr };
+}
+
+export async function mifarePlusSl0CommitPerso(drv, tg) {
+  const r = await drv.inDataExchange(tg, new Uint8Array([0xAA]), 1500);
+  if (r.status !== 0 || !r.data.length || r.data[0] !== 0x90) {
+    throw new Error(`MIFARE Plus SL0 CommitPerso (0xAA) failed (SC=0x${(r.data?.[0] ?? 0).toString(16).toUpperCase()})`);
+  }
+  return { ok: true };
+}
+
+/**
+ * Derive MIFARE Plus SL3 AES-128 Session Keys (Kenc, Kmac) from RndA and RndB (NXP AN10834 §4.2).
+ */
+export function deriveMifarePlusSl3SessionKeys(aesKeyBytes, rndA, rndB) {
+  const key = aesKeyBytes instanceof Uint8Array ? aesKeyBytes : parseHex(aesKeyBytes);
+  const xorMid = new Uint8Array(5);
+  for (let i = 0; i < 5; i++) xorMid[i] = rndA[4 + i] ^ rndB[4 + i];
+  const baseA = concatBytes(rndA.slice(11, 16), rndB.slice(11, 16), xorMid, new Uint8Array([0x11]));
+  const baseB = concatBytes(rndA.slice(7, 12), rndB.slice(7, 12), xorMid, new Uint8Array([0x22]));
+  return {
+    kEnc: aes128EncryptBlock(baseA, key),
+    kMac: aes128EncryptBlock(baseB, key),
+  };
+}
+
+/**
+ * MIFARE Plus SL3 First Authentication (0x70) -> establishes TI, R_Ctr, W_Ctr, Kenc, Kmac.
+ */
+export async function mifarePlusSl3FirstAuth(drv, tg, {
+  keyBlock = 0x4000,
+  keyHex = 'FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',
+  rndAOverride = null,
+} = {}) {
+  const key = parseHex(keyHex);
+  if (key.length !== 16) throw new Error('MIFARE Plus SL3 AES-128 key must be 16 bytes (32 hex chars)');
+  const r1 = await drv.inDataExchange(tg, new Uint8Array([0x70, keyBlock & 0xFF, (keyBlock >> 8) & 0xFF, 0x00]), 1500);
+  if (r1.status !== 0 || r1.data.length < 17 || r1.data[0] !== 0x90) {
+    throw new Error(`MIFARE Plus SL3 FirstAuth step 1 failed (SC=0x${(r1.data?.[0] ?? 0).toString(16).toUpperCase()})`);
+  }
+  const rndB = aes128CbcDecrypt(r1.data.slice(1, 17), key, new Uint8Array(16));
+  const rndBPrime = concatBytes(rndB.slice(1), rndB.slice(0, 1));
+  const rndA = rndAOverride ? new Uint8Array(rndAOverride) : crypto.getRandomValues(new Uint8Array(16));
+  const encAB = aes128CbcEncrypt(concatBytes(rndA, rndBPrime), key, new Uint8Array(16));
+  const r2 = await drv.inDataExchange(tg, concatBytes(new Uint8Array([0x72]), encAB), 1500);
+  if (r2.status !== 0 || r2.data.length < 33 || r2.data[0] !== 0x90) {
+    throw new Error(`MIFARE Plus SL3 FirstAuth step 2 failed (SC=0x${(r2.data?.[0] ?? 0).toString(16).toUpperCase()})`);
+  }
+  const dec = aes128CbcDecrypt(r2.data.slice(1, 33), key, new Uint8Array(16));
+  const ti = dec.slice(0, 4);
+  const rndAPrimeGot = dec.slice(4, 20);
+  const rndAPrimeExp = concatBytes(rndA.slice(1), rndA.slice(0, 1));
+  if (!equalBytes(rndAPrimeGot, rndAPrimeExp)) {
+    throw new Error('MIFARE Plus SL3 FirstAuth RndA verification mismatch');
+  }
+  const piccCap2 = dec.slice(20, 26);
+  const { kEnc, kMac } = deriveMifarePlusSl3SessionKeys(key, rndA, rndB);
+  return {
+    authenticated: true,
+    keyBlock,
+    ti,
+    tiHex: fmtHexCompact(ti),
+    rCtr: 0,
+    wCtr: 0,
+    kEnc,
+    kMac,
+    piccCap2Hex: fmtHexCompact(piccCap2),
+  };
+}
+
+function truncateMfpMac(mac16) {
+  // Odd-indexed bytes (1, 3, 5, 7, 9, 11, 13, 15) per NXP AN10834
+  const out = new Uint8Array(8);
+  for (let i = 0; i < 8; i++) out[i] = mac16[i * 2 + 1];
+  return out;
+}
+
+export async function mifarePlusSl3ReadBlock(drv, tg, session, blockAddr, blockCount = 1) {
+  const rc = session.rCtr & 0xFFFF;
+  const macInput = new Uint8Array([
+    0x31, rc & 0xFF, (rc >> 8) & 0xFF,
+    session.ti[0], session.ti[1], session.ti[2], session.ti[3],
+    blockAddr & 0xFF, (blockAddr >> 8) & 0xFF, blockCount & 0xFF,
+  ]);
+  const mac8 = truncateMfpMac(aes128Cmac(session.kMac, macInput));
+  const cmd = concatBytes(new Uint8Array([0x31, blockAddr & 0xFF, (blockAddr >> 8) & 0xFF, blockCount & 0xFF]), mac8);
+  const r = await drv.inDataExchange(tg, cmd, 1500);
+  if (r.status !== 0 || r.data.length < 1 + blockCount * 16 || r.data[0] !== 0x90) {
+    throw new Error(`MIFARE Plus SL3 Read (0x31) failed (SC=0x${(r.data?.[0] ?? 0).toString(16).toUpperCase()})`);
+  }
+  session.rCtr = (session.rCtr + 1) & 0xFFFF;
+  const data = r.data.slice(1, 1 + blockCount * 16);
+  return { ok: true, blockAddr, blockCount, data, hex: fmtHex(data) };
+}
+
+export async function mifarePlusSl3WriteBlock(drv, tg, session, blockAddr, data16Hex) {
+  const plain = parseHex(data16Hex);
+  if (plain.length !== 16) throw new Error('MIFARE Plus SL3 block write requires 16 bytes (32 hex chars)');
+  const wc = session.wCtr & 0xFFFF;
+  const rc = session.rCtr & 0xFFFF;
+  const iv = new Uint8Array([
+    session.ti[0], session.ti[1], session.ti[2], session.ti[3],
+    rc & 0xFF, (rc >> 8) & 0xFF, wc & 0xFF, (wc >> 8) & 0xFF,
+    rc & 0xFF, (rc >> 8) & 0xFF, wc & 0xFF, (wc >> 8) & 0xFF,
+    rc & 0xFF, (rc >> 8) & 0xFF, wc & 0xFF, (wc >> 8) & 0xFF,
+  ]);
+  const encData = aes128CbcEncrypt(plain, session.kEnc, iv);
+  const macInput = concatBytes(
+    new Uint8Array([0xA1, wc & 0xFF, (wc >> 8) & 0xFF, session.ti[0], session.ti[1], session.ti[2], session.ti[3], blockAddr & 0xFF, (blockAddr >> 8) & 0xFF]),
+    encData,
+  );
+  const mac8 = truncateMfpMac(aes128Cmac(session.kMac, macInput));
+  const cmd = concatBytes(new Uint8Array([0xA1, blockAddr & 0xFF, (blockAddr >> 8) & 0xFF]), encData, mac8);
+  const r = await drv.inDataExchange(tg, cmd, 1500);
+  if (r.status !== 0 || !r.data.length || r.data[0] !== 0x90) {
+    throw new Error(`MIFARE Plus SL3 Write (0xA1) failed (SC=0x${(r.data?.[0] ?? 0).toString(16).toUpperCase()})`);
+  }
+  session.wCtr = (session.wCtr + 1) & 0xFFFF;
+  return { ok: true, blockAddr, bytesWritten: 16 };
+}
+
+// =============================================================================
+// CALYPSO SFI TRANSIT RECORD DECODERS (SFI 0x07 / 0x08 / 0x09) & CLIPPER DESFIRE
+// =============================================================================
+
+function readBitsBe(bytes, bitOffset, bitLen) {
+  let val = 0;
+  for (let i = 0; i < bitLen; i++) {
+    const pos = bitOffset + i;
+    const byteIdx = pos >> 3;
+    const bitIdx = 7 - (pos & 7);
+    const bit = byteIdx < bytes.length ? ((bytes[byteIdx] >> bitIdx) & 1) : 0;
+    val = (val << 1) | bit;
+  }
+  return val >>> 0;
+}
+
+function calypsoDaysToIsoDate(daysSince1997) {
+  if (!daysSince1997) return 'Unset';
+  const d = new Date(Date.UTC(1997, 0, 1) + daysSince1997 * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Decode Calypso Intercode / Navigo / Opus / Rav-Kav SFI 0x07 Environment record.
+ */
+export function decodeCalypsoEnvironmentRecord(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : parseHex(bytes);
+  if (b.length < 8) return null;
+  const appVersion = readBitsBe(b, 0, 6);
+  const countryCode = readBitsBe(b, 6, 12);
+  const networkId = readBitsBe(b, 18, 12);
+  const issuerId = readBitsBe(b, 30, 8);
+  const endDays = readBitsBe(b, 38, 14);
+  return {
+    appVersion,
+    countryCodeHex: `0x${countryCode.toString(16).toUpperCase().padStart(3, '0')}`,
+    networkIdHex: `0x${networkId.toString(16).toUpperCase().padStart(3, '0')}`,
+    issuerId,
+    endDate: calypsoDaysToIsoDate(endDays),
+    rawHex: fmtHex(b),
+  };
+}
+
+/**
+ * Decode Calypso Intercode SFI 0x08 Event / Trip Log record (date since 1997-01-01 + time in minutes).
+ */
+export function decodeCalypsoEventRecord(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : parseHex(bytes);
+  if (b.length < 6 || b.every((x) => x === 0x00)) return null;
+  const dateDays = readBitsBe(b, 0, 14);
+  const timeMins = readBitsBe(b, 14, 11);
+  const hh = Math.floor(timeMins / 60) % 24;
+  const mm = timeMins % 60;
+  const transportCode = readBitsBe(b, 25, 4);
+  const transportNames = { 1: 'Urban Bus', 2: 'Interurban Bus', 3: 'Metro / Subway', 4: 'Tram', 5: 'Train / Rail', 8: 'Parking' };
+  const locationId = readBitsBe(b, 29, 16);
+  return {
+    date: calypsoDaysToIsoDate(dateDays),
+    time: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
+    transport: transportNames[transportCode] || `Mode ${transportCode}`,
+    locationId,
+    rawHex: fmtHex(b),
+  };
+}
+
+/**
+ * Decode Calypso Intercode SFI 0x09 Contract / Pass record.
+ */
+export function decodeCalypsoContractRecord(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : parseHex(bytes);
+  if (b.length < 8 || b.every((x) => x === 0x00)) return null;
+  const provider = readBitsBe(b, 0, 8);
+  const tariff = readBitsBe(b, 8, 16);
+  const startDays = readBitsBe(b, 24, 14);
+  const endDays = readBitsBe(b, 38, 14);
+  return {
+    provider,
+    tariffHex: `0x${tariff.toString(16).toUpperCase().padStart(4, '0')}`,
+    startDate: calypsoDaysToIsoDate(startDays),
+    endDate: calypsoDaysToIsoDate(endDays),
+    rawHex: fmtHex(b),
+  };
+}
+
+/**
+ * Decode San Francisco Bay Area Clipper Card (DESFire AID 0x9011F2):
+ *   File 0x08 (8B): bytes 1..4 = big-endian uint32 Card Serial Number
+ *   File 0x02 (32B): bytes 18..19 = big-endian int16 Cash Balance in USD cents; bytes 12..13 = tx counter
+ */
+export function decodeClipperCardData(file08Bytes, file02Bytes) {
+  const f8 = file08Bytes instanceof Uint8Array ? file08Bytes : (file08Bytes ? parseHex(file08Bytes) : new Uint8Array(0));
+  const f2 = file02Bytes instanceof Uint8Array ? file02Bytes : (file02Bytes ? parseHex(file02Bytes) : new Uint8Array(0));
+  let serialNumber = null;
+  if (f8.length >= 5) {
+    serialNumber = ((f8[1] << 24) | (f8[2] << 16) | (f8[3] << 8) | f8[4]) >>> 0;
+  }
+  let balanceCents = null;
+  let balanceUsd = null;
+  let txCounter = null;
+  if (f2.length >= 20) {
+    const dv = new DataView(f2.buffer, f2.byteOffset, f2.byteLength);
+    balanceCents = dv.getInt16(18, false);
+    balanceUsd = +(balanceCents / 100).toFixed(2);
+    txCounter = dv.getUint16(12, false);
+  }
+  return {
+    platform: 'Clipper Card (San Francisco Bay Area)',
+    aid: '9011F2',
+    serialNumber,
+    balanceCents,
+    balanceUsd,
+    txCounter,
   };
 }
 

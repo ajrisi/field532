@@ -2,7 +2,7 @@
 // Field532 | Created by Adam Risi <ajrisi@gmail.com> | MIT License
 
 import { fmtHex, fmtHexCompact, parseHex, concatBytes, equalBytes } from './constants.js';
-import { aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac } from './crypto_extra.js';
+import { aes128EncryptBlock, aes128CbcEncrypt, aes128CbcDecrypt, aes128Cmac } from './crypto_extra.js';
 import { des3CbcEncrypt, des3CbcDecrypt } from './des3.js';
 import { encodeRecords } from './ndef.js';
 
@@ -992,6 +992,127 @@ export async function desfireGetValue(drv, tg, aidHex, fileId) {
   if (!r.ok || r.data.length < 4) throw new Error(`DESFire GetValue failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
   const dv = new DataView(r.data.buffer, r.data.byteOffset, 4);
   return { fileId, value: dv.getInt32(0, true) };
+}
+
+/**
+ * DESFire FormatPICC (0xFC): erases all applications and files (requires PICC Master Key auth first).
+ */
+export async function desfireFormatPicc(drv, tg) {
+  const r = await desfireExchange(drv, tg, 0xFC, new Uint8Array(0));
+  if (!r.ok) throw new Error(`DESFire FormatPICC (0xFC) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { ok: true, sw: r.sw };
+}
+
+/**
+ * DESFire CreateApplication (0xCA): creates a 3-byte AID application (default keySettings2=0x81 -> 1 AES-128 key).
+ */
+export async function desfireCreateApplication(drv, tg, { aidHex, keySettings1 = 0x0F, keySettings2 = 0x81 } = {}) {
+  const aid = parseHex(aidHex);
+  if (aid.length !== 3) throw new Error('DESFire AID must be 3 bytes (6 hex chars)');
+  const params = concatBytes(aid, new Uint8Array([keySettings1 & 0xFF, keySettings2 & 0xFF]));
+  const r = await desfireExchange(drv, tg, 0xCA, params);
+  if (!r.ok) throw new Error(`DESFire CreateApplication (0xCA) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { ok: true, aidHex: fmtHexCompact(aid), keySettings1: keySettings1 & 0xFF, keySettings2: keySettings2 & 0xFF };
+}
+
+/**
+ * DESFire DeleteApplication (0xDA): deletes a 3-byte AID application.
+ */
+export async function desfireDeleteApplication(drv, tg, aidHex) {
+  const aid = parseHex(aidHex);
+  if (aid.length !== 3) throw new Error('DESFire AID must be 3 bytes (6 hex chars)');
+  const r = await desfireExchange(drv, tg, 0xDA, aid);
+  if (!r.ok) throw new Error(`DESFire DeleteApplication (0xDA) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { ok: true, aidHex: fmtHexCompact(aid) };
+}
+
+/**
+ * DESFire CreateStdDataFile (0xCD): creates a standard data file inside the selected (or specified) AID.
+ */
+export async function desfireCreateStdDataFile(drv, tg, {
+  aidHex = '',
+  fileId = 0,
+  commMode = 0x00,
+  accessRightsHex = 'EEEE',
+  fileSize = 256,
+} = {}) {
+  if (aidHex) {
+    const aid = parseHex(aidHex);
+    if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
+  }
+  const ar = parseHex(accessRightsHex);
+  if (ar.length !== 2) throw new Error('Access rights must be 2 bytes (4 hex chars)');
+  const sz = Math.max(1, Number(fileSize) || 256);
+  const params = new Uint8Array([
+    fileId & 0xFF, commMode & 0xFF, ar[0], ar[1],
+    sz & 0xFF, (sz >> 8) & 0xFF, (sz >> 16) & 0xFF,
+  ]);
+  const r = await desfireExchange(drv, tg, 0xCD, params);
+  if (!r.ok) throw new Error(`DESFire CreateStdDataFile (0xCD) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { ok: true, fileId: fileId & 0xFF, fileSize: sz };
+}
+
+/**
+ * DESFire CreateValueFile (0xCC): creates a signed 32-bit value/purse file.
+ */
+export async function desfireCreateValueFile(drv, tg, {
+  aidHex = '',
+  fileId = 1,
+  commMode = 0x00,
+  accessRightsHex = 'EEEE',
+  lowerLimit = 0,
+  upperLimit = 10000,
+  initialValue = 0,
+  limitedCredit = 0,
+} = {}) {
+  if (aidHex) {
+    const aid = parseHex(aidHex);
+    if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
+  }
+  const ar = parseHex(accessRightsHex);
+  if (ar.length !== 2) throw new Error('Access rights must be 2 bytes (4 hex chars)');
+  const params = new Uint8Array(17);
+  const dv = new DataView(params.buffer);
+  params[0] = fileId & 0xFF;
+  params[1] = commMode & 0xFF;
+  params[2] = ar[0];
+  params[3] = ar[1];
+  dv.setInt32(4, Number(lowerLimit) || 0, true);
+  dv.setInt32(8, Number(upperLimit) || 10000, true);
+  dv.setInt32(12, Number(initialValue) || 0, true);
+  params[16] = limitedCredit & 0xFF;
+  const r = await desfireExchange(drv, tg, 0xCC, params);
+  if (!r.ok) throw new Error(`DESFire CreateValueFile (0xCC) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { ok: true, fileId: fileId & 0xFF, lowerLimit, upperLimit, initialValue };
+}
+
+/**
+ * DESFire CreateLinearRecordFile (0xC1): creates a fixed-size linear record log file.
+ */
+export async function desfireCreateLinearRecordFile(drv, tg, {
+  aidHex = '',
+  fileId = 2,
+  commMode = 0x00,
+  accessRightsHex = 'EEEE',
+  recordSize = 16,
+  maxRecords = 10,
+} = {}) {
+  if (aidHex) {
+    const aid = parseHex(aidHex);
+    if (aid.length === 3) await desfireExchange(drv, tg, 0x5A, aid);
+  }
+  const ar = parseHex(accessRightsHex);
+  if (ar.length !== 2) throw new Error('Access rights must be 2 bytes (4 hex chars)');
+  const rSz = Math.max(1, Number(recordSize) || 16);
+  const maxR = Math.max(1, Number(maxRecords) || 10);
+  const params = new Uint8Array([
+    fileId & 0xFF, commMode & 0xFF, ar[0], ar[1],
+    rSz & 0xFF, (rSz >> 8) & 0xFF, (rSz >> 16) & 0xFF,
+    maxR & 0xFF, (maxR >> 8) & 0xFF, (maxR >> 16) & 0xFF,
+  ]);
+  const r = await desfireExchange(drv, tg, 0xC1, params);
+  if (!r.ok) throw new Error(`DESFire CreateLinearRecordFile (0xC1) failed (SW=0x${r.sw.toString(16).toUpperCase()})`);
+  return { ok: true, fileId: fileId & 0xFF, recordSize: rSz, maxRecords: maxR };
 }
 
 export async function desfireAuthLegacyDes3(drv, tg, { keyNo = 0, keyHex = NTAG424_ZERO_KEY_HEX, mode = '3des', rndAOverride = null } = {}) {
@@ -2052,6 +2173,77 @@ export async function disableNtag424Sdm(drv, tg, {
   });
   const verifiedFs = await ntag424GetFileSettings(drv, tg, 0x02, { selectApp: false });
   return { ok: true, sdmResult: res, verifiedFileSettings: verifiedFs };
+}
+
+/**
+ * NTAG 424 DNA SetConfiguration (0x5C, CommMode.Full):
+ *   option 0x00 = PICC Configuration (bit 1 = Random ID [RID], bit 2 = Strong Mod)
+ *   option 0x05 = Failed Authentication Counter (SDM/Auth limit)
+ *   option 0x07 = TagTamper Configuration (0x01 = enable TT permanent monitoring)
+ */
+export async function ntag424SetConfiguration(drv, tg, {
+  session = null,
+  option = 0x00,
+  configBytes = new Uint8Array([0x02]),
+  keyNo = 0,
+  keyHex = NTAG424_ZERO_KEY_HEX,
+} = {}) {
+  const activeSession = session || await ntag424AuthEv2First(drv, tg, { keyNo, keyHex, selectApp: true });
+  const cfg = configBytes instanceof Uint8Array ? configBytes : parseHex(configBytes);
+  const framed = buildEv2FullCommand({
+    cmd: 0x5C,
+    cmdHeader: new Uint8Array([option & 0xFF]),
+    cmdData: cfg,
+    session: activeSession,
+  });
+  const res = await desfireExchange(drv, tg, 0x5C, framed.apduPayload, false);
+  verifyAndUnwrapEv2Response({ sw: res.sw, data: res.data, session: activeSession, expectEncrypted: false });
+  return { ok: true, option: option & 0xFF, configHex: fmtHex(cfg) };
+}
+
+/**
+ * Derive NTAG 424 DNA KSesSDMFileReadENC (NXP AN12196 §4.3.3):
+ *   SV1 = C3 3C 00 01 00 80 || UID(7) || SDMReadCtr_LE(3)
+ *   KSesSDMFileReadENC = AES-CMAC(SDMFileReadKey, SV1)
+ */
+export function deriveNtag424SdmFileReadEncKey({ uidBytes, counter = 1, sdmFileReadKeyBytes }) {
+  const uid = uidBytes instanceof Uint8Array ? uidBytes : parseHex(uidBytes);
+  const key = sdmFileReadKeyBytes instanceof Uint8Array ? sdmFileReadKeyBytes : parseHex(sdmFileReadKeyBytes);
+  if (uid.length !== 7) throw new Error('NTAG 424 DNA UID must be 7 bytes');
+  if (key.length !== 16) throw new Error('SDMFileReadKey must be 16 bytes');
+  const ctrLe = new Uint8Array([counter & 0xFF, (counter >> 8) & 0xFF, (counter >> 16) & 0xFF]);
+  const sv1 = concatBytes(new Uint8Array([0xC3, 0x3C, 0x00, 0x01, 0x00, 0x80]), uid, ctrLe);
+  return { kSesEnc: aes128Cmac(key, sv1), ctrLe };
+}
+
+/**
+ * Encrypt or decrypt NTAG 424 DNA SDMEncFileData (NXP AN12196 §4.3.3):
+ *   IV = AES-128-ECB(KSesSDMFileReadENC, SDMReadCtr_LE(3) || 00*13)
+ *   Ciphertext = AES-128-CBC(KSesSDMFileReadENC, IV, plaintext)
+ */
+export function encryptNtag424SdmFileData({ uidBytes, counter = 1, sdmFileReadKeyBytes, plainBytes }) {
+  const plain = plainBytes instanceof Uint8Array ? plainBytes : new TextEncoder().encode(String(plainBytes || ''));
+  if (!plain.length || (plain.length % 16) !== 0) {
+    throw new Error('NTAG 424 DNA SDMEncFileData length must be a non-zero multiple of 16 bytes');
+  }
+  const { kSesEnc, ctrLe } = deriveNtag424SdmFileReadEncKey({ uidBytes, counter, sdmFileReadKeyBytes });
+  const ivInput = concatBytes(ctrLe, new Uint8Array(13));
+  const iv = aes128EncryptBlock(ivInput, kSesEnc);
+  const encBytes = aes128CbcEncrypt(plain, kSesEnc, iv);
+  return { encBytes, encHex: fmtHexCompact(encBytes), kSesEncHex: fmtHexCompact(kSesEnc) };
+}
+
+export function decryptNtag424SdmFileData({ uidBytes, counter = 1, sdmFileReadKeyBytes, encHex }) {
+  const encBytes = encHex instanceof Uint8Array ? encHex : parseHex(encHex);
+  if (!encBytes.length || (encBytes.length % 16) !== 0) {
+    throw new Error('NTAG 424 DNA SDMEncFileData ciphertext must be a non-zero multiple of 16 bytes');
+  }
+  const { kSesEnc, ctrLe } = deriveNtag424SdmFileReadEncKey({ uidBytes, counter, sdmFileReadKeyBytes });
+  const ivInput = concatBytes(ctrLe, new Uint8Array(13));
+  const iv = aes128EncryptBlock(ivInput, kSesEnc);
+  const plainBytes = aes128CbcDecrypt(encBytes, kSesEnc, iv);
+  const text = new TextDecoder().decode(plainBytes).replace(/\0+$/, '');
+  return { plainBytes, plainHex: fmtHexCompact(plainBytes), text, kSesEncHex: fmtHexCompact(kSesEnc) };
 }
 
 /**

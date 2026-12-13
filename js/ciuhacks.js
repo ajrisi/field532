@@ -1381,3 +1381,118 @@ export async function unbrickMagicCard(drv, {
     `Unbrick failed after trying [${attempted.join(', ') || strat}]. Verify the tag is centered on the antenna and check Sector 0 Key A / Key B (e.g. source dump Sector 0 keys if cloned before bricking).`,
   );
 }
+
+// =============================================================================
+// MIFARE CLASSIC WEAK-PRNG / STATIC-NONCE POSTURE AUDIT (READ-ONLY)
+// =============================================================================
+
+/**
+ * Pure classifier for a sequence of 4-byte MIFARE Classic tag nonces (nt).
+ * Identifies Static Nonce (FM11RF08S / backdoor clone), Repeated Nonce, Weak LFSR PRNG,
+ * or Hardened/Random PRNG posture without performing any key-recovery attack.
+ */
+export function classifyMifareNonces(noncesHex) {
+  const list = (noncesHex || []).map((s) => String(s || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase()).filter((s) => s.length === 8);
+  const total = list.length;
+  const unique = [...new Set(list)];
+  if (!total) {
+    return {
+      verdict: 'no_data',
+      severity: 'info',
+      label: 'No Nonces Captured',
+      summary: 'No valid 4-byte MIFARE Classic tag nonces (nt) were returned.',
+      totalSamples: 0,
+      uniqueCount: 0,
+      nonces: [],
+    };
+  }
+  if (total >= 2 && unique.length === 1) {
+    return {
+      verdict: 'static_nonce',
+      severity: 'critical',
+      label: 'CRITICAL - Static Nonce (FM11RF08S / Clone)',
+      summary: `All ${total} consecutive auth probes returned identical nt = ${unique[0]}. Card exhibits a static-nonce PRNG (high risk: vulnerable to static-nested key recovery).`,
+      totalSamples: total,
+      uniqueCount: 1,
+      nonces: list,
+    };
+  }
+  if (unique.length < total) {
+    return {
+      verdict: 'repeated_nonce',
+      severity: 'high',
+      label: 'HIGH - Repeated / Low-Entropy Nonces',
+      summary: `Only ${unique.length} unique nt values across ${total} probes (${total - unique.length} collision(s)). Card uses a short-period or weakly seeded PRNG.`,
+      totalSamples: total,
+      uniqueCount: unique.length,
+      nonces: list,
+    };
+  }
+  // Check if any consecutive pair is within <= 64 Crypto1 PRNG LFSR steps (weak predictable LFSR)
+  let shortLfsrLinks = 0;
+  for (let i = 0; i + 1 < list.length; i++) {
+    const a = parseInt(list[i], 16) >>> 0;
+    const b = parseInt(list[i + 1], 16) >>> 0;
+    let cur = a;
+    for (let step = 1; step <= 64; step++) {
+      cur = crypto1PrngSuccessor(cur, 1);
+      if (cur === b) { shortLfsrLinks++; break; }
+    }
+  }
+  if (shortLfsrLinks > 0) {
+    return {
+      verdict: 'weak_prng',
+      severity: 'medium',
+      label: 'MEDIUM - Predictable 16-bit LFSR PRNG',
+      summary: `${total}/${total} nonces unique, but ${shortLfsrLinks} consecutive pair(s) sit within <= 64 Crypto1 LFSR steps (classic predictable NXP EV0/Fudan PRNG; migrate to DESFire EV2/EV3 or MIFARE Plus SL3).`,
+      totalSamples: total,
+      uniqueCount: unique.length,
+      shortLfsrLinks,
+      nonces: list,
+    };
+  }
+  return {
+    verdict: 'hardened_prng',
+    severity: 'ok',
+    label: 'OK - Hardened / Non-Repeating Nonce',
+    summary: `All ${total} captured nt nonces are unique with no short-distance LFSR correlation (hardened Classic EV1 / randomized PRNG).`,
+    totalSamples: total,
+    uniqueCount: unique.length,
+    shortLfsrLinks: 0,
+    nonces: list,
+  };
+}
+
+/**
+ * Non-destructive read-only posture audit: captures N consecutive 4-byte tag nonces (nt)
+ * from MIFARE Classic Auth Key A (0x60 <block>) over raw InCommunicateThru and classifies PRNG strength.
+ */
+export async function auditMifareClassicPrng(drv, { samples = 8, block = 0 } = {}) {
+  const count = Math.max(2, Math.min(20, Number(samples) || 8));
+  const blk = Math.max(0, Math.min(255, Number(block) || 0));
+  const nonces = [];
+  let uidHex = '';
+  for (let i = 0; i < count; i++) {
+    const scan = await scanRawIso14443aAnticollision(drv, { keepSelected: true });
+    try {
+      if (!scan.present) break;
+      if (!uidHex && scan.uid) uidHex = fmtHexCompact(scan.uid);
+      // Program TxCRC=ON (0x80), RxCRC=OFF (0x00) to capture raw 4-byte plaintext tag nonce nt
+      await drv.writeRegister([[CIU_TX_MODE, 0x80], [CIU_RX_MODE, 0x00]]);
+      const authReq = new Uint8Array([0x60, blk]);
+      const r = await drv.inCommunicateThru(authReq, 500);
+      if (r.status === 0 && r.data.length >= 4) {
+        nonces.push(fmtHexCompact(r.data.slice(0, 4)));
+      }
+    } finally {
+      if (scan.restore) await scan.restore();
+    }
+    await drv.setRfField(false).catch(() => {});
+    await sleep(6);
+    await drv.setRfField(true).catch(() => {});
+    await sleep(6);
+  }
+  const report = classifyMifareNonces(nonces);
+  drv.log.add(`MIFARE Classic PRNG Audit (${uidHex || 'no tag'}): ${report.label}`, { level: 'tag', category: 'lab' });
+  return { uidHex, block: blk, ...report };
+}

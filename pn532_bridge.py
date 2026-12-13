@@ -29,10 +29,123 @@ import serial
 import serial.tools.list_ports
 
 
+PN532_ACK_FRAME = bytes([0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00])
+
+KNOWN_USB_PROFILES: dict[tuple[str, str], dict[str, Any]] = {
+    ("1a86", "55d3"): {"id": "nulllab_ch343p", "name": "NULLLAB PN532 V1.0 (WCH CH343P 6 Mbps)", "max_baud": 1288000, "priority": 1},
+    ("1a86", "7523"): {"id": "teyleten_ch340e", "name": "Teyleten PN532 V2.0 (WCH CH340E)", "max_baud": 921600, "priority": 1},
+    ("1a86", "55d4"): {"id": "wch_ch343", "name": "WCH CH9102 USB-UART", "max_baud": 1288000, "priority": 2},
+    ("1a86", "55d2"): {"id": "wch_ch343", "name": "WCH CH342 Dual USB-UART", "max_baud": 1288000, "priority": 2},
+    ("1a86", "5523"): {"id": "wch_ch340", "name": "WCH CH341A USB-UART", "max_baud": 921600, "priority": 2},
+    ("10c4", "ea60"): {"id": "silabs_cp210x", "name": "Silicon Labs CP2102/CP2104/CP2102N", "max_baud": 921600, "priority": 2},
+    ("10c4", "ea70"): {"id": "silabs_cp210x", "name": "Silicon Labs CP2105 Dual UART", "max_baud": 921600, "priority": 2},
+    ("10c4", "ea71"): {"id": "silabs_cp210x", "name": "Silicon Labs CP2108 Quad UART", "max_baud": 921600, "priority": 2},
+    ("0403", "6001"): {"id": "ftdi_ft232", "name": "FTDI FT232R USB-UART", "max_baud": 1288000, "priority": 2},
+    ("0403", "6010"): {"id": "ftdi_ft232", "name": "FTDI FT2232D/H USB-UART", "max_baud": 1288000, "priority": 2},
+    ("0403", "6014"): {"id": "ftdi_ft232", "name": "FTDI FT232H USB-UART", "max_baud": 1288000, "priority": 2},
+    ("0403", "6015"): {"id": "ftdi_ft232", "name": "FTDI FT231X/FT230X USB-UART", "max_baud": 1288000, "priority": 2},
+    ("067b", "2303"): {"id": "prolific_pl2303", "name": "Prolific PL2303/HX USB-UART", "max_baud": 921600, "priority": 3},
+    ("067b", "23a3"): {"id": "prolific_pl2303", "name": "Prolific PL2303GC USB-UART", "max_baud": 921600, "priority": 3},
+    ("067b", "23c3"): {"id": "prolific_pl2303", "name": "Prolific PL2303GT USB-UART", "max_baud": 921600, "priority": 3},
+    ("072f", "2200"): {"id": "acr122u_ccid", "name": "ACS ACR122U (PN532 over PC/SC CCID)", "max_baud": 115200, "priority": 2},
+    ("072f", "2214"): {"id": "acr122u_ccid", "name": "ACS ACR1222L (PN532 over PC/SC CCID)", "max_baud": 115200, "priority": 2},
+}
+
+
+def identify_usb_hardware(vid: str, pid: str, description: str = "") -> dict[str, Any]:
+    key = (str(vid or "").lower(), str(pid or "").lower())
+    if key in KNOWN_USB_PROFILES:
+        return dict(KNOWN_USB_PROFILES[key])
+    dl = (description or "").lower()
+    if "acr122" in dl:
+        return dict(KNOWN_USB_PROFILES[("072f", "2200")])
+    if "ch343" in dl or "nulllab" in dl:
+        return dict(KNOWN_USB_PROFILES[("1a86", "55d3")])
+    if "ch340" in dl or "teyleten" in dl:
+        return dict(KNOWN_USB_PROFILES[("1a86", "7523")])
+    if "cp210" in dl:
+        return dict(KNOWN_USB_PROFILES[("10c4", "ea60")])
+    if "ftdi" in dl or "ft232" in dl:
+        return dict(KNOWN_USB_PROFILES[("0403", "6001")])
+    if "pl2303" in dl or "prolific" in dl:
+        return dict(KNOWN_USB_PROFILES[("067b", "2303")])
+    return {"id": "generic", "name": "Generic USB-UART", "max_baud": 921600, "priority": 9}
+
+
+def extract_pn532_hsu_payload(raw_bytes: bytes) -> bytes | None:
+    """Extract [cmd, ...params] after TFI 0xD4 from an outgoing PN532 HSU frame."""
+    if not raw_bytes or raw_bytes == PN532_ACK_FRAME or raw_bytes.startswith(b"\x55\x55"):
+        return None
+    idx = raw_bytes.find(b"\x00\xFF")
+    if idx < 0 or idx + 5 >= len(raw_bytes):
+        return None
+    ln = raw_bytes[idx + 2]
+    lcs = raw_bytes[idx + 3]
+    if ln == 0xFF and lcs == 0xFF and idx + 8 < len(raw_bytes):
+        ln = (raw_bytes[idx + 4] << 8) | raw_bytes[idx + 5]
+        body_start = idx + 7
+    else:
+        if ((ln + lcs) & 0xFF) != 0 or ln < 2:
+            return None
+        body_start = idx + 4
+    body = raw_bytes[body_start : body_start + ln]
+    if len(body) < 2 or body[0] != 0xD4:
+        return None
+    return body[1:]
+
+
+def wrap_acr122u_response_as_hsu(resp_bytes: bytes) -> bytes:
+    """Wrap an ACR122U escape response (D5 <respCmd> <data> [90 00]) as ACK + PN532 HSU frame."""
+    data = bytes(resp_bytes or b"")
+    if len(data) >= 2 and data[-2:] in (b"\x90\x00", b"\x63\x00"):
+        data = data[:-2]
+    if not data:
+        return PN532_ACK_FRAME
+    if data[0] != 0xD5:
+        data = b"\xD5" + data
+    ln = len(data)
+    dcs = (-sum(data)) & 0xFF
+    if ln <= 255:
+        lcs = (-ln) & 0xFF
+        frame = bytes([0x00, 0x00, 0xFF, ln, lcs]) + data + bytes([dcs, 0x00])
+    else:
+        ln_h, ln_l = (ln >> 8) & 0xFF, ln & 0xFF
+        lcs = (-(ln_h + ln_l)) & 0xFF
+        frame = bytes([0x00, 0x00, 0xFF, 0xFF, 0xFF, ln_h, ln_l, lcs]) + data + bytes([dcs, 0x00])
+    return PN532_ACK_FRAME + frame
+
+
+def list_pcsc_acr122u_readers() -> list[dict[str, Any]]:
+    """Optionally enumerate ACS ACR122U PC/SC readers if pyscard is installed."""
+    try:
+        from smartcard.System import readers as sc_readers  # type: ignore
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        for r in sc_readers():
+            name = str(r)
+            if "acr122" in name.lower():
+                prof = KNOWN_USB_PROFILES[("072f", "2200")]
+                out.append({
+                    "device": f"pcsc:{name}",
+                    "description": f"{name} (PC/SC CCID)",
+                    "vid": "072f",
+                    "pid": "2200",
+                    "profile": prof["id"],
+                    "bridge_name": prof["name"],
+                    "max_baud": 115200,
+                })
+    except Exception:
+        return []
+    return out
+
+
 class SerialBridge:
     def __init__(self, auto_connect: bool = False):
         self.auto_connect = auto_connect
         self._ser: serial.Serial | None = None
+        self._pcsc_conn: Any = None
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._reader_thread: threading.Thread | None = None
@@ -40,16 +153,24 @@ class SerialBridge:
         self.port: str | None = None
 
     @staticmethod
-    def list_ports() -> list[dict[str, str]]:
-        return [
-            {
+    def list_ports() -> list[dict[str, Any]]:
+        ports: list[dict[str, Any]] = []
+        for p in serial.tools.list_ports.comports():
+            vid = f"{p.vid:04x}" if p.vid is not None else ""
+            pid = f"{p.pid:04x}" if p.pid is not None else ""
+            desc = p.description or ""
+            prof = identify_usb_hardware(vid, pid, desc)
+            ports.append({
                 "device": p.device,
-                "description": p.description or "",
-                "vid": f"{p.vid:04x}" if p.vid is not None else "",
-                "pid": f"{p.pid:04x}" if p.pid is not None else "",
-            }
-            for p in serial.tools.list_ports.comports()
-        ]
+                "description": desc,
+                "vid": vid,
+                "pid": pid,
+                "profile": prof["id"],
+                "bridge_name": prof["name"],
+                "max_baud": prof["max_baud"],
+            })
+        ports.extend(list_pcsc_acr122u_readers())
+        return ports
 
     @classmethod
     def auto_detect(cls) -> str | None:
@@ -58,7 +179,7 @@ class SerialBridge:
         for p in ports:
             if p["vid"] == "1a86" and p["pid"] in ("55d3", "7523"):
                 return p["device"]
-        preferred = {"1a86", "10c4", "0403", "067b"}
+        preferred = {"1a86", "10c4", "0403", "067b", "072f"}
         for p in ports:
             if p["vid"] in preferred:
                 return p["device"]
@@ -76,7 +197,22 @@ class SerialBridge:
         with self._lock:
             target = port or self.auto_detect()
             if not target:
-                raise RuntimeError("No serial port found")
+                raise RuntimeError("No serial port or ACR122U PC/SC reader found")
+            if target.startswith("pcsc:"):
+                reader_name = target[5:]
+                try:
+                    from smartcard.System import readers as sc_readers  # type: ignore
+                    from smartcard.scard import SCARD_SHARE_DIRECT  # type: ignore
+                except Exception as exc:
+                    raise RuntimeError(f"pyscard is required for ACR122U PC/SC mode ({exc})") from exc
+                match = next((r for r in sc_readers() if str(r) == reader_name), None)
+                if match is None:
+                    raise RuntimeError(f"PC/SC reader not found: {reader_name}")
+                conn = match.createConnection()
+                conn.connect(mode=SCARD_SHARE_DIRECT)
+                self._pcsc_conn = conn
+                self.port = target
+                return target
             # Pre-clear DTR & RTS before opening so CH340E / FTDI / CP210x lines do not pulse PN532 RSTPD_N
             ser = serial.Serial()
             ser.port = target
@@ -126,6 +262,8 @@ class SerialBridge:
 
     def set_baudrate(self, baudrate: int) -> int:
         with self._lock:
+            if self._pcsc_conn is not None:
+                return 115200
             if self._ser is None or not self._ser.is_open:
                 raise RuntimeError("Serial port is not open")
             self._ser.baudrate = int(baudrate)
@@ -135,6 +273,13 @@ class SerialBridge:
         self._stop.set()
         old_thread = self._reader_thread
         self._reader_thread = None
+        if self._pcsc_conn is not None:
+            try:
+                self._pcsc_conn.disconnect()
+            except Exception:
+                pass
+            self._pcsc_conn = None
+            self.port = None
         if self._ser is not None:
             try:
                 self._ser.close()
@@ -150,8 +295,26 @@ class SerialBridge:
         if old_thread is not None and old_thread.is_alive():
             old_thread.join(timeout=0.5)
 
+    def _broadcast_locked(self, chunk: bytes) -> None:
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(chunk)
+            except queue.Full:
+                pass
+
     def write(self, data: bytes, flush: bool = False) -> None:
         with self._lock:
+            if self._pcsc_conn is not None:
+                payload = extract_pn532_hsu_payload(data)
+                if payload is None:
+                    return
+                apdu = [0xFF, 0x00, 0x00, 0x00, len(payload) + 1, 0xD4] + list(payload)
+                # Standard ACS ACR122U escape IOCTL (3500 on Windows, 0x42000DAC on Linux/macOS)
+                ioctl = 0x003136B0 if sys.platform == "win32" else 0x42000DAC
+                resp = bytes(self._pcsc_conn.control(ioctl, apdu))
+                hsu = wrap_acr122u_response_as_hsu(resp)
+                self._broadcast_locked(hsu)
+                return
             if self._ser is None or not self._ser.is_open:
                 raise RuntimeError("Serial port is not open")
             if flush:

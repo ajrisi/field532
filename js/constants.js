@@ -312,6 +312,51 @@ export const BOARD_PROFILES = {
     exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
     gpioNote: '',
   },
+  prolific_pl2303: {
+    id: 'prolific_pl2303',
+    vid: '067b',
+    pid: '2303',
+    name: 'PN532 USB-UART (Prolific PL2303)',
+    badge: 'PL2303 USB',
+    bridgeChip: 'Prolific PL2303 / PL2303HX / GC',
+    isNulllab: false,
+    isTeyleten: false,
+    supportsTurbo1288k: false,
+    autoTurboOnConnect: false,
+    maxRecommendedBaud: 921600,
+    turboCandidates: [921600, 460800, 230400, 115200],
+    loopbackPayloadBytes: 32,
+    hardwiredHsu: false,
+    hasDipSwitch: true,
+    p3Routed: true,
+    p7Routed: true,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: ['P30', 'P31', 'P32', 'P33', 'P34', 'P35', 'P71', 'P72'],
+    gpioNote: '',
+  },
+  acr122u_ccid: {
+    id: 'acr122u_ccid',
+    vid: '072f',
+    pid: '2200',
+    name: 'ACS ACR122U (PN532 over USB CCID)',
+    badge: 'ACR122U CCID',
+    bridgeChip: 'ACS CCID -> Internal PN532',
+    isNulllab: false,
+    isTeyleten: false,
+    isCcid: true,
+    supportsTurbo1288k: false,
+    autoTurboOnConnect: false,
+    maxRecommendedBaud: 115200,
+    turboCandidates: [115200],
+    loopbackPayloadBytes: 16,
+    hardwiredHsu: true,
+    hasDipSwitch: false,
+    p3Routed: false,
+    p7Routed: false,
+    defaultGpioPin: 'P32',
+    exposedGpioPins: [],
+    gpioNote: 'ACS ACR122U encapsulates PN532 commands inside USB CCID PC_to_RDR_Escape (FF 00 00 00 <len> D4 <cmd>) frames; P3/P7 GPIO headers and UART baud switching are not exposed.',
+  },
   generic: {
     id: 'generic',
     vid: '',
@@ -361,11 +406,17 @@ export function detectBoardProfile({ vid = '', pid = '', description = '' } = {}
   if ((v === '1a86' && p === '5523') || desc.includes('ch341') || desc.includes('ch340')) {
     return { ...BOARD_PROFILES.wch_ch340, vid: v || '1a86', pid: p || '5523' };
   }
-  if (v === '0403' && (p === '6001' || p === '6015' || p === '6010')) {
+  if (v === '0403' && (p === '6001' || p === '6010' || p === '6014' || p === '6015')) {
     return { ...BOARD_PROFILES.ftdi_ft232, vid: v, pid: p };
   }
-  if (v === '10c4' && (p === 'ea60' || p === 'ea70')) {
+  if (v === '10c4' && (p === 'ea60' || p === 'ea70' || p === 'ea71')) {
     return { ...BOARD_PROFILES.silabs_cp210x, vid: v, pid: p };
+  }
+  if ((v === '067b' && (p === '2303' || p === '23a3' || p === '23c3')) || desc.includes('pl2303') || desc.includes('prolific')) {
+    return { ...BOARD_PROFILES.prolific_pl2303, vid: v || '067b', pid: p || '2303' };
+  }
+  if ((v === '072f' && (p === '2200' || p === '2214' || p === '2224')) || desc.includes('acr122')) {
+    return { ...BOARD_PROFILES.acr122u_ccid, vid: v || '072f', pid: p || '2200' };
   }
   return { ...BOARD_PROFILES.generic, vid: v, pid: p };
 }

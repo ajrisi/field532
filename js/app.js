@@ -23,7 +23,7 @@ import { FILAMENT_PRESETS, CREALITY_CFS_MATERIALS, detectFilamentTag, encodeOpen
 
 const keyVault = createKeyVault();
 let activeBundleBytes = null;
-import { CardEmulator } from './emulator.js';
+import { CardEmulator, VirtualFido2KeyEmulator } from './emulator.js';
 import { ReaderHoneypot, formatHoneypotReport } from './reader_honeypot.js';
 import {
   describeType2Byte, describeMifareClassicByte, describeType2PageRole, describeMifareBlockRole,
@@ -33,7 +33,7 @@ import { renderMarkdown } from './markdown.js';
 import { RECORD_DOCS, COMMON_FIELD_DOCS, TNF_DOCS, TAG_FAMILY_DOCS, CHIP_DOCS } from './ndefdocs.js';
 import { APDU_PRESETS } from './iso7816.js';
 import { ULTRALIGHT_C_DEFAULT_KEY } from './des3.js';
-import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock } from './ciuhacks.js';
+import { RF_GAIN_LEVELS, getRfGain, setRfGain, sendRawIso14443A, unlockGen1aMagic, writeMagicUid, readGen1aBackdoorDump, writeGen1aBlock, auditMifareClassicPrng } from './ciuhacks.js';
 import { runPn532SelfTest, formatSelfTestReport } from './selftest.js';
 import {
   DATA_BLOCK_ACCESS_PRESETS, TRAILER_ACCESS_PRESETS, buildSectorTrailer, parseKeyDictionary, parseMultiKeyDictionary,
@@ -42,7 +42,7 @@ import {
 } from './mifare_tools.js';
 import {
   verifyNtag424Sun, verifyNtag424SunUrl, buildNtag424SdmSettings, buildNtag424SunTemplate,
-  generateNtag424SunTap, NTAG424_ZERO_KEY_HEX,
+  generateNtag424SunTap, ntag424SetConfiguration, encryptNtag424SdmFileData, decryptNtag424SdmFileData, NTAG424_ZERO_KEY_HEX,
 } from './desfire.js';
 import {
   NTAG22X_ZERO_KEY_HEX, NTAG22X_CHIPS, isNtag22xChip,
@@ -100,6 +100,7 @@ const log = new InteractionLog();
 const driver = new PN532Driver(log);
 const tags = new TagManager(driver);
 const emulator = new CardEmulator(driver);
+const fido2Emu = new VirtualFido2KeyEmulator(driver);
 const honeypot = new ReaderHoneypot(driver);
 
 window.pn532App = function () {
@@ -118,6 +119,15 @@ window.pn532App = function () {
     baudrate: 115200,
     connectionLabel: '',
     connectionDiag: null,
+    fido2EmuUid: 'F1D002',
+    fido2EmuState: { running: false, uid: '08 F1 D0 02', credentialCount: 0, tapCount: 0, registerCount: 0, authCount: 0, lastEvent: 'Idle' },
+    fido2EmuTestResult: null,
+    prngAuditSamples: 8,
+    prngAuditBlock: 0,
+    prngAuditResult: null,
+    ntag424EncFilePlain: 'FIELD532_SECRET!',
+    ntag424EncFileHex: '',
+    ntag424EncFileOut: '',
     boardProfile: { ...BOARD_PROFILES.generic },
     firmware: null,
     rfFieldOn: true,
@@ -659,6 +669,7 @@ window.pn532App = function () {
         else setTimeout(flushLogs, 16);
       });
       emulator.onUpdate = (st) => { this.emulation = st; };
+      fido2Emu.onUpdate = (st) => { this.fido2EmuState = st; };
       honeypot.onUpdate = (st) => { this.honeypotState = st; };
       this.loadProfiles();
       this.loadCustomKeys();
@@ -1023,6 +1034,7 @@ window.pn532App = function () {
       emulator.onTapComplete = null;
       this.snepListening = false;
       if (emulator.running) await emulator.stop();
+      if (fido2Emu.running) await fido2Emu.stop();
       if (honeypot.running) await honeypot.stop();
     },
 
@@ -5557,11 +5569,99 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       const ids = [
         'lab1', 'lab2', 'lab3', 'lab_watchdog', 'lab4', 'lab5', 'lab6', 'lab7', 'lab8',
         'lab9', 'lab10', 'lab11', 'lab12', 'lab13', 'lab14', 'lab15', 'lab16', 'lab17',
-        'p2p', 'lab_docking', 'lab19', 'lab_kdf', 'lab20', 'lab21', 'lab_shmoo', 'lab_perimeter', 'lab27',
+        'p2p', 'lab_docking', 'lab19', 'lab_kdf', 'lab20', 'lab21', 'lab_shmoo', 'lab_perimeter', 'lab27', 'lab28',
       ];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);
       this.labsOpen = next;
+    },
+    async startFido2Emulation() {
+      if (!this.connected) { this.notify('Connect a PN532 reader first', 'err'); return; }
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      try {
+        await fido2Emu.start({ uidHex: this.fido2EmuUid });
+        this.notify('Virtual FIDO2 / U2F Security Key emulation active!');
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    async stopFido2Emulation() {
+      await fido2Emu.stop();
+      this.notify('Virtual FIDO2 / U2F Security Key stopped', 'info');
+    },
+    async testFido2EmulationOffline() {
+      try {
+        this.fido2EmuTestResult = await fido2Emu.selfTestRegisterAndAuth();
+        this.notify(`Virtual FIDO2/U2F P-256 self-test OK (Counter #${this.fido2EmuTestResult.counter})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    clearFido2EmuCredentials() {
+      fido2Emu.clearCredentials();
+      this.fido2EmuTestResult = null;
+      this.notify('Cleared virtual FIDO2/U2F credentials', 'info');
+    },
+    async runMifarePrngAudit() {
+      if (!this.connected || this.busy) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        this.prngAuditResult = await auditMifareClassicPrng(driver, {
+          samples: this.prngAuditSamples,
+          block: this.prngAuditBlock,
+        });
+        this.notify(this.prngAuditResult.label, this.prngAuditResult.severity === 'ok' ? 'ok' : 'info');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async ntag424EnableRandomIdAction() {
+      if (!this.connected || this.busy) return;
+      if (!confirm('Enable NTAG 424 DNA Random ID (RID, SetConfiguration 0x5C)? Once enabled, the tag advertises a random 4-byte 08 XX XX XX UID (real 7B UID remains readable via GetCardUID 0x51). Proceed?')) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const targets = await driver.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+        if (!targets.length) throw new Error('No NTAG 424 DNA tag detected');
+        await ntag424SetConfiguration(driver, targets[0].tg, {
+          option: 0x00,
+          configBytes: new Uint8Array([0x02]),
+          keyNo: 0,
+          keyHex: this.sunForm.fileReadKeyHex || NTAG424_ZERO_KEY_HEX,
+        });
+        this.notify('NTAG 424 DNA Random ID (RID) enabled via SetConfiguration 0x5C');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    ntag424EncryptFileAction() {
+      try {
+        const uid = parseHex(this.ntag424SimForm.uidHex || '04112233445566');
+        const key = parseHex(this.sunForm.fileReadKeyHex || NTAG424_ZERO_KEY_HEX);
+        const raw = new TextEncoder().encode(this.ntag424EncFilePlain || '');
+        const padLen = Math.max(16, Math.ceil(raw.length / 16) * 16);
+        const padded = new Uint8Array(padLen);
+        padded.set(raw);
+        const res = encryptNtag424SdmFileData({
+          uidBytes: uid,
+          counter: Number(this.ntag424SimForm.counter) || 1,
+          sdmFileReadKeyBytes: key,
+          plainBytes: padded,
+        });
+        this.ntag424EncFileHex = res.encHex;
+        this.ntag424EncFileOut = `Encrypted (${padLen}B, KSesEnc=${res.kSesEncHex.slice(0, 12)}...): ${res.encHex}`;
+      } catch (e) { this.notify(e.message, 'err'); }
+    },
+    ntag424DecryptFileAction() {
+      try {
+        const uid = parseHex(this.ntag424SimForm.uidHex || '04112233445566');
+        const key = parseHex(this.sunForm.fileReadKeyHex || NTAG424_ZERO_KEY_HEX);
+        const res = decryptNtag424SdmFileData({
+          uidBytes: uid,
+          counter: Number(this.ntag424SimForm.counter) || 1,
+          sdmFileReadKeyBytes: key,
+          encHex: this.ntag424EncFileHex,
+        });
+        this.ntag424EncFileOut = `Decrypted UTF-8: "${res.text}" (Hex: ${res.plainHex})`;
+      } catch (e) { this.notify(e.message, 'err'); }
     },
     async toggleRfSniffer() {
       if (this.rfSnifferRunning) {

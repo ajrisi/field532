@@ -239,7 +239,9 @@ async function main() {
   const { extractNtag22xSunFromUrl } = n22Mod;
   const { extractSunFromUrl } = desfireMod;
   const memdocsMod = await import(pathToFileURL(path.join(repoRoot, 'js', 'memdocs.js')).href);
-  const { describeType2Byte, buildStructuredMemorySections, describeStructuredMemoryByte } = memdocsMod;
+  const ndefdocsMod = await import(pathToFileURL(path.join(repoRoot, 'js', 'ndefdocs.js')).href);
+  const { describeType2Byte, describeMifareClassicByte, buildStructuredMemorySections, describeStructuredMemoryByte } = memdocsMod;
+  const { CHIP_DOCS } = ndefdocsMod;
   const VALID_FAMILIES = new Set([
     'type1', 'type2', 'type3', 'type4', 'type5',
     'mifare_classic', 'desfire', 'ndef',
@@ -314,6 +316,8 @@ async function main() {
     keyDictCount: 0,
     losslessJsonVerified: 0,
     losslessBinaryVerified: 0,
+    memExplorerProbes: 0,
+    missingChipDocs: [],
   };
   const failures = [];
   const results = [];
@@ -644,12 +648,37 @@ async function main() {
           }
         }
         if (!isFuzz) {
+          if (tag.chip && CHIP_DOCS && !CHIP_DOCS[tag.chip] && !stats.missingChipDocs.includes(tag.chip)) {
+            stats.missingChipDocs.push(tag.chip);
+          }
           if (Array.isArray(tag.pages) && tag.pages.length > 0) {
-            describeType2Byte(tag, tag.pages[0].page, 0);
-          } else if (!Array.isArray(tag.sectors) || tag.sectors.length === 0) {
+            const sampleIdxs = [...new Set([0, Math.floor(tag.pages.length / 2), tag.pages.length - 1])];
+            for (const si of sampleIdxs) {
+              const pg = tag.pages[si];
+              const d0 = describeType2Byte(tag, pg.page, 0);
+              const d3 = describeType2Byte(tag, pg.page, 3);
+              if (!d0?.title || !d3?.title) throw new Error(`Empty Memory Explorer title on page ${pg.page} of ${relPath}`);
+              stats.memExplorerProbes += 2;
+            }
+          } else if (Array.isArray(tag.sectors) && tag.sectors.length > 0) {
+            const populatedSectors = tag.sectors.filter((s) => Array.isArray(s.blocks) && s.blocks.length > 0);
+            if (populatedSectors.length > 0) {
+              const s0 = populatedSectors[0];
+              const sLast = populatedSectors[populatedSectors.length - 1];
+              const b0 = describeMifareClassicByte(tag, s0.sector, s0.blocks[0].block, 0);
+              const tr0 = describeMifareClassicByte(tag, s0.sector, s0.blocks[s0.blocks.length - 1].block, 6);
+              const trLast = describeMifareClassicByte(tag, sLast.sector, sLast.blocks[sLast.blocks.length - 1].block, 6);
+              if (!b0?.title || !tr0?.title || !trLast?.title) throw new Error(`Empty MIFARE Memory Explorer title on ${relPath}`);
+              stats.memExplorerProbes += 3;
+            }
+          } else {
             const secs = buildStructuredMemorySections(tag);
-            if (secs.length > 0 && secs[0].rows?.length > 0) {
-              describeStructuredMemoryByte(tag, secs[0].id, 0, 0);
+            for (const sec of secs) {
+              if (sec.rows?.length > 0) {
+                const sd = describeStructuredMemoryByte(tag, sec.id, 0, 0);
+                if (!sd?.title) throw new Error(`Empty Structured Memory Explorer title on section ${sec.id} of ${relPath}`);
+                stats.memExplorerProbes++;
+              }
             }
           }
         }
@@ -714,6 +743,7 @@ async function main() {
   console.log(`Total files scanned     : ${stats.totalFiles}`);
   console.log(`Supported tier passed   : ${stats.supportedPassed}`);
   console.log(`Lossless JSON verified  : ${stats.losslessJsonVerified} (raw byte-exact: ${stats.losslessBinaryVerified})`);
+  console.log(`Memory Explorer probes  : ${stats.memExplorerProbes} (missing CHIP_DOCS: ${stats.missingChipDocs.length ? stats.missingChipDocs.join(', ') : 'none'})`);
   console.log(`Extended / Aux verified : ${stats.extendedVerified}`);
   console.log(`  - Parsed (generic/pt) : ${stats.extendedProbeOutcomes.parsed_partial_or_generic}`);
   console.log(`  - Controlled reject   : ${stats.extendedProbeOutcomes.controlled_reject}`);

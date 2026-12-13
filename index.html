@@ -36,7 +36,7 @@
   <div class="row">
     <select x-model="transportMode" :disabled="connected" title="Connection transport: Web Serial connects directly via OS serial port on desktop Chrome/Edge; WebUSB drives NULLLAB CH343P &amp; Teyleten CH340E directly on Android Chrome OTG &amp; driverless Linux; Python Bridge uses local pn532_bridge.py; Simulator runs offline.">
       <option value="webserial" x-text="webSerialSupported ? 'Web Serial (Direct USB)' : 'Web Serial (Desktop Chrome/Edge)'"></option>
-      <option value="webusb" x-text="webUsbSupported ? 'WebUSB (Android OTG / CH340E &amp; CH343P)' : 'WebUSB (Not supported)'"></option>
+      <option value="webusb" x-text="webUsbSupported ? 'WebUSB (Android OTG / CH34x, CP210x, FTDI, PL2303, ACR122U)' : 'WebUSB (Not supported)'"></option>
       <option value="bridge" x-text="bridgeAvailable ? 'Local Python Bridge (Ready)' : 'Local Python Bridge (Not running)'"></option>
       <option value="mock">Simulator Mode (No Hardware)</option>
     </select>
@@ -69,7 +69,7 @@
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
   <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, write 3D printer filament spools, provision NTAG 223/224 DNA &amp; NTAG 424 DNA SUN tags, authenticate Ultralight C/AES, manage MIFARE Classic keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, offline ePassport BAC, InCommunicateThru Type-B/B'/PicoPass/Kovio, and NFCIP-1 LLCP/SNEP Beam.">Clone &amp; Other</button>
   <button class="tab" :class="tab==='hooks' && 'active'" @click="tab='hooks'" title="Map NFC Tag UIDs to GET or POST webhooks with full tag JSON payload, sorting, and Save/Load config.">Hooks <span class="pill" :class="hooks.active ? 'pill-green' : 'pill-gray'" x-show="hooks.active || hooks.entries.length" x-text="hooks.active ? 'ON' : hooks.entries.length" style="margin-left:4px"></span></button>
-  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="27 RF, Crypto Keypair, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
+  <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="28 RF, Crypto Keypair, PRNG Posture, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
   <button class="tab" :class="tab==='terminal' && 'active'" @click="tab='terminal'" title="Send manual PN532 commands, ISO 7816-4 APDUs, raw CIU ISO 14443-A frames, multi-step protocol sequences with assertions, and NDEF boundary QA vectors.">Terminal</button>
   <button class="tab" :class="tab==='log' && 'active'" @click="tab='log'" title="Live human-readable interaction log with raw TX/RX hex bytes, latency, JSON export, and binary Wireshark .pcap capture export.">Activity Log <span class="pill pill-blue" x-text="logs.length" style="margin-left:4px;min-width:28px;justify-content:center;font-variant-numeric:tabular-nums"></span></button>
@@ -86,7 +86,7 @@
     </div>
     <div class="row" style="flex-wrap:wrap;gap:6px">
       <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Select and open your USB PN532 reader directly over the browser Web Serial API (auto-negotiates Turbo HSU on NULLLAB CH343P &amp; Teyleten CH340E modules).">Connect Web Serial</button>
-      <button class="btn-sm" :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E (Teyleten V2.0) and WCH CH343P / CDC-ACM (NULLLAB) drivers - enables full Android Chrome USB OTG &amp; driverless Linux support.">Connect WebUSB (Android OTG)</button>
+      <button class="btn-sm" :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E/CH343P, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U CCID drivers - enables full Android Chrome USB OTG &amp; driverless Linux support.">Connect WebUSB (Android OTG)</button>
       <button class="btn-blue btn-sm" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy" title="Connect to your USB PN532 via the local pn532_bridge.py serial server.">Connect Python Bridge</button>
       <button class="btn-sm" @click="connectFromModal('mock')" :disabled="busy" title="Connect to the built-in virtual PN532 and simulated NTAG215 tag with no physical hardware required.">Simulator</button>
     </div>
@@ -2217,6 +2217,19 @@
           </div>
           <div class="kv mono" style="margin-top:6px;font-size:11px;word-break:break-all" x-show="ntag424SimLastTap" x-text="ntag424SimLastTap ? ('Active Tap #' + ntag424SimLastTap.counter + ': ' + ntag424SimLastTap.url) : ''"></div>
         </div>
+
+        <!-- Sub-panel 4: Random ID (SetConfiguration 0x5C) & SDMEncFileData Crypto -->
+        <div style="border-top:1px solid var(--border);margin-top:10px;padding-top:10px">
+          <div style="font-size:12px;font-weight:700;margin-bottom:6px">4. Advanced NTAG 424 DNA: Random ID (<code>0x5C</code>) &amp; <code>SDMEncFileData</code> AES-CBC</div>
+          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
+            <input type="text" x-model="ntag424EncFilePlain" class="mono" style="width:175px" placeholder="Plaintext (padded to 16B)" title="Plaintext string to encrypt with KSesSDMFileReadENC (NXP AN12196 §4.3.3) using Sim 7B UID + Next Counter + FileReadKey.">
+            <input type="text" x-model="ntag424EncFileHex" class="mono" style="flex:1;min-width:190px" placeholder="SDMEncFileData Hex (32+ hex)" title="Encrypted SDMEncFileData hex bytes (multiple of 16 bytes) to decrypt using KSesSDMFileReadENC.">
+            <button class="btn-sm btn-blue" @click="ntag424EncryptFileAction()" title="Encrypt plaintext using AN12196 KSesSDMFileReadENC derived from Sim 7B UID, Next Counter, and SDMFileReadKey.">Encrypt FileData</button>
+            <button class="btn-sm" @click="ntag424DecryptFileAction()" :disabled="!ntag424EncFileHex.trim()" title="Decrypt SDMEncFileData hex bytes using AN12196 KSesSDMFileReadENC.">Decrypt FileData</button>
+            <button class="btn-sm btn-danger" @click="ntag424EnableRandomIdAction()" :disabled="!connected || busy" title="Send EV2 CommMode.Full SetConfiguration (0x5C, option 0x00, 0x02) to enable permanent Random ID (RID) on a tapped NTAG 424 DNA tag.">Enable Random ID (0x5C)</button>
+          </div>
+          <div class="kv mono" style="margin-top:6px;font-size:11px;word-break:break-all" x-show="ntag424EncFileOut" x-text="ntag424EncFileOut"></div>
+        </div>
       </div>
     </div>
 
@@ -2462,7 +2475,7 @@
       <div class="grid2">
         <div>
           <div class="field">
-            <label class="tip-label" title="ISO 14443-4 Type 4 emulates a phone-scannable NDEF tag (UID 08 XX XX XX). FeliCa Target Mode emulates any arbitrary 8-byte FeliCa IDm and 8-byte PMm via TgInitAsTarget.">Emulation Protocol</label>
+            <label class="tip-label" title="ISO 14443-4 Type 4 emulates a phone-scannable NDEF tag (UID 08 XX XX XX). FeliCa Target Mode emulates any arbitrary 8-byte IDm + 8-byte PMm and serves full NFC Forum Type 3 NDEF blocks (Check 0x06 / Update 0x08 / Request System Code 0x0C) via TgGetInitiatorCommand.">Emulation Protocol</label>
             <select x-model="emuProtocol">
               <option value="type4">ISO 14443-4 Type 4 NDEF Tag (Phone-Scannable)</option>
               <option value="felica">FeliCa Target (Custom 8-byte IDm + 8-byte PMm)</option>
@@ -2499,6 +2512,36 @@
           <div class="kv"><div class="kv-label"><span class="tip-label" title="Number of completed external phone or reader NDEF read sessions served since emulation started.">Reader Taps</span></div><div class="kv-val" x-text="emulation.tapCount || 0"></div></div>
           <div class="kv"><div class="kv-label"><span class="tip-label" title="Total ISO 7816-4 / FeliCa command frames received and answered during this emulation session.">APDUs Served</span></div><div class="kv-val" x-text="emulation.apduCount || 0"></div></div>
           <div class="kv" style="grid-column:1/-1;flex-basis:100%"><div class="kv-label"><span class="tip-label" title="Most recent target activation or APDU state transition.">Status</span></div><div class="kv-val" x-text="emulation.lastEvent || 'Idle'"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Stateful Virtual Security Key (FIDO2 / U2F P-256 over ISO 14443-4) -->
+    <div class="card">
+      <h3>
+        <span>Stateful Virtual Security Key (FIDO2 / U2F P-256)</span>
+        <span class="pill" :class="fido2EmuState.running ? 'pill-green' : 'pill-amber'" x-text="fido2EmuState.running ? '◉ ACTIVE - Tap phone or FIDO reader' : '○ Idle'"></span>
+      </h3>
+      <p class="muted" style="margin-top:0;font-size:12.5px"><b>How &amp; Why:</b> Presents the PN532 as an ISO 14443-4 <b>FIDO / U2F_V2</b> security key (AID <code>A0000006472F0001</code>) backed by live browser <b>WebCrypto ECDSA P-256</b> keypairs. Answers <code>SELECT</code>, <code>U2F_VERSION (0x03)</code>, <code>U2F_REGISTER (0x01)</code>, and <code>U2F_AUTHENTICATE (0x02)</code> with real P-256 signatures and monotonic sign counters.</p>
+      <div class="grid2" style="gap:12px">
+        <div>
+          <div class="row" style="gap:8px;margin-bottom:8px;align-items:flex-end">
+            <div class="field" style="width:155px;margin:0">
+              <label class="tip-label" title="3-byte UID suffix (PN532 prepends 0x08 for ISO 14443-4 target mode).">UID Suffix (6 hex)</label>
+              <input type="text" x-model="fido2EmuUid" class="mono" :disabled="fido2EmuState.running" placeholder="F1D002" title="3-byte UID suffix for the emulated FIDO2/U2F ISO-DEP target.">
+            </div>
+            <button class="btn-green" @click="startFido2Emulation()" :disabled="!connected || fido2EmuState.running" title="Start emulating a stateful WebCrypto P-256 FIDO2/U2F security key over PN532 TgInitAsTarget.">▶ Start Virtual Key</button>
+            <button class="btn-danger" @click="stopFido2Emulation()" :disabled="!fido2EmuState.running" title="Stop Virtual FIDO2/U2F emulation and return PN532 to reader mode.">■ Stop</button>
+            <button class="btn-sm btn-blue" @click="testFido2EmulationOffline()" title="Run a local offline SELECT -> U2F_REGISTER -> U2F_AUTHENTICATE WebCrypto P-256 self-test (no reader required).">Offline Self-Test</button>
+            <button class="btn-sm" @click="clearFido2EmuCredentials()" :disabled="!fido2EmuState.credentialCount" title="Wipe all in-memory virtual P-256 FIDO2/U2F credentials.">Clear Keys</button>
+          </div>
+          <div class="kv mono" style="font-size:11.5px" x-show="fido2EmuTestResult" x-text="fido2EmuTestResult ? ('Self-Test: SELECT=' + (fido2EmuTestResult.selectOk ? 'OK' : 'FAIL') + ' · REGISTER=' + (fido2EmuTestResult.registerOk ? 'OK' : 'FAIL') + ' · AUTH=' + (fido2EmuTestResult.authOk ? 'OK' : 'FAIL') + ' · Counter=' + fido2EmuTestResult.counter + ' · Handle=' + fido2EmuTestResult.keyHandleHex.slice(0, 16) + '...') : ''"></div>
+        </div>
+        <div class="grid-kv" style="align-content:start">
+          <div class="kv"><div class="kv-label"><span class="tip-label" title="Emulated ISO 14443-4 target UID.">Virtual UID</span></div><div class="kv-val" x-text="fido2EmuState.uid || '08 F1 D0 02'"></div></div>
+          <div class="kv"><div class="kv-label"><span class="tip-label" title="Number of ECDSA P-256 credentials registered in memory during this session.">P-256 Credentials</span></div><div class="kv-val" x-text="fido2EmuState.credentialCount || 0"></div></div>
+          <div class="kv"><div class="kv-label"><span class="tip-label" title="Total U2F_REGISTER / U2F_AUTHENTICATE cryptographic operations served.">Reg / Auth</span></div><div class="kv-val" x-text="(fido2EmuState.registerCount || 0) + ' / ' + (fido2EmuState.authCount || 0)"></div></div>
+          <div class="kv" style="grid-column:1/-1;flex-basis:100%"><div class="kv-label"><span class="tip-label" title="Most recent Virtual FIDO2/U2F event.">Status</span></div><div class="kv-val" x-text="fido2EmuState.lastEvent || 'Idle'"></div></div>
         </div>
       </div>
     </div>
@@ -3047,8 +3090,8 @@
     <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" @keydown.enter="openReadmeTab('labs-tab-rf-forensics-2-unit-experiments')" title="Open Labs Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="flex:1;min-width:260px"><b>RF &amp; Hardware Labs:</b> Low-level 13.56 MHz utilities, contactless forensics, RF radio experiments, Apple ECP, hidden post-<code>0xFE</code> storage, 2-unit air-gapped file transfer, offline MIFARE key scanning, sealed evidence bundles, and RF margin profiling. Click any tool below to expand.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click.stop="setAllLabs(true)" title="Expand all 27 Lab tools.">Expand All</button>
-        <button class="btn-sm" @click.stop="setAllLabs(false)" title="Collapse all 27 Lab tools.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllLabs(true)" title="Expand all 28 Lab tools.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllLabs(false)" title="Collapse all 28 Lab tools.">Collapse All</button>
       </div>
     </div>
 
@@ -4181,6 +4224,38 @@
       </div>
     </div>
 
+    <!-- 28. MIFARE Classic Weak-PRNG / Static-Nonce Posture Audit -->
+    <div class="lab-card">
+      <div class="lab-head" @click="toggleLab('lab28')" :aria-expanded="Boolean(labsOpen['lab28'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">28. MIFARE Classic Weak-PRNG / Static-Nonce Posture Audit</span>
+          <span class="lab-head-sub">Read-only nt nonce entropy &amp; FM11RF08S static-nonce detector via raw InCommunicateThru</span>
+        </div>
+        <span class="lab-toggle" x-text="labsOpen['lab28'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="labsOpen['lab28']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Non-destructively captures consecutive 4-byte MIFARE Classic tag nonces (<code>nt</code>) from Sector Auth (<code>0x60</code>) over raw <code>InCommunicateThru</code> and classifies silicon PRNG strength: <b>Static Nonce</b> (FM11RF08S / clone cards), <b>Repeated Nonce</b>, <b>Predictable 16-bit LFSR</b>, or <b>Hardened PRNG</b>.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px">
+          <div class="field" style="width:110px;margin:0">
+            <label class="tip-label" title="Number of consecutive raw auth probes (2-20) to collect nt nonces.">Samples</label>
+            <input type="number" x-model.number="prngAuditSamples" min="2" max="20" class="mono" title="Number of consecutive nt nonce samples to capture.">
+          </div>
+          <div class="field" style="width:110px;margin:0">
+            <label class="tip-label" title="Target block address (0-255; 0 = Sector 0) sent with 0x60 Auth Key A.">Block</label>
+            <input type="number" x-model.number="prngAuditBlock" min="0" max="255" class="mono" title="Target MIFARE Classic block number for raw nt nonce capture.">
+          </div>
+          <button class="btn-sm btn-primary" @click="runMifarePrngAudit()" :disabled="!connected || busy" title="Capture consecutive 4-byte nt nonces from the MIFARE Classic card on the coil and classify PRNG posture (read-only).">Run PRNG Posture Audit</button>
+        </div>
+        <template x-if="prngAuditResult">
+          <div class="kv" style="font-size:12px" :style="{ borderLeft: prngAuditResult.severity === 'ok' ? '3px solid var(--green)' : (prngAuditResult.severity === 'critical' || prngAuditResult.severity === 'high' ? '3px solid var(--red)' : '3px solid var(--amber)') }">
+            <div style="font-weight:700" x-text="prngAuditResult.label + (prngAuditResult.uidHex ? (' · UID ' + prngAuditResult.uidHex) : '')"></div>
+            <div class="muted" style="margin-top:3px" x-text="prngAuditResult.summary"></div>
+            <div class="mono muted" style="margin-top:4px;font-size:11px;word-break:break-all" x-show="prngAuditResult.nonces && prngAuditResult.nonces.length" x-text="'Captured nt (' + prngAuditResult.uniqueCount + '/' + prngAuditResult.totalSamples + ' unique): ' + prngAuditResult.nonces.join(', ')"></div>
+          </div>
+        </template>
+      </div>
+    </div>
+
   </div>
 
   <!-- ==================== README TAB (LIVE MARKDOWN) ==================== -->
@@ -4774,7 +4849,7 @@
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts &amp; NDEF Boundary QA vectors, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
         <li><b>Hooks:</b> Map Tag UIDs (or <code>*</code>) to HTTP <code>GET</code> (<code>{uid}</code> &amp; <code>{tag_data}</code>) or <code>POST</code> (complete tag JSON) webhooks with 3s cooldown debounce, per-hook ON/OFF, sorting, and Save/Load config.</li>
-        <li><b>Hardware &amp; Labs:</b> Run the 12-point safe PN532 Health Check, auto-negotiate 1.288 Mbps Turbo HSU, verify Air-Gap Runtime Integrity / Session Zeroize, tune CIU registers &amp; P3/P7 GPIO, and explore 27 RF, cryptographic keypair, forensics, and 2-unit NFC-DEP labs.</li>
+        <li><b>Hardware &amp; Labs:</b> Run the 12-point safe PN532 Health Check, auto-negotiate 1.288 Mbps Turbo HSU, verify Air-Gap Runtime Integrity / Session Zeroize, tune CIU registers &amp; P3/P7 GPIO, and explore 28 RF, PRNG posture, cryptographic keypair, forensics, and 2-unit NFC-DEP labs.</li>
       </ul>
       <div class="row" style="justify-content:space-between;margin-top:12px">
         <button class="btn-blue" @click="helpModalOpen=false; openReadmeTab()" title="Open the full offline README documentation tab.">Full README</button>

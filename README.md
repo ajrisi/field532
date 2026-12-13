@@ -1,6 +1,6 @@
 # Field532
 
-**Field532** is a 100% air-gapped, no-install NFC and contactless research workbench for the **NXP PN532** controller. It combines an approachable tag/NDEF interface with full low-level access to all 32 PN532 commands, a **self-documenting byte-and-bit memory explorer**, **Type 4/FeliCa tag emulation and external reader protocol analysis**, deep smartcard/MIFARE/DESFire auditing, **Tag UID GET/POST Webhooks**, **Wireshark `.pcap` and SHA-256 sealed forensic bundles**, a **live wire-byte log**, and **27 RF, cryptographic keypair, and hardware lab tools**.
+**Field532** is a 100% air-gapped, no-install NFC and contactless research workbench for the **NXP PN532** controller. It combines an approachable tag/NDEF interface with full low-level access to all 32 PN532 commands, a **self-documenting byte-and-bit memory explorer**, **Type 4/FeliCa tag emulation and external reader protocol analysis**, deep smartcard/MIFARE/DESFire auditing, **Tag UID GET/POST Webhooks**, **Wireshark `.pcap` and SHA-256 sealed forensic bundles**, a **live wire-byte log**, and **28 RF, PRNG posture, cryptographic keypair, and hardware lab tools**.
 
 It runs directly in Chrome and Edge over USB Web Serial (installable as an offline desktop PWA or opened as a single self-contained HTML file with zero external CDNs), or locally via the standalone desktop executable and Python Serial Bridge for Safari and Firefox.
 
@@ -38,14 +38,14 @@ It runs directly in Chrome and Edge over USB Web Serial (installable as an offli
 Field532 talks directly to the PN532 over HSU serial with no installation or driver required. It supports three connection modes:
 
 1. **Web Serial Interface** - Connects directly from Chrome, Edge, Brave, Opera, or Arc to your USB PN532 with automatic USB hot-plug detection (`connect`/`disconnect` events) and **cross-tab hardware handover** (`BroadcastChannel` + `localStorage`, so focusing an active Field532 tab automatically releases the serial port from background tabs). After granting USB permission once, future visits reconnect automatically.
-2. **Local Python Bridge** - Runs a local server (`pn532_bridge.py`) with non-blocking `<1 ms` `in_waiting` SSE streaming and atomic flush-on-write that auto-detects your PN532 and works in Safari, Firefox, and Chromium.
+2. **Local Python Bridge** - Runs a local server (`pn532_bridge.py`) with non-blocking `<1 ms` `in_waiting` SSE streaming, atomic flush-on-write, full USB-UART hardware profiling (NULLLAB CH343P, Teyleten CH340E, WCH CH341A/CH9102, CP210x, FTDI FT232, Prolific PL2303), and optional PC/SC **ACS ACR122U** CCID bridging that works in Safari, Firefox, and Chromium.
 3. **Simulator Mode** - A built-in virtual PN532 and NTAG215 tag so you can explore every feature with no hardware plugged in.
 
 ---
 
 ## 2. Hardware Setup
 
-Most USB PN532 modules consist of an NXP PN532 / PN5321 controller paired with a USB-to-UART serial bridge - including the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, the **Teyleten Robot PN532 V2.0 USB-C module (`1a86:7523`, WCH CH340E 12 MHz RC, hardwired HSU)**, **WCH CH343/CH9102**, **CH341A**, **Silicon Labs CP2102**, **FTDI FT232**, or **Prolific PL2303**. Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, de-asserts `DTR#`/`RTS#` with startup settling so `RSTPD_N` is not glitched during crystal boot, auto-negotiates **1,288,000 bps Turbo HSU** on NULLLAB CH343P modules and **64-byte burst-verified 921,600 / 460,800 bps Turbo HSU** on Teyleten CH340E modules, and ships built-in **WebUSB drivers for both NULLLAB (`CH343P` / CDC-ACM) and Teyleten (`CH340E`)** for native **Android Chrome USB OTG** and driverless Linux support.
+Most USB PN532 modules consist of an NXP PN532 / PN5321 controller paired with a USB-to-UART serial bridge - including the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, the **Teyleten Robot PN532 V2.0 USB-C module (`1a86:7523`, WCH CH340E 12 MHz RC, hardwired HSU)**, **WCH CH343/CH9102**, **CH341A**, **Silicon Labs CP2102/CP2104**, **FTDI FT232R/FT232H/FT231X**, **Prolific PL2303**, or **ACS ACR122U (PN532 over USB CCID)**. Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, de-asserts `DTR#`/`RTS#` with startup settling so `RSTPD_N` is not glitched during crystal boot, auto-negotiates **1,288,000 bps Turbo HSU** on NULLLAB CH343P modules and **64-byte burst-verified 921,600 / 460,800 bps Turbo HSU** on Teyleten CH340E modules, and ships built-in **WebUSB drivers for WCH CH343P/CDC-ACM, WCH CH340E/CH341A, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U (CCID)** for native **Android Chrome USB OTG** and driverless Linux support.
 
 1. **Set the PN532 interface switches to HSU (UART) mode:**
    * `SEL0 = 0` (`OFF` / `L`)
@@ -225,7 +225,8 @@ Organized as **17 full-width collapsible cards** (**#1 Clone / Duplicate** and *
 
 ### Emulate Tab (Tag Emulation & External Reader Protocol Analyzer)
 
-* **Type 4 & FeliCa Tag Emulation:** Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder), or switch to **FeliCa Target Mode** to emulate any custom 8-byte IDm and 8-byte PMm. Tap an iPhone or Android phone to open the emulated record natively while counting taps and logging every APDU.
+* **Type 4 & FeliCa Type 3 Tag Emulation:** Click **Emulate** from the Read tab (or Write tab) to emulate your tag's NDEF payload as a **phone-scannable NFC Forum Type 4 Tag** (`TgInitAsTarget` + ISO 14443-4 APDU responder), or switch to **FeliCa Target Mode** to emulate any custom 8-byte IDm + 8-byte PMm and serve full **NFC Forum Type 3 NDEF blocks** (`Request System Code 0x0C`, `Request Service 0x02`, `Check 0x06`, and writable `Update 0x08` via `TgGetInitiatorCommand` / `TgResponseToInitiator`). Tap an iPhone or Android phone to open the emulated record natively while counting taps and logging every frame.
+* **Stateful Virtual Security Key (FIDO2 / U2F P-256):** Presents the PN532 as an ISO 14443-4 **FIDO / U2F_V2** security key (AID `A0000006472F0001`) backed by live browser **WebCrypto ECDSA P-256** keypairs (`SELECT`, `U2F_VERSION 0x03`, `U2F_REGISTER 0x01`, `U2F_AUTHENTICATE 0x02` with monotonic counters and an offline self-test).
 * **External Reader Protocol Analyzer & Programmable APDU Responder:** Present the PN532 to external access readers, kiosks, terminals, or smartphones to capture and classify every `SELECT AID` (25+ known AIDs), DESFire command, or APDU they transmit, detect UID-only fallback downgrades (`audit_reject` / `audit_permissive`), or reply with scripted `PREFIX -> REPLY` APDU responder rules (`scripted`).
 
 ### Terminal Tab (Manual Console, Sequencer & Boundary QA)
@@ -255,7 +256,7 @@ Map NFC Tag UIDs (or `*` wildcard for any tag) to HTTP `POST` or `GET` webhooks:
 
 ### Labs Tab (RF, Forensics & 2-Unit Experiments)
 
-All 27 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
+All 28 Lab tools are full-width collapsible cards (collapsed by default with `+`/`-` toggles and **Expand All / Collapse All** controls):
 
 | # | Tool | How It Works | Why / Use Case |
 | --- | --- | --- | --- |
@@ -286,6 +287,7 @@ All 27 Lab tools are full-width collapsible cards (collapsed by default with `+`
 | **25** | **13.56 MHz OOK Radio Terminal & Morse Beacon** | Keys the 13.56 MHz carrier ON/OFF for ITU Morse or 8N1 OOK bytes; includes passive **Listen & Decode OOK**. | Short-range CW/data experiments with an SDR, AM radio, or a second PN532. |
 | **26** | **Harmonic FM / AM Transmitter (Morse & Framed Data Packets)** | Keys the 13.56 MHz carrier ON/OFF to radiate harmonics (e.g., `94.92 MHz` FM band) as ITU Morse or CRC-8 framed packets (`0xAA 0x53`). | Short-range radio/SDR demonstrations and audible Morse reception on an ordinary FM/AM radio. |
 | **27** | **Harmonic Radio Receiver & Packet / Morse Decoder** | Listens passively with TX OFF to lock onto `0xAA 0x53` CRC-8 packets or classify Morse ON/OFF pulse timings back into text. | Receive and verify framed packets or Morse sent by a second PN532 over 13.56 MHz. |
+| **28** | **MIFARE Classic Weak-PRNG / Static-Nonce Posture Audit** | Captures consecutive 4-byte `nt` nonces from raw `0x60` auth probes via `InCommunicateThru` and classifies static, repeated, weak-LFSR, or hardened PRNGs. | Read-only security posture audit for FM11RF08S static-nonce clones and legacy Classic silicon. |
 
 ---
 
@@ -341,7 +343,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript unit & integration test suite (138 tests across 48 suites):
+Run the automated JavaScript unit & integration test suite (150 tests across 50 suites):
 
 ```bash
 node --experimental-global-webcrypto --test tests/test_web_core.mjs
@@ -414,7 +416,7 @@ field532/
 ├── validate_nfc_corpus.mjs      # Automated 4,000-file importer, lossless JSON & fuzz corpus validator
 ├── requirements.txt             # Optional Python dependencies (pyserial) for local serial bridge
 ├── LICENSE                      # MIT License
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (138 tests across 48 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (150 tests across 50 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 
