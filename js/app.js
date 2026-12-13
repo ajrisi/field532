@@ -8,8 +8,8 @@ import {
   fmtHex, parseHex, errorName, sleep,
 } from './constants.js';
 import { InteractionLog } from './logger.js';
-import { WebSerialTransport, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
-import { PN532Driver, buildPn532Frame } from './pn532.js';
+import { WebSerialTransport, WebUsbTransport, WEBUSB_DEVICE_FILTERS, PythonBridgeTransport, MockPN532Transport, MockNTAG215 } from './transports.js';
+import { PN532Driver, buildPn532Frame, diagnoseConnectionFailure } from './pn532.js';
 import { encodeRecords, wrapNdefTlv, getFactoryLockControlTlv, parseCustomLockControlTlv, decodeControlTlvValue, LOCK_CONTROL_TLV_PRESETS } from './ndef.js';
 import {
   TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary,
@@ -109,13 +109,15 @@ window.pn532App = function () {
     _initialized: false,
     connected: false,
     busy: false,
-    transportMode: WebSerialTransport.isSupported() ? 'webserial' : 'bridge',
+    transportMode: WebSerialTransport.isSupported() ? 'webserial' : (WebUsbTransport.isSupported() ? 'webusb' : 'bridge'),
     webSerialSupported: WebSerialTransport.isSupported(),
+    webUsbSupported: WebUsbTransport.isSupported(),
     bridgeAvailable: false,
     bridgePorts: [],
     selectedBridgePort: '',
     baudrate: 115200,
     connectionLabel: '',
+    connectionDiag: null,
     boardProfile: { ...BOARD_PROFILES.generic },
     firmware: null,
     rfFieldOn: true,
@@ -271,8 +273,20 @@ window.pn532App = function () {
     newCustomKey: '',
     vbForm: { block: 4, value: 100, backupAddr: 4, delta: 10, keyHex: 'FFFFFFFFFFFF', keyType: 'A' },
     ulcForm: { mode: 'ulc', keyHex: ULTRALIGHT_C_DEFAULT_KEY, newKeyHex: ULTRALIGHT_C_DEFAULT_KEY, aesKeyHex: NTAG22X_ZERO_KEY_HEX, newAesKeyHex: NTAG22X_ZERO_KEY_HEX, auth0: 48, auth1: 0, cmacProt: false, activeForReadWrite: false },
-    magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF', gen4PasswordHex: '00000000', gen4UidLen: 4, gen4ShadowMode: 0 },
+    magicForm: { mode: 'gen2', uidHex: '01020304', sakHex: '08', atqaHex: '0400', keyHex: 'FFFFFFFFFFFF', keyBHex: '', keyType: 'auto', gen4PasswordHex: '00000000', gen4UidLen: 4, gen4ShadowMode: 0 },
     magicProbeResult: null,
+    unbrickForm: {
+      strategy: 'auto',
+      targetUidHex: '01020304',
+      sakHex: '08',
+      atqaHex: '0400',
+      keyHex: 'FFFFFFFFFFFF',
+      keyBHex: '',
+      gen4PasswordHex: '00000000',
+      rawBlock0Hex: '',
+    },
+    unbrickProbe: null,
+    unbrickResult: null,
     mfcBlockForm: { block: 4, hex: '00000000000000000000000000000000', keyHex: 'FFFFFFFFFFFF', keyType: 'A', useGen1a: false, useGen4: false },
     dataAccessPresets: DATA_BLOCK_ACCESS_PRESETS,
     trailerAccessPresets: TRAILER_ACCESS_PRESETS,
@@ -729,7 +743,7 @@ window.pn532App = function () {
         });
       }
 
-      // Listen for USB serial hot-plug / unplug events (only auto-connect in the visible/focused tab)
+      // Listen for Web Serial & WebUSB hot-plug / unplug events (only auto-connect in the visible/focused tab)
       if (this.webSerialSupported && navigator.serial.addEventListener) {
         navigator.serial.addEventListener('connect', async (ev) => {
           if (!this.connected && ev.target && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
@@ -741,6 +755,20 @@ window.pn532App = function () {
           if (this.connected && this.transportMode === 'webserial') {
             await this.disconnect();
             this.notify('PN532 USB device disconnected', 'info');
+          }
+        });
+      }
+      if (this.webUsbSupported && navigator.usb.addEventListener) {
+        navigator.usb.addEventListener('connect', async (ev) => {
+          if (!this.connected && !this.webSerialSupported && ev.device && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+            this.transportMode = 'webusb';
+            await this.connect(ev.device, true);
+          }
+        });
+        navigator.usb.addEventListener('disconnect', async (ev) => {
+          if (this.connected && this.transportMode === 'webusb' && (!ev.device || !driver.transport || driver.transport._device === ev.device)) {
+            await this.disconnect();
+            this.notify('PN532 WebUSB device disconnected', 'info');
           }
         });
       }
@@ -767,13 +795,29 @@ window.pn532App = function () {
           const prefVids = new Set([0x1a86, 0x10c4, 0x0403, 0x067b]);
           const rankPort = (p) => {
             const info = p.getInfo?.() || {};
-            if (info.usbVendorId === 0x1a86 && info.usbProductId === 0x55d3) return 0;
+            if (info.usbVendorId === 0x1a86 && (info.usbProductId === 0x55d3 || info.usbProductId === 0x7523)) return 0;
             return prefVids.has(info.usbVendorId) ? 1 : 2;
           };
           const sorted = [...granted].sort((a, b) => rankPort(a) - rankPort(b));
           for (const port of sorted) {
             this.transportMode = 'webserial';
             await this.connect(port, true);
+            if (this.connected) break;
+          }
+        } catch {}
+      }
+
+      // 2a-usb. On Android OTG / WebUSB-only browsers, auto-reconnect previously authorized NULLLAB / Teyleten USB devices
+      if (!this.connected && !this.webSerialSupported && this.webUsbSupported && navigator.usb.getDevices) {
+        try {
+          const usbDevs = await navigator.usb.getDevices();
+          const rankUsb = (d) => (d.vendorId === 0x1a86 && (d.productId === 0x55d3 || d.productId === 0x7523) ? 0 : 1);
+          const matching = usbDevs
+            .filter((d) => WEBUSB_DEVICE_FILTERS.some((f) => (!f.vendorId || f.vendorId === d.vendorId) && (!f.productId || f.productId === d.productId)))
+            .sort((a, b) => rankUsb(a) - rankUsb(b));
+          for (const dev of matching) {
+            this.transportMode = 'webusb';
+            await this.connect(dev, true);
             if (this.connected) break;
           }
         } catch {}
@@ -860,6 +904,9 @@ window.pn532App = function () {
         if (this.transportMode === 'webserial') {
           transport = new WebSerialTransport();
           if (preGrantedPort) opts.port = preGrantedPort;
+        } else if (this.transportMode === 'webusb') {
+          transport = new WebUsbTransport();
+          if (preGrantedPort) opts.device = preGrantedPort;
         } else if (this.transportMode === 'bridge') {
           transport = new PythonBridgeTransport();
           opts.port = this.selectedBridgePort;
@@ -867,6 +914,7 @@ window.pn532App = function () {
           transport = new MockPN532Transport(new MockNTAG215());
         }
         const fw = await driver.connect(transport, opts);
+        this.connectionDiag = null;
         this.boardProfile = driver.boardProfile || transport.boardProfile || { ...BOARD_PROFILES.generic };
         let turboRes = driver.lastTurboResult || null;
         if (
@@ -898,7 +946,16 @@ window.pn532App = function () {
         this.notify(`Connected: ${fw.icName} FW ${fw.firmware} (${transport.label}${baudNote})`);
         if (this.autoRead) this.toggleAutoRead();
       } catch (e) {
-        if (!silentFail) this.notify(e.message, 'err');
+        if (!silentFail) {
+          this.connectionDiag = diagnoseConnectionFailure(e, {
+            transportMode: this.transportMode,
+            boardProfile: (typeof transport !== 'undefined' && transport && transport.boardProfile) || this.boardProfile,
+            usbInfo: (typeof transport !== 'undefined' && transport && transport.usbInfo) || null,
+            webSerialSupported: this.webSerialSupported,
+            webUsbSupported: this.webUsbSupported,
+          });
+          this.notify(e.message, 'err');
+        }
       } finally {
         this.busy = false;
       }
@@ -2920,20 +2977,140 @@ window.pn532App = function () {
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
+    _collectMagicSector0Keys() {
+      const extra = [...(this.customKeys || [])];
+      if (this.lastTag && Array.isArray(this.lastTag.sectors) && this.lastTag.sectors.length) {
+        const s0 = this.lastTag.sectors.find((s) => s.sector === 0) || this.lastTag.sectors[0];
+        if (s0 && s0.key_a) extra.push(s0.key_a);
+        if (s0 && s0.key_b) extra.push(s0.key_b);
+        if (s0 && Array.isArray(s0.blocks)) {
+          const tr = s0.blocks.find((b) => b.is_trailer || b.block === 3);
+          if (tr && tr.hex) {
+            const raw = tr.hex.replace(/\s+/g, '');
+            if (raw.length === 32 && !raw.includes('?')) {
+              extra.push(raw.slice(0, 12));
+              extra.push(raw.slice(20, 32));
+            }
+          }
+        }
+      }
+      return extra;
+    },
     async autoDetectMagicCard() {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const r = await tags.probeMagicCard({ gen4PasswordHex: this.magicForm.gen4PasswordHex });
+        const r = await tags.probeMagicCard({
+          gen4PasswordHex: this.magicForm.gen4PasswordHex,
+          keyHex: this.magicForm.keyHex,
+          keyBHex: this.magicForm.keyBHex,
+          candidateKeys: this._collectMagicSector0Keys(),
+          testBlock0Write: true,
+        });
         this.magicProbeResult = r;
-        if (r.detected === 'gen4' || r.detected === 'gen3' || r.detected === 'gen1a') {
+        this.unbrickProbe = r;
+        if (r.detected === 'gen4' || r.detected === 'gen3' || r.detected === 'gen1a' || r.detected === 'gen2') {
           this.magicForm.mode = r.detected;
-          this.notify(`Detected ${r.detected.toUpperCase()} Magic Card (${r.detail})`, 'ok');
+          if (r.matchedKeyHex && r.matchedKeyType === 'B' && !this.magicForm.keyBHex) {
+            this.magicForm.keyBHex = r.matchedKeyHex;
+          }
+          this.notify(`Detected ${r.label}`, 'ok');
+        } else if (r.isBricked) {
+          this.cloneCardsOpen['clone_unbrick'] = true;
+          this.notify(`${r.label} — opened Card #17 Unbricker`, 'err');
         } else {
-          this.notify(r.detail || 'No Gen1a/Gen3/Gen4 backdoor responded (standard or Gen2 CUID card)', 'info');
+          this.notify(r.detail || 'Standard MIFARE Classic or Locked FUID (Block 0 read-only)', 'info');
         }
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    async probeBrickedOrMagicCard() {
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const r = await tags.probeMagicCard({
+          gen4PasswordHex: this.unbrickForm.gen4PasswordHex,
+          keyHex: this.unbrickForm.keyHex,
+          keyBHex: this.unbrickForm.keyBHex,
+          candidateKeys: this._collectMagicSector0Keys(),
+          testBlock0Write: true,
+        });
+        this.unbrickProbe = r;
+        this.magicProbeResult = r;
+        if (r.uid) {
+          const clean = r.uid.replace(/\s+/g, '');
+          if ((clean.length === 8 || clean.length === 14) && !clean.startsWith('88')) {
+            this.unbrickForm.targetUidHex = clean;
+          }
+        }
+        this.notify(r.detail || r.label, r.isBricked ? 'err' : 'ok');
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    prefillUnbrickFromLoadedTag() {
+      if (!this.lastTag) {
+        this.notify('Load or scan the original source tag dump in the Read tab first', 'err');
+        return;
+      }
+      const cleanUid = String(this.lastTag.uid_compact || this.lastTag.uid || '').replace(/\s+/g, '').toUpperCase();
+      if (cleanUid.length === 8 || cleanUid.length === 14) {
+        this.unbrickForm.targetUidHex = cleanUid;
+      }
+      if (this.lastTag.sectors && this.lastTag.sectors.length) {
+        const s0 = this.lastTag.sectors.find((s) => s.sector === 0) || this.lastTag.sectors[0];
+        if (s0 && Array.isArray(s0.blocks)) {
+          const b0 = s0.blocks.find((b) => b.block === 0);
+          if (b0 && b0.hex && b0.hex.replace(/\s+/g, '').length === 32) {
+            const b0Clean = b0.hex.replace(/\s+/g, '').toUpperCase();
+            const b0Bytes = parseHex(b0Clean);
+            if (b0Bytes.length === 16 && ((b0Bytes[0] ^ b0Bytes[1] ^ b0Bytes[2] ^ b0Bytes[3]) & 0xFF) === b0Bytes[4]) {
+              this.unbrickForm.rawBlock0Hex = b0Clean;
+              this.unbrickForm.sakHex = b0Clean.slice(10, 12);
+              this.unbrickForm.atqaHex = b0Clean.slice(12, 16);
+            }
+          }
+          const tr = s0.blocks.find((b) => b.is_trailer || b.block === 3);
+          if (tr && tr.hex) {
+            const trClean = tr.hex.replace(/\s+/g, '').toUpperCase();
+            if (trClean.length === 32 && !trClean.includes('?')) {
+              this.unbrickForm.keyHex = trClean.slice(0, 12);
+              this.unbrickForm.keyBHex = trClean.slice(20, 32);
+            }
+          }
+        }
+        if (s0 && s0.key_a && !s0.key_a.includes('?')) this.unbrickForm.keyHex = s0.key_a.replace(/\s+/g, '').toUpperCase();
+        if (s0 && s0.key_b && !s0.key_b.includes('?')) this.unbrickForm.keyBHex = s0.key_b.replace(/\s+/g, '').toUpperCase();
+      }
+      this.notify('Copied UID, Block 0, and Sector 0 Key A / Key B from loaded Read-tab dump into Unbricker');
+    },
+    async runUnbrickMagicCard() {
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        this.notify('Multiple tags detected — place only the single bricked card on the reader coil.', 'err');
+        return;
+      }
+      const msg = `UNBRICK & RESTORE BLOCK 0:
+
+Strategy: ${this.unbrickForm.strategy.toUpperCase()}
+Target UID: ${this.unbrickForm.targetUidHex}
+SAK: ${this.unbrickForm.sakHex}  ATQA: ${this.unbrickForm.atqaHex}${this.unbrickForm.rawBlock0Hex ? ('\nExact 16B Block 0: ' + this.unbrickForm.rawBlock0Hex) : ''}
+
+Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers, rewrite valid BCC/SAK/UID bytes, and restore standard reader framing. Continue?`;
+      if (!window.confirm(msg)) return;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      this.unbrickResult = null;
+      try {
+        const res = await tags.unbrickMagicTag({
+          ...this.unbrickForm,
+          candidateKeys: this._collectMagicSector0Keys(),
+        });
+        this.unbrickResult = res;
+        this.notify(`Unbricked via ${res.method}! Active UID=${res.uid}`);
+      } catch (e) {
+        this.notify(e.message, 'err');
+      } finally {
+        this.busy = false;
+      }
     },
     async dumpGen4MagicAction() {
       await this._stopEmuIfRunning();
@@ -2970,8 +3147,12 @@ window.pn532App = function () {
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const r = await writeMagicUid(driver, this.magicForm);
-        this.notify(`Wrote ${r.mode.toUpperCase()} Block 0! UID=${r.uid}${r.bcc ? (', BCC=' + r.bcc) : ''}`);
+        const r = await writeMagicUid(driver, {
+          ...this.magicForm,
+          candidateKeys: this._collectMagicSector0Keys(),
+        });
+        const keyNote = r.authKeyTypeUsed ? ` via Key ${r.authKeyTypeUsed}` : '';
+        this.notify(`Wrote ${r.mode.toUpperCase()} Block 0${keyNote}! UID=${r.uid}${r.bcc ? (', BCC=' + r.bcc) : ''}`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
     },
@@ -4978,10 +5159,33 @@ window.pn532App = function () {
         this.baudrate = res.baud;
         this.hsBaud = res.baud;
         this.lastBaudCheck = { baud: res.baud, speedup: res.speedup, ...res.loopback };
-        this.hwResult = `Auto-Turbo locked at ${res.baud.toLocaleString()} bps (${res.speedup}x · ${res.loopback.burstsPassed}/${res.loopback.burstsTotal} loopback OK · ${res.loopback.avgRttMs} ms RTT)`;
+        const burstBytes = res.loopback.payloadBytes || 16;
+        this.hwResult = `Auto-Turbo locked at ${res.baud.toLocaleString()} bps (${res.speedup}x · ${res.loopback.burstsPassed}/${res.loopback.burstsTotal} x ${burstBytes}B loopback OK · ${res.loopback.avgRttMs} ms RTT)`;
         this.notify(`Turbo HSU locked at ${res.baud.toLocaleString()} bps (${res.speedup}x, ${res.loopback.avgRttMs} ms RTT)`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally { this.busy = false; }
+    },
+    async pulseHardwareResetAction() {
+      if (!this.connected || this.busy) return;
+      this.autoRead = false;
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        const fw = await driver.pulseHardwareReset({ pulseMs: 25, bootMs: 45 });
+        this.baudrate = driver.currentBaudRate || 115200;
+        this.hsBaud = this.baudrate;
+        this.lastBaudCheck = null;
+        this.firmware = fw;
+        this.hwResult = `RTS# Hardware Reset + Wakeup complete (${fw.icName} FW ${fw.firmware} @ ${this.baudrate.toLocaleString()} bps)`;
+        this.notify(`PN532 reset & re-initialized (${fw.icName} FW ${fw.firmware})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+    async switchTransportFromDiag(nextMode) {
+      if (!nextMode) return;
+      this.connectionDiag = null;
+      this.transportMode = nextMode;
+      await this.connect();
     },
     async runDeviceCheck() {
       await this._stopEmuIfRunning();
@@ -5338,7 +5542,7 @@ window.pn532App = function () {
         'clone_dup', 'clone_erase', 'clone_lock', 'clone_filament',
         'clone_pwd', 'clone_mirror', 'clone_ev1_i2c', 'clone_ulc',
         'clone_mfc', 'clone_magic', 'clone_trailer', 'clone_desfire',
-        'clone_ntag424', 'clone_bac', 'clone_thru', 'clone_snep',
+        'clone_ntag424', 'clone_bac', 'clone_thru', 'clone_snep', 'clone_unbrick',
       ];
       const next = {};
       for (const id of ids) next[id] = Boolean(open);

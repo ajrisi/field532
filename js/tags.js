@@ -21,7 +21,7 @@ import {
 import { verifyNxpOriginalitySignature } from './crypto_extra.js';
 import { buildMad1NdefLayout, analyzeMifareClassic, decodeMifareAccessBits } from './mifare_tools.js';
 import {
-  unlockGen1aMagic, probeMagicCardCapabilities, writeMagicUid,
+  unlockGen1aMagic, probeMagicCardCapabilities, writeMagicUid, unbrickMagicCard,
   readGen4MagicDump, writeGen4MagicBlock, configureGen4Gtu,
 } from './ciuhacks.js';
 import {
@@ -2820,22 +2820,50 @@ export class TagManager {
     } else {
       const key = parseHex(keyHex);
       if (key.length !== 6) throw new Error('Gen2 target key must be 6 bytes (12 hex chars)');
-      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
+      let targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1500);
       if (!targets.length) throw new PN532Error('No Gen2 CUID card detected');
-      const t = targets[0];
-      const uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+      let t = targets[0];
+      let uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
       for (let sec = 0; sec < totalSectors; sec++) {
         const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
         const blkCount = sec < 32 ? 4 : 16;
         let hasAny = false;
         for (let b = 0; b < blkCount; b++) { if (blockMap.has(firstBlk + b)) { hasAny = true; break; } }
         if (!hasAny) continue;
-        const a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
-        if (a.status !== 0) throw new PN532Error(`Gen2 Auth A failed on sector ${sec}`);
+        // Try Key A first; if Auth A or first block write fails (e.g. 878787 / Bambu Key-B write ACL), re-select and try Key B
+        let secAuthed = false;
+        let activeCmd = MIFARE_CMD_AUTH_A;
+        let a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), key, uid4));
+        if (a.status === 0) {
+          secAuthed = true;
+        } else {
+          targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+          if (!targets.length) throw new PN532Error(`Gen2 target lost on sector ${sec}`);
+          t = targets[0];
+          uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+          a = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_B, firstBlk]), key, uid4));
+          if (a.status === 0) {
+            secAuthed = true;
+            activeCmd = MIFARE_CMD_AUTH_B;
+          }
+        }
+        if (!secAuthed) throw new PN532Error(`Gen2 Auth A/B failed on sector ${sec}`);
         for (let b = 0; b < blkCount; b++) {
           const blk = firstBlk + b;
           if (!blockMap.has(blk)) continue;
-          const wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), blockMap.get(blk)));
+          let wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), blockMap.get(blk)));
+          if (wr.status !== 0 && activeCmd === MIFARE_CMD_AUTH_A) {
+            targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 1200);
+            if (targets.length) {
+              t = targets[0];
+              uid4 = t.uid.length >= 4 ? t.uid.slice(-4) : concatBytes(t.uid, new Uint8Array(4 - t.uid.length));
+              const ab = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_B, firstBlk]), key, uid4));
+              if (ab.status === 0) {
+                activeCmd = MIFARE_CMD_AUTH_B;
+                wr = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([MIFARE_CMD_WRITE_16, blk]), blockMap.get(blk)));
+              }
+            }
+          }
           if (wr.status !== 0) throw new PN532Error(`Gen2 write failed at block ${blk}: ${errorName(wr.status)}`, wr.status);
           written++;
         }
@@ -3044,8 +3072,12 @@ export class TagManager {
     throw new Error(`Unknown CIPURSE operation: ${op}`);
   }
 
-  async probeMagicCard({ gen4PasswordHex = '00000000' } = {}) {
-    return probeMagicCardCapabilities(this.drv, { gen4PasswordHex });
+  async probeMagicCard(opts = {}) {
+    return probeMagicCardCapabilities(this.drv, opts);
+  }
+
+  async unbrickMagicTag(opts = {}) {
+    return unbrickMagicCard(this.drv, opts);
   }
 
   async dumpGen4Magic({ passwordHex = '00000000', totalBlocks = 64 } = {}) {

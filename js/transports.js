@@ -11,7 +11,7 @@ import {
   MIFARE_CMD_READ, MIFARE_CMD_UL_WRITE, NTAG_CMD_GET_VERSION, NTAG_CMD_FAST_READ,
   NTAG_CMD_PWD_AUTH, NTAG_CMD_READ_CNT, NTAG_CMD_READ_SIG,
   BOARD_PROFILES, detectBoardProfile,
-  concatBytes, equalBytes, parseHex, fmtHexCompact,
+  concatBytes, equalBytes, parseHex, fmtHexCompact, sleep,
 } from './constants.js';
 import { buildPn532Frame, parsePn532Frame } from './pn532.js';
 
@@ -78,6 +78,13 @@ class BufferedTransport {
 // 1. WEB SERIAL TRANSPORT (Chrome / Edge / Brave - Zero Install!)
 // =============================================================================
 
+function formatTransportBoardLabel(prefix, profile, vid, pid, fallback = '') {
+  const vp = vid ? `${vid}:${pid}` : fallback;
+  if (profile && profile.isNulllab) return `${prefix} (NULLLAB CH343P${vp ? ' · ' + vp : ''})`;
+  if (profile && profile.isTeyleten) return `${prefix} (Teyleten V2 CH340E${vp ? ' · ' + vp : ''})`;
+  return vp ? `${prefix} (${vp})` : prefix;
+}
+
 export class WebSerialTransport extends BufferedTransport {
   constructor() {
     super('Web Serial');
@@ -88,35 +95,64 @@ export class WebSerialTransport extends BufferedTransport {
     this.usbInfo = { vid: '', pid: '' };
     this.boardProfile = { ...BOARD_PROFILES.generic };
     this.baudRate = 115200;
+    this.signals = { dataTerminalReady: false, requestToSend: false };
   }
 
   static isSupported() {
     return typeof navigator !== 'undefined' && 'serial' in navigator;
   }
 
-  async open({ baudrate = 115200, port = null } = {}) {
+  async setSignals({ dataTerminalReady = false, requestToSend = false } = {}) {
+    this.signals = { dataTerminalReady: Boolean(dataTerminalReady), requestToSend: Boolean(requestToSend) };
+    if (this._port && typeof this._port.setSignals === 'function') {
+      try {
+        await this._port.setSignals({
+          dataTerminalReady: this.signals.dataTerminalReady,
+          requestToSend: this.signals.requestToSend,
+        });
+      } catch {
+        // Ignore virtual serial adapters that do not implement modem control lines
+      }
+    }
+  }
+
+  async pulseReset({ pulseMs = 25, bootMs = 45 } = {}) {
+    if (!this._port) return false;
+    await this.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await sleep(Math.max(5, Math.min(250, Number(pulseMs) || 25)));
+    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    await sleep(Math.max(10, Math.min(300, Number(bootMs) || 45)));
+    await this.flushInput();
+    return true;
+  }
+
+  async open({ baudrate = 115200, port = null, settleMs = 30 } = {}) {
     if (!WebSerialTransport.isSupported()) {
-      throw new Error('Web Serial API is not supported in this browser. Use Chrome/Edge or the local Python Bridge.');
+      throw new Error('Web Serial API is not supported in this browser. On Android Chrome OTG, select WebUSB; on Safari/Firefox, use the local Python Bridge.');
     }
     const serialPort = port || await navigator.serial.requestPort();
     if (!serialPort) throw new Error('No serial port selected');
     this._port = serialPort;
     if (!serialPort.readable && !serialPort.writable) {
-      await serialPort.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none' });
+      await serialPort.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
     }
+    // Explicitly de-assert DTR & RTS on open and allow 27.12 MHz crystal / RSTPD_N to settle (CH340E pin 5 RTS#)
+    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
     const info = typeof serialPort.getInfo === 'function' ? serialPort.getInfo() : {};
     const vid = info.usbVendorId ? info.usbVendorId.toString(16).toLowerCase().padStart(4, '0') : '';
     const pid = info.usbProductId ? info.usbProductId.toString(16).toLowerCase().padStart(4, '0') : '';
     this.usbInfo = { vid, pid };
     this.boardProfile = detectBoardProfile({ vid, pid });
     this.baudRate = Number(baudrate) || 115200;
-    this.label = this.boardProfile.isNulllab
-      ? `Web Serial (NULLLAB CH343P · ${vid}:${pid})`
-      : (vid ? `Web Serial (${vid}:${pid})` : 'Web Serial');
+    this.label = formatTransportBoardLabel('Web Serial', this.boardProfile, vid, pid);
     this._writer = serialPort.writable.getWriter();
     this._reader = serialPort.readable.getReader();
     this.connected = true;
     this._readLoopPromise = this._pump();
+    if (Number(settleMs) > 0) {
+      await sleep(Math.min(250, Number(settleMs)));
+      await this.flushInput();
+    }
   }
 
   async _pump() {
@@ -147,7 +183,8 @@ export class WebSerialTransport extends BufferedTransport {
     this._reader = null;
     this._writer = null;
     try { await port.close(); } catch {}
-    await port.open({ baudRate: Number(baudrate), dataBits: 8, stopBits: 1, parity: 'none' });
+    await port.open({ baudRate: Number(baudrate), dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
+    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
     this.baudRate = Number(baudrate);
     this._writer = port.writable.getWriter();
     this._reader = port.readable.getReader();
@@ -163,6 +200,408 @@ export class WebSerialTransport extends BufferedTransport {
     this._reader = null;
     this._writer = null;
     this._port = null;
+  }
+}
+
+// =============================================================================
+// 1B. DIRECT WEBUSB TRANSPORT (Android Chrome OTG + Driverless Linux: WCH CH340E & NULLLAB CH343P)
+// =============================================================================
+
+export const WEBUSB_DEVICE_FILTERS = [
+  { vendorId: 0x1A86, productId: 0x55D3 }, // NULLLAB PN532 V1.0 (WCH CH343P)
+  { vendorId: 0x1A86, productId: 0x7523 }, // Teyleten Robot PN532 V2.0 (WCH CH340E / CH340G)
+  { vendorId: 0x1A86, productId: 0x5523 }, // WCH CH341A
+  { vendorId: 0x1A86, productId: 0x55D4 }, // WCH CH9102
+  { vendorId: 0x1A86, productId: 0x55D2 }, // WCH CH342
+  { classCode: 0x02 },                     // Standard USB CDC-ACM serial bridges
+];
+
+/**
+ * Compute exact WCH CH340 / CH340E / CH341A baud-rate registers (0x1312 & 0x0F2C) and clock error.
+ * Fixes the legacy Linux ch341.c 921,600 bps rounding bug (+8.51% -> +0.16% via prescaler=7, factor=0xF300)
+ * and rejects 1,288,000 bps where CH340E's 12 MHz integer divider yields 1,333,333 bps (+3.52% framing skew).
+ */
+export function computeCh340BaudRegisters(baudRate) {
+  const target = Number(baudRate);
+  if (!Number.isFinite(target) || target <= 0 || target > 2000000) {
+    throw new Error(`Unsupported CH340 baud rate: ${baudRate}`);
+  }
+
+  let divisor;
+  let factor;
+  let actualBaud;
+
+  if (target === 921600) {
+    divisor = 7;
+    factor = 0xF300; // 256 - 13 = 243 (0xF3) -> 12,000,000 / 13 = 923,076.9 bps (+0.16%)
+    actualBaud = 12000000 / 13;
+  } else if (target === 307200) {
+    divisor = 7;
+    factor = 0xD900; // 256 - 39 = 217 (0xD9) -> 12,000,000 / 39 = 307,692.3 bps (+0.16%)
+    actualBaud = 12000000 / 39;
+  } else {
+    // Check 12 MHz direct prescaler (divisor=7, min count 8) vs BAUDBASE_FACTOR=1532620800
+    const div12m = Math.round(12000000 / target);
+    const err12m = (div12m >= 8 && div12m <= 255)
+      ? Math.abs((12000000 / div12m - target) / target)
+      : Infinity;
+
+    const BAUDBASE_FACTOR = 1532620800;
+    let f = Math.floor(BAUDBASE_FACTOR / target);
+    let d = 3;
+    while (f > 0xFFF0 && d > 0) {
+      f >>= 3;
+      d--;
+    }
+    if (f <= 0xFFF0) {
+      const inv = 0x10000 - f;
+      const hiCount = 256 - ((inv >> 8) & 0xFF);
+      const baseClk = d === 3 ? 6000000 : (d === 2 ? 750000 : (d === 1 ? 93750 : 11718.75));
+      const approx = hiCount > 0 ? (baseClk / hiCount) : 0;
+      const errStd = approx > 0 ? Math.abs((approx - target) / target) : Infinity;
+      if (err12m < errStd && err12m <= 0.025) {
+        divisor = 7;
+        factor = ((256 - div12m) & 0xFF) << 8;
+        actualBaud = 12000000 / div12m;
+      } else {
+        divisor = d;
+        factor = inv & 0xFFFF;
+        actualBaud = approx;
+      }
+    } else if (err12m < Infinity) {
+      divisor = 7;
+      factor = ((256 - div12m) & 0xFF) << 8;
+      actualBaud = 12000000 / div12m;
+    } else {
+      throw new Error(`CH340 divisor out of range for ${target} bps`);
+    }
+  }
+
+  const errorPct = +(((actualBaud - target) / target) * 100).toFixed(2);
+  if (Math.abs(errorPct) > 2.5) {
+    throw new Error(`CH340E 12 MHz baud divisor error too large at ${target} bps (${errorPct > 0 ? '+' : ''}${errorPct}%, actual ${Math.round(actualBaud)} bps)`);
+  }
+
+  const regDiv = (divisor | 0x80) & 0xFF; // Bit 7 = immediate USB RX notification (no 32-byte holdoff)
+  const reg1312 = ((factor & 0xFF00) | regDiv) & 0xFFFF;
+  const reg0f2c = factor & 0xFF;
+  return {
+    baudRate: target,
+    actualBaud: +actualBaud.toFixed(1),
+    errorPct,
+    reg1312,
+    reg0f2c,
+    lcr: 0xC3, // LCR_ENABLE_RX (0x80) | LCR_ENABLE_TX (0x40) | LCR_CS8 (0x03)
+  };
+}
+
+/**
+ * Build standard 7-byte USB CDC-ACM 1.1 Line Coding payload (dwDTERate LE32, 1 stop bit, no parity, 8 data bits).
+ * Used by NULLLAB WCH CH343P (1a86:55d3) and CH9102 (1a86:55d4) up to 6 Mbps (including 1,288,000 bps Turbo HSU).
+ */
+export function buildCdcLineCoding(baudRate) {
+  const b = Number(baudRate);
+  if (!Number.isFinite(b) || b <= 0 || b > 6000000) {
+    throw new Error(`Invalid CDC-ACM baud rate: ${baudRate}`);
+  }
+  const buf = new Uint8Array(7);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, b >>> 0, true);
+  buf[4] = 0; // 1 stop bit
+  buf[5] = 0; // Parity: none
+  buf[6] = 8; // 8 data bits
+  return buf;
+}
+
+/**
+ * Compute WCH CH343 vendor control fallback parameters (CMD_C1 = 0xA1, value = 0xC39C, index = (fct << 8) | dvs).
+ */
+export function computeCh343VendorBaud(baudRate) {
+  const bval = Number(baudRate);
+  if (!Number.isFinite(bval) || bval <= 0 || bval > 6000000) {
+    throw new Error(`Unsupported CH343 baud rate: ${baudRate}`);
+  }
+  const candidates = [
+    { dvs: 7, clk: 12000000 },
+    { dvs: 3, clk: 6000000 },
+    { dvs: 2, clk: 750000 },
+    { dvs: 1, clk: 93750 },
+    { dvs: 0, clk: 11719 },
+  ];
+  let best = null;
+  for (const cand of candidates) {
+    let a = Math.floor(cand.clk / bval);
+    if (a <= 0 || a >= 0xFF) continue;
+    if ((cand.clk / a - bval) > (bval - cand.clk / (a + 1)) && a + 1 < 0xFF) a++;
+    const actual = cand.clk / a;
+    const err = Math.abs(actual - bval) / bval;
+    if (!best || err < best.err) {
+      best = { dvs: cand.dvs, fct: (256 - a) & 0xFF, actual, err };
+    }
+  }
+  if (!best) throw new Error(`CH343 divisor out of range for ${bval} bps`);
+  return {
+    value: 0xC39C, // (CH343_L_E_R | CH343_L_E_T | CH343_L_C8) << 8 | (CH343_L_R_CT | CH343_L_R_CL | CH343_L_R_T)
+    index: ((best.fct << 8) | (best.dvs & 0xFF)) & 0xFFFF,
+    actualBaud: +best.actual.toFixed(1),
+  };
+}
+
+export class WebUsbTransport extends BufferedTransport {
+  constructor() {
+    super('WebUSB');
+    this._device = null;
+    this._protocol = 'cdc_ch343'; // 'ch340' | 'cdc_ch343'
+    this._claimedInterfaces = [];
+    this._controlInterfaceNumber = 0;
+    this._epIn = null;
+    this._epOut = null;
+    this._packetSizeIn = 64;
+    this._packetSizeOut = 64;
+    this._readLoopPromise = null;
+    this.usbInfo = { vid: '', pid: '' };
+    this.boardProfile = { ...BOARD_PROFILES.generic };
+    this.baudRate = 115200;
+    this.signals = { dataTerminalReady: false, requestToSend: false };
+  }
+
+  static isSupported() {
+    return typeof navigator !== 'undefined' && Boolean(navigator.usb);
+  }
+
+  async _ctrlOutVendor(request, value, index, data = undefined) {
+    const res = await this._device.controlTransferOut(
+      { requestType: 'vendor', recipient: 'device', request, value: value & 0xFFFF, index: index & 0xFFFF },
+      data,
+    );
+    if (res && res.status && res.status !== 'ok') {
+      throw new Error(`WebUSB vendor controlOut 0x${request.toString(16)} failed (${res.status})`);
+    }
+    return res;
+  }
+
+  async _ctrlInVendor(request, value, index, length) {
+    const res = await this._device.controlTransferIn(
+      { requestType: 'vendor', recipient: 'device', request, value: value & 0xFFFF, index: index & 0xFFFF },
+      length,
+    );
+    if (res && res.status && res.status !== 'ok') {
+      throw new Error(`WebUSB vendor controlIn 0x${request.toString(16)} failed (${res.status})`);
+    }
+    return res && res.data ? new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength) : new Uint8Array(0);
+  }
+
+  async _ctrlOutClass(request, value, data = undefined) {
+    const res = await this._device.controlTransferOut(
+      { requestType: 'class', recipient: 'interface', request, value: value & 0xFFFF, index: this._controlInterfaceNumber },
+      data,
+    );
+    if (res && res.status && res.status !== 'ok') {
+      throw new Error(`WebUSB CDC controlOut 0x${request.toString(16)} failed (${res.status})`);
+    }
+    return res;
+  }
+
+  async setSignals({ dataTerminalReady = false, requestToSend = false } = {}) {
+    const dtr = Boolean(dataTerminalReady);
+    const rts = Boolean(requestToSend);
+    this.signals = { dataTerminalReady: dtr, requestToSend: rts };
+    if (!this._device) return;
+    if (this._protocol === 'ch340') {
+      // CH34x: SCL_DTR = 0x20, SCL_RTS = 0x40, active-low bitmask in wValue of vendor request 0xA4
+      const mask = (~((dtr ? 0x20 : 0) | (rts ? 0x40 : 0))) & 0xFFFF;
+      await this._ctrlOutVendor(0xA4, mask, 0);
+    } else {
+      // Standard CDC-ACM SET_CONTROL_LINE_STATE (0x22): bit 0 = DTR, bit 1 = RTS
+      const state = (dtr ? 0x01 : 0x00) | (rts ? 0x02 : 0x00);
+      try {
+        await this._ctrlOutClass(0x22, state);
+      } catch {
+        // Vendor-mode CH343 fallback (CMD_C2 = 0xA4, CH343_CTO_D = 0x20, CH343_CTO_R = 0x40)
+        const vMask = (~((dtr ? 0x20 : 0) | (rts ? 0x40 : 0))) & 0xFFFF;
+        await this._ctrlOutVendor(0xA4, vMask, 0).catch(() => {});
+      }
+    }
+  }
+
+  async pulseReset({ pulseMs = 25, bootMs = 45 } = {}) {
+    if (!this._device) return false;
+    await this.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await sleep(Math.max(5, Math.min(250, Number(pulseMs) || 25)));
+    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    await sleep(Math.max(10, Math.min(300, Number(bootMs) || 45)));
+    await this.flushInput();
+    return true;
+  }
+
+  async _applyDeviceBaud(baudrate) {
+    const target = Number(baudrate) || 115200;
+    if (this._protocol === 'ch340') {
+      const regs = computeCh340BaudRegisters(target);
+      await this._ctrlOutVendor(0x9A, 0x1312, regs.reg1312);
+      await this._ctrlOutVendor(0x9A, 0x0F2C, regs.reg0f2c);
+      await this._ctrlOutVendor(0x9A, 0x2518, regs.lcr);
+    } else {
+      const coding = buildCdcLineCoding(target);
+      let cdcOk = false;
+      try {
+        await this._ctrlOutClass(0x20, 0, coding);
+        cdcOk = true;
+      } catch {
+        // Fallback to WCH CH343 vendor register programming if device uses vendor-specific descriptors
+      }
+      if (!cdcOk) {
+        const v = computeCh343VendorBaud(target);
+        await this._ctrlOutVendor(0xA1, v.value, v.index);
+      }
+    }
+    this.baudRate = target;
+  }
+
+  async open({ baudrate = 115200, device = null, settleMs = 30 } = {}) {
+    if (!device && !WebUsbTransport.isSupported()) {
+      throw new Error('WebUSB API is not supported in this browser. Use Chrome/Edge on Android OTG or Desktop.');
+    }
+    const usbDevice = device || await navigator.usb.requestDevice({ filters: WEBUSB_DEVICE_FILTERS });
+    if (!usbDevice) throw new Error('No USB device selected');
+    this._device = usbDevice;
+    await usbDevice.open();
+    if (!usbDevice.configuration) {
+      await usbDevice.selectConfiguration(1);
+    }
+
+    const vidNum = usbDevice.vendorId || 0;
+    const pidNum = usbDevice.productId || 0;
+    const vid = vidNum ? vidNum.toString(16).toLowerCase().padStart(4, '0') : '';
+    const pid = pidNum ? pidNum.toString(16).toLowerCase().padStart(4, '0') : '';
+    const desc = [usbDevice.manufacturerName || '', usbDevice.productName || ''].join(' ').trim();
+    this.usbInfo = { vid, pid };
+    this.boardProfile = detectBoardProfile({ vid, pid, description: desc });
+
+    const isCh340Family = (vidNum === 0x1A86 && (pidNum === 0x7523 || pidNum === 0x5523 || pidNum === 0x5512));
+    this._protocol = isCh340Family ? 'ch340' : 'cdc_ch343';
+
+    // Claim required interfaces and locate Bulk IN / Bulk OUT endpoints
+    this._claimedInterfaces = [];
+    this._epIn = null;
+    this._epOut = null;
+    this._controlInterfaceNumber = 0;
+
+    const ifaces = (usbDevice.configuration && usbDevice.configuration.interfaces) || [];
+    if (!ifaces.length) {
+      await usbDevice.close().catch(() => {});
+      this._device = null;
+      throw new Error('USB device exposes no configuration interfaces');
+    }
+
+    for (const iface of ifaces) {
+      const alt = iface.alternate || (iface.alternates && iface.alternates[0]);
+      if (!alt) continue;
+      const cls = alt.interfaceClass;
+      // Claim CDC Control (0x02), CDC Data (0x0A), or Vendor-Specific (0xFF) serial interfaces
+      if (cls === 0x02 || cls === 0x0A || cls === 0xFF || ifaces.length === 1) {
+        await usbDevice.claimInterface(iface.interfaceNumber);
+        this._claimedInterfaces.push(iface.interfaceNumber);
+        if (cls === 0x02) this._controlInterfaceNumber = iface.interfaceNumber;
+        for (const ep of (alt.endpoints || [])) {
+          if (ep.type === 'bulk' && ep.direction === 'in' && this._epIn === null) {
+            this._epIn = ep.endpointNumber;
+            this._packetSizeIn = ep.packetSize || 64;
+          } else if (ep.type === 'bulk' && ep.direction === 'out' && this._epOut === null) {
+            this._epOut = ep.endpointNumber;
+            this._packetSizeOut = ep.packetSize || 64;
+          }
+        }
+      }
+    }
+
+    if (this._epIn === null || this._epOut === null) {
+      await this.close();
+      throw new Error('Could not locate USB Bulk IN/OUT endpoints on PN532 bridge');
+    }
+
+    // Initialize UART bridge chip & de-assert DTR/RTS cleanly
+    const targetBaud = Number(baudrate) || 115200;
+    if (this._protocol === 'ch340') {
+      await this._ctrlInVendor(0x5F, 0, 0, 2).catch(() => {});
+      await this._ctrlOutVendor(0xA1, 0, 0);
+      await this._applyDeviceBaud(targetBaud);
+      await this._ctrlInVendor(0x95, 0x2518, 0, 2).catch(() => {});
+      await this._ctrlOutVendor(0x9A, 0x2518, 0xC3);
+      await this._ctrlInVendor(0x95, 0x0706, 0, 2).catch(() => {});
+      await this._ctrlOutVendor(0xA1, 0x501F, 0xD90A);
+      await this._applyDeviceBaud(targetBaud);
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } else {
+      await this._ctrlInVendor(0x5F, 0, 0, 8).catch(() => {});
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+      await this._applyDeviceBaud(targetBaud);
+    }
+
+    this.label = formatTransportBoardLabel('WebUSB', this.boardProfile, vid, pid);
+    this.connected = true;
+    this._readLoopPromise = this._pump();
+    if (Number(settleMs) > 0) {
+      await sleep(Math.min(250, Number(settleMs)));
+      await this.flushInput();
+    }
+  }
+
+  async _pump() {
+    try {
+      while (this.connected && this._device && this._epIn !== null) {
+        const res = await this._device.transferIn(this._epIn, this._packetSizeIn);
+        if (!this.connected) break;
+        if (res && res.status === 'stall') {
+          await this._device.clearHalt('in', this._epIn).catch(() => {});
+          continue;
+        }
+        if (res && res.data && res.data.byteLength > 0) {
+          this._pushBytes(new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength));
+        }
+      }
+    } catch {
+      // Device unplugged or closed
+    } finally {
+      this.connected = false;
+    }
+  }
+
+  async write(bytes) {
+    if (!this.connected || !this._device || this._epOut === null) {
+      throw new Error('WebUSB not connected');
+    }
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
+    const chunkMax = Math.max(32, this._packetSizeOut || 64);
+    for (let off = 0; off < u8.length; off += chunkMax) {
+      const slice = u8.slice(off, off + chunkMax);
+      const res = await this._device.transferOut(this._epOut, slice);
+      if (res && res.status && res.status !== 'ok') {
+        throw new Error(`WebUSB transferOut failed (${res.status})`);
+      }
+    }
+  }
+
+  async setBaudRate(baudrate) {
+    if (!this._device) throw new Error('WebUSB device not open');
+    await this._applyDeviceBaud(baudrate);
+    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+  }
+
+  async close() {
+    this.connected = false;
+    this._cancelWaiters();
+    const dev = this._device;
+    this._device = null;
+    if (dev) {
+      for (const ifaceNum of this._claimedInterfaces) {
+        try { await dev.releaseInterface(ifaceNum); } catch {}
+      }
+      try { await dev.close(); } catch {}
+    }
+    this._claimedInterfaces = [];
+    this._epIn = null;
+    this._epOut = null;
   }
 }
 
@@ -202,9 +641,7 @@ export class PythonBridgeTransport extends BufferedTransport {
     this.usbInfo = { vid: data.vid || '', pid: data.pid || '' };
     this.boardProfile = detectBoardProfile({ vid: data.vid, pid: data.pid, description: data.description });
     this.baudRate = Number(baudrate) || 115200;
-    this.label = this.boardProfile.isNulllab
-      ? `Python Bridge (NULLLAB CH343P · ${data.port})`
-      : `Python Bridge (${data.port})`;
+    this.label = formatTransportBoardLabel('Python Bridge', this.boardProfile, '', '', data.port);
     this._pendingFlush = false;
     this.connected = true;
 
@@ -249,6 +686,19 @@ export class PythonBridgeTransport extends BufferedTransport {
     const data = await r.json();
     if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge baud change failed');
     this.baudRate = Number(baudrate);
+  }
+
+  async pulseReset({ pulseMs = 25, bootMs = 45 } = {}) {
+    if (!this.connected) return false;
+    const r = await fetch(`${this.baseUrl}/bridge/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pulse_ms: pulseMs, boot_ms: bootMs }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) throw new Error(data.error || 'Bridge RTS reset failed');
+    await this.flushInput();
+    return true;
   }
 
   async close() {
@@ -361,7 +811,8 @@ export class MockPN532Transport extends BufferedTransport {
   constructor(tag = new MockNTAG215()) {
     super('Simulator (Mock PN532)');
     this.tag = tag;
-    this.registers = { 0x6302: 0x80, 0x6303: 0x80, 0x6316: 0x48, 0x633D: 0x00 };
+    this.registers = { 0x6302: 0x80, 0x6303: 0x80, 0x630D: 0x00, 0x6316: 0x48, 0x633C: 0x10, 0x633D: 0x00 };
+    this.paramFlags = 0x14;
     this.gpio = { p3: 0x01, p7: 0x00, i0i1: 0x00 };
     this.rfField = true;
     this.tgApduQueue = [];
@@ -370,15 +821,34 @@ export class MockPN532Transport extends BufferedTransport {
     this.boardProfile = { ...BOARD_PROFILES.generic };
     this.baudRate = 115200;
     this.pn532BaudRate = 115200;
+    this.maxCleanBaudRate = Infinity;
+    this.minBurstBytesToFail = 0;
+    this.wedgedUntilReset = false;
+    this.signals = { dataTerminalReady: false, requestToSend: false };
+    this.resetPulses = 0;
   }
 
   async open({ baudrate = 115200, usbInfo = null } = {}) {
     this.baudRate = Number(baudrate) || 115200;
+    this.signals = { dataTerminalReady: false, requestToSend: false };
     if (usbInfo) {
       this.usbInfo = { vid: usbInfo.vid || '', pid: usbInfo.pid || '' };
       this.boardProfile = detectBoardProfile(usbInfo);
     }
     this.connected = true;
+  }
+
+  async setSignals({ dataTerminalReady = false, requestToSend = false } = {}) {
+    this.signals = { dataTerminalReady: Boolean(dataTerminalReady), requestToSend: Boolean(requestToSend) };
+  }
+
+  async pulseReset() {
+    this.resetPulses += 1;
+    this.wedgedUntilReset = false;
+    this.pn532BaudRate = 115200;
+    this.paramFlags = 0x14;
+    await this.flushInput();
+    return true;
   }
 
   async setBaudRate(baudrate) {
@@ -411,23 +881,40 @@ export class MockPN532Transport extends BufferedTransport {
     const cmd = parsed.payload[0];
     const params = parsed.payload.slice(1);
 
+    if (this.wedgedUntilReset || this.baudRate !== this.pn532BaudRate) {
+      return;
+    }
+
     if (cmd === CMD_GET_FIRMWARE_VERSION) {
       this._enqueue(cmd, new Uint8Array([0x32, 0x01, 0x06, 0x07]));
     } else if (cmd === CMD_GET_GENERAL_STATUS) {
       this._enqueue(cmd, new Uint8Array([0x00, 0x00, this.tag ? 0x01 : 0x00, 0x01, 0x00, 0x00, 0x00, 0x80]));
     } else if (cmd === CMD_SET_SERIAL_BAUD_RATE) {
       const codeToBaud = { 0x00: 9600, 0x01: 19200, 0x02: 38400, 0x03: 57600, 0x04: 115200, 0x05: 230400, 0x06: 460800, 0x07: 921600, 0x08: 1288000 };
-      if (params.length && codeToBaud[params[0]]) this.pn532BaudRate = codeToBaud[params[0]];
+      const nextBaud = params.length ? codeToBaud[params[0]] : null;
       this._enqueue(cmd, new Uint8Array(0));
-    } else if (cmd === CMD_SAM_CONFIGURATION || cmd === CMD_SET_PARAMETERS) {
+      if (nextBaud) this.pn532BaudRate = nextBaud;
+    } else if (cmd === CMD_SET_PARAMETERS) {
+      if (params.length) this.paramFlags = params[0] & 0xFF;
+      this._enqueue(cmd, new Uint8Array(0));
+    } else if (cmd === CMD_SAM_CONFIGURATION) {
       this._enqueue(cmd, new Uint8Array(0));
     } else if (cmd === CMD_POWER_DOWN) {
       this._enqueue(cmd, new Uint8Array([0x00]));
     } else if (cmd === CMD_RF_CONFIGURATION) {
-      if (params[0] === 0x01 && params.length > 1) this.rfField = Boolean(params[1] & 0x01);
+      if (params[0] === 0x01 && params.length > 1) {
+        this.rfField = Boolean(params[1] & 0x01);
+        if (!this.rfField && this.tag && typeof this.tag.onRfOff === 'function') this.tag.onRfOff();
+      }
       this._enqueue(cmd, new Uint8Array(0));
     } else if (cmd === CMD_DIAGNOSE) {
-      this._enqueue(cmd, params[0] === 0x00 ? params : new Uint8Array([0x00]));
+      if (params[0] === 0x00 && this.baudRate > this.maxCleanBaudRate && (params.length - 1) >= this.minBurstBytesToFail) {
+        const corrupted = new Uint8Array(params);
+        corrupted[corrupted.length - 1] ^= 0xFF;
+        this._enqueue(cmd, corrupted);
+      } else {
+        this._enqueue(cmd, params[0] === 0x00 ? params : new Uint8Array([0x00]));
+      }
     } else if (cmd === CMD_READ_REGISTER) {
       const out = new Uint8Array(params.length / 2);
       for (let i = 0; i < out.length; i++) {
@@ -449,20 +936,24 @@ export class MockPN532Transport extends BufferedTransport {
       this._enqueue(cmd, new Uint8Array(0));
     } else if (cmd === CMD_IN_LIST_PASSIVE_TARGET) {
       const brTy = params.length > 1 ? params[1] : 0x00;
-      if (!this.tag || brTy !== 0x00) {
+      const badBcc = this.tag && typeof this.tag.hasInvalidBcc === 'function' && this.tag.hasInvalidBcc();
+      const sakVal = this.tag ? (this.tag.sak ?? 0x00) : 0x00;
+      const badRats = Boolean((this.paramFlags & 0x10) && (sakVal & 0x20) && this.tag && this.tag.failRatsWithoutAts);
+      if (!this.tag || brTy !== 0x00 || badBcc || badRats) {
         this._enqueue(cmd, new Uint8Array([0x00]));
       } else {
         this.tag.authenticated = false;
         if (typeof this.tag.onResetSelection === 'function') this.tag.onResetSelection();
         const u = this.tag.uid;
         const atqa = this.tag.atqa || new Uint8Array([0x00, 0x44]);
-        const sak = this.tag.sak ?? 0x00;
-        const ats = this.tag.ats || new Uint8Array(0);
+        const sak = sakVal;
+        const ats = (this.paramFlags & 0x10) ? (this.tag.ats || new Uint8Array(0)) : new Uint8Array(0);
         this._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, atqa[0], atqa[1], sak, u.length]), u, ats));
       }
     } else if (cmd === CMD_IN_AUTO_POLL) {
-      if (!this.tag) this._enqueue(cmd, new Uint8Array([0x00]));
-      else {
+      if (!this.tag || (typeof this.tag.hasInvalidBcc === 'function' && this.tag.hasInvalidBcc())) {
+        this._enqueue(cmd, new Uint8Array([0x00]));
+      } else {
         const u = this.tag.uid;
         const atqa = this.tag.atqa || new Uint8Array([0x00, 0x44]);
         const sak = this.tag.sak ?? 0x00;
@@ -476,7 +967,15 @@ export class MockPN532Transport extends BufferedTransport {
         this._enqueue(cmd, concatBytes(new Uint8Array([status]), data));
       }
     } else if (cmd === CMD_IN_COMMUNICATE_THRU) {
-      this._enqueue(cmd, concatBytes(new Uint8Array([0x00]), params));
+      if (this.tag && typeof this.tag.communicateThru === 'function') {
+        const res = this.tag.communicateThru(params, this.registers);
+        if (typeof res.rxLastBits === 'number') {
+          this.registers[0x633C] = ((this.registers[0x633C] ?? 0x10) & 0xF8) | (res.rxLastBits & 0x07);
+        }
+        this._enqueue(cmd, concatBytes(new Uint8Array([res.status ?? 0x00]), res.data || new Uint8Array(0)));
+      } else {
+        this._enqueue(cmd, concatBytes(new Uint8Array([0x00]), params));
+      }
     } else if (cmd === CMD_IN_SELECT || cmd === CMD_IN_DESELECT || cmd === CMD_IN_RELEASE) {
       this._enqueue(cmd, new Uint8Array([0x00]));
     } else if (cmd === CMD_TG_INIT_AS_TARGET) {

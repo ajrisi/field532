@@ -6209,7 +6209,7 @@ describe('Suite 36: Complete NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Cryp
     const cloneSection = html.split('<!-- ==================== CLONE & OTHER TAB ==================== -->')[1]
       .split('<!-- ==================== EMULATE TAB ==================== -->')[0];
     const cardTitles = [...cloneSection.matchAll(/class="lab-head-title"[^>]*>\s*(?:<span>\s*)?(\d+)\./g)].map((m) => Number(m[1]));
-    assert.deepEqual(cardTitles, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    assert.deepEqual(cardTitles, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
 
     // Verify zero emoji characters in js/ntag22x.js
     assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(ntag22xJs), false);
@@ -7649,12 +7649,13 @@ describe('Suite 43: Chip Documentation, Tooltip Coverage, DESFire/MIFARE Plus Im
     assert.ok(htmlTxt.includes('openDesfireLab()'));
     assert.ok(htmlTxt.includes('openBacLab()'));
 
-    // Clone & Other must remain cleanly at 16 numbered cards (no card #17 bloat)
+    // Clone & Other includes Card #17 Magic Card Detector & Soft-Bricked Tag Unbricker cleanly
     const cloneStart = htmlTxt.indexOf("tab==='clone'");
     const emuStart = htmlTxt.indexOf("tab==='emulate'", cloneStart);
     const cloneHtml = htmlTxt.slice(cloneStart, emuStart);
     assert.ok(cloneHtml.includes('16. NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam'));
-    assert.equal(cloneHtml.includes('17. '), false);
+    assert.ok(cloneHtml.includes('17. Magic Card Detector &amp; Soft-Bricked Tag Unbricker'));
+    assert.equal(cloneHtml.includes('18. '), false);
 
     const readmeTxt = fsNode.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
     assert.ok(readmeTxt.includes('thru_drivers.js'));
@@ -7696,10 +7697,17 @@ describe('Suite 44: NULLLAB CH343P Hardware Profile, 1.288 Mbps Turbo HSU Auto-N
     assert.equal(ch9102.isNulllab, false);
     assert.equal(ch9102.supportsTurbo1288k, true);
 
-    const ch340 = detectBoardProfile({ vid: '1a86', pid: '7523' });
-    assert.equal(ch340.id, 'wch_ch340');
-    assert.equal(ch340.supportsTurbo1288k, false);
-    assert.equal(ch340.maxRecommendedBaud, 921600);
+    const teyleten = detectBoardProfile({ vid: '1a86', pid: '7523' });
+    assert.equal(teyleten.id, 'teyleten_ch340e');
+    assert.equal(teyleten.isTeyleten, true);
+    assert.equal(teyleten.supportsTurbo1288k, false);
+    assert.equal(teyleten.maxRecommendedBaud, 921600);
+    assert.equal(teyleten.loopbackPayloadBytes, 64);
+    assert.equal(teyleten.hardwiredHsu, true);
+
+    const ch341 = detectBoardProfile({ vid: '1a86', pid: '5523' });
+    assert.equal(ch341.id, 'wch_ch340');
+    assert.equal(ch341.supportsTurbo1288k, false);
 
     const cp2102 = detectBoardProfile({ vid: 0x10c4, pid: 0xea60 });
     assert.equal(cp2102.id, 'silabs_cp210x');
@@ -8459,7 +8467,7 @@ describe('Suite 46: Low-Latency Tag Detection, Retry Preservation, Fast Smartcar
       'sys.modules.setdefault("serial", types.ModuleType("serial"))',
       'sys.modules.setdefault("serial.tools", types.ModuleType("serial.tools"))',
       'sys.modules.setdefault("serial.tools.list_ports", types.ModuleType("serial.tools.list_ports"))',
-      'import pn532_bridge',
+      'import sys, types; m = types.ModuleType("serial"); m.EIGHTBITS = 8; m.PARITY_NONE = "N"; m.STOPBITS_ONE = 1; m.SerialException = Exception; tl = types.ModuleType("serial.tools.list_ports"); tl.comports = lambda: []; sys.modules["serial"] = m; sys.modules["serial.tools"] = types.ModuleType("serial.tools"); sys.modules["serial.tools.list_ports"] = tl; import pn532_bridge',
       'ACK = bytes.fromhex("0000ff00ff00")',
       'CMD = bytes.fromhex("d402")',
       'class FakeSer:',
@@ -8654,5 +8662,651 @@ describe('Suite 47: Complete PN532 Error/Register Docs, Smartcard/Type 5 CHIP_DO
     assert.ok(readme.includes('urn:nfc:sn:handover'));
     assert.ok(readme.includes('CIU_TxAuto (0x6305)'));
     assert.ok(readme.includes('CIU_BitFraming (0x633D)'));
+  });
+
+  it('documents MIFARE Ultralight AES key pages, NTAG213 TT TagTamper TT_MSG, Ultralight EV1 CFG0 & Ultralight Nano in describeType2Byte', () => {
+    const mkPages = (n) => Array.from({ length: n }, (_, p) => ({ page: p, hex: '00 00 00 00', ascii: '....', region: 'config' }));
+
+    // 1. MIFARE Ultralight AES: Pages 48-51 DataProtKey, 52-55 UIDRetrKey, 56-59 OriginalityKey
+    const ulAes = { family: 'type2', chip: 'MIFARE Ultralight AES', pages: mkPages(60) };
+    assert.ok(describeType2Byte(ulAes, 48, 0).title.includes('DataProtKey'));
+    assert.ok(describeType2Byte(ulAes, 52, 1).title.includes('UIDRetrKey'));
+    assert.ok(describeType2Byte(ulAes, 56, 2).title.includes('OriginalityKey'));
+
+    // 2. NTAG213 TT (both "NTAG213 TT" and "NTAG 213 TT" spellings): Page 45 TT_MSG
+    const tt1 = { family: 'type2', chip: 'NTAG213 TT', pages: mkPages(46) };
+    const tt2 = { family: 'type2', chip: 'NTAG 213 TT', pages: mkPages(46) };
+    assert.ok(describeType2Byte(tt1, 45, 0).title.includes('TT_MSG'));
+    assert.ok(describeType2Byte(tt2, 45, 3).byteName.includes('TT_MSG[3]'));
+
+    // 3. MIFARE Ultralight EV1 (128B): Page 37 CFG0 (MOD & AUTH0, no NTAG mirroring)
+    const ev1 = { family: 'type2', chip: 'MIFARE Ultralight EV1 (128B)', pages: mkPages(41) };
+    ev1.pages[37].hex = '04 00 00 FF';
+    const ev1Mod = describeType2Byte(ev1, 37, 0);
+    assert.ok(ev1Mod.title.includes('Ultralight EV1 CFG0'));
+    assert.ok(ev1Mod.bits.some((x) => x.name === 'STRG_MOD_EN'));
+
+    // 4. MIFARE Ultralight Nano: 14 pages (user pages 4..13)
+    const nano = { family: 'type2', chip: 'MIFARE Ultralight Nano', pages: mkPages(14) };
+    assert.ok(describeType2Byte(nano, 13, 0).title.includes('Page 13'));
+  });
+});
+
+describe('Suite 48: Teyleten V2.0 CH340E Profile, NULLLAB & Teyleten WebUSB OTG Drivers, RTS# Startup/Diagnostics & Bad-BCC CUID Unbricker', () => {
+  it('auto-negotiates Teyleten CH340E (1a86:7523) with 64-byte Diagnose bursts and steps down to 460,800 bps when 921.6k has stop-bit/divisor skew', async () => {
+    const t = new MockPN532Transport(new MockNTAG215());
+    // Simulate Linux ch341 / CH340E stop-bit skew that passes short 16B pings at 921.6k but corrupts >=32B bursts
+    t.maxCleanBaudRate = 460800;
+    t.minBurstBytesToFail = 32;
+
+    const drv = new PN532Driver();
+    await drv.connect(t, {
+      baudrate: 115200,
+      autoTurbo: true,
+      usbInfo: { vid: '1a86', pid: '7523' },
+    });
+
+    assert.equal(drv.boardProfile.id, 'teyleten_ch340e');
+    assert.equal(drv.boardProfile.isTeyleten, true);
+    assert.equal(drv.boardProfile.hardwiredHsu, true);
+    assert.equal(drv.boardProfile.hasDipSwitch, false);
+    assert.equal(drv.currentBaudRate, 460800);
+    assert.ok(drv.lastTurboResult);
+    assert.equal(drv.lastTurboResult.loopback.payloadBytes, 64);
+    // Verify 1,288,000 bps was skipped completely on CH340E
+    assert.equal(drv.lastTurboResult.attempts.some((a) => a.baud === 1288000), false);
+    assert.equal(drv.lastTurboResult.attempts[0].baud, 921600);
+    assert.equal(drv.lastTurboResult.attempts[0].ok, false);
+    assert.equal(drv.lastTurboResult.attempts[1].baud, 460800);
+    assert.equal(drv.lastTurboResult.attempts[1].ok, true);
+    await drv.disconnect();
+  });
+
+  it('drives both Teyleten CH340E (1a86:7523) and NULLLAB CH343P (1a86:55d3) end-to-end over WebUsbTransport for Android Chrome OTG', async () => {
+    const {
+      WebUsbTransport, computeCh340BaudRegisters, buildCdcLineCoding, computeCh343VendorBaud,
+    } = await import('../js/transports.js');
+
+    // 1. Verify CH340E 12 MHz baud register math (921.6k exact 0xF387 +0.16% fix; 1.288M rejected at +3.52% error)
+    const r921 = computeCh340BaudRegisters(921600);
+    assert.equal(r921.reg1312, 0xF387);
+    assert.equal(r921.reg0f2c, 0x00);
+    assert.ok(Math.abs(r921.errorPct) < 0.25);
+    const r460 = computeCh340BaudRegisters(460800);
+    assert.ok(Math.abs(r460.errorPct) < 0.25);
+    assert.throws(() => computeCh340BaudRegisters(1288000), /error too large/i);
+
+    const cdc1288 = buildCdcLineCoding(1288000);
+    assert.equal(cdc1288.length, 7);
+    assert.equal(new DataView(cdc1288.buffer).getUint32(0, true), 1288000);
+    assert.equal(cdc1288[6], 8);
+    assert.ok(computeCh343VendorBaud(921600).index > 0);
+
+    // Helper that wraps MockPN532Transport behind a simulated WebUSB USBDevice
+    function createMockWebUsbDevice({ vendorId, productId, productName, cdcDualInterface = false }) {
+      const backend = new MockPN532Transport(new MockNTAG215());
+      backend.connected = true;
+      const ctrlCalls = [];
+      let pendingInWaiter = null;
+      const rxChunks = [];
+
+      const origPush = backend._pushBytes.bind(backend);
+      backend._pushBytes = (chunk) => {
+        origPush(chunk);
+        if (pendingInWaiter) {
+          const resolve = pendingInWaiter;
+          pendingInWaiter = null;
+          resolve({ status: 'ok', data: new DataView(chunk.slice().buffer) });
+        } else {
+          rxChunks.push(chunk.slice());
+        }
+      };
+
+      const interfaces = cdcDualInterface
+        ? [
+            {
+              interfaceNumber: 0,
+              alternate: {
+                interfaceClass: 0x02,
+                endpoints: [{ endpointNumber: 1, direction: 'in', type: 'interrupt', packetSize: 16 }],
+              },
+            },
+            {
+              interfaceNumber: 1,
+              alternate: {
+                interfaceClass: 0x0A,
+                endpoints: [
+                  { endpointNumber: 2, direction: 'in', type: 'bulk', packetSize: 64 },
+                  { endpointNumber: 2, direction: 'out', type: 'bulk', packetSize: 64 },
+                ],
+              },
+            },
+          ]
+        : [
+            {
+              interfaceNumber: 0,
+              alternate: {
+                interfaceClass: 0xFF,
+                endpoints: [
+                  { endpointNumber: 2, direction: 'in', type: 'bulk', packetSize: 32 },
+                  { endpointNumber: 2, direction: 'out', type: 'bulk', packetSize: 32 },
+                ],
+              },
+            },
+          ];
+
+      let txAccum = new Uint8Array(0);
+      const device = {
+        vendorId,
+        productId,
+        productName,
+        configuration: { configurationValue: 1, interfaces },
+        async open() {},
+        async selectConfiguration() {},
+        async claimInterface() {},
+        async releaseInterface() {},
+        async close() {
+          if (pendingInWaiter) {
+            const r = pendingInWaiter;
+            pendingInWaiter = null;
+            r({ status: 'ok', data: new DataView(new ArrayBuffer(0)) });
+          }
+        },
+        async controlTransferIn(setup, length) {
+          ctrlCalls.push({ dir: 'in', ...setup, length });
+          return { status: 'ok', data: new DataView(new Uint8Array([0x31, 0x00]).buffer) };
+        },
+        async controlTransferOut(setup, data) {
+          ctrlCalls.push({ dir: 'out', ...setup, data: data ? new Uint8Array(data) : null });
+          if (setup.requestType === 'class' && setup.request === 0x20 && data && data.byteLength === 7) {
+            backend.baudRate = new DataView(data.buffer, data.byteOffset, 7).getUint32(0, true);
+          } else if (setup.requestType === 'vendor' && setup.request === 0x9A && setup.value === 0x1312) {
+            if (setup.index === 0xF387) backend.baudRate = 921600;
+            else if ((setup.index & 0xFF00) === 0xCC00) backend.baudRate = 460800;
+            else if ((setup.index & 0xFF00) === 0xE600) backend.baudRate = 230400;
+            else if ((setup.index & 0xFF00) === 0xCC00 || setup.index === 0xCC83) backend.baudRate = 115200;
+            // Sync host baud tracker with WebUsbTransport.baudRate via next write
+          }
+          return { status: 'ok' };
+        },
+        async transferOut(_ep, chunk) {
+          // Reassemble chunked USB bulk packets before feeding PN532 mock parser
+          txAccum = concatBytes(txAccum, new Uint8Array(chunk));
+          // Sync simulated UART line speed from WebUsbTransport
+          backend.baudRate = backend.pn532BaudRate;
+          while (txAccum.length > 0) {
+            // Strip leading wakeup 0x55/0x00 preamble before 00 00 FF frame start
+            if (txAccum.length >= 6 && equalBytes(txAccum.slice(0, 6), new Uint8Array([0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00]))) {
+              await backend.write(txAccum.slice(0, 6));
+              txAccum = txAccum.slice(6);
+              continue;
+            }
+            let start = -1;
+            for (let i = 0; i + 4 < txAccum.length; i++) {
+              if (txAccum[i] === 0x00 && txAccum[i + 1] === 0xFF && ((txAccum[i + 2] + txAccum[i + 3]) & 0xFF) === 0) {
+                start = i;
+                break;
+              }
+            }
+            if (start < 0) break;
+            const len = txAccum[start + 2];
+            const frameEnd = start + 4 + len + 2;
+            if (txAccum.length < frameEnd) break;
+            const frame = txAccum.slice(Math.max(0, start - 1), frameEnd);
+            txAccum = txAccum.slice(frameEnd);
+            await backend.write(frame);
+          }
+          return { status: 'ok', bytesWritten: chunk.byteLength };
+        },
+        async transferIn() {
+          if (rxChunks.length) {
+            const c = rxChunks.shift();
+            return { status: 'ok', data: new DataView(c.buffer) };
+          }
+          return new Promise((resolve) => { pendingInWaiter = resolve; });
+        },
+      };
+      return { device, ctrlCalls, backend };
+    }
+
+    // 2. Test Teyleten V2.0 CH340E over WebUSB
+    const teyUsb = createMockWebUsbDevice({ vendorId: 0x1A86, productId: 0x7523, productName: 'USB Serial', cdcDualInterface: false });
+    const drvTey = new PN532Driver();
+    const fwTey = await drvTey.connect(new WebUsbTransport(), { device: teyUsb.device, settleMs: 5, autoTurbo: true });
+    assert.equal(fwTey.icName, 'PN532');
+    assert.equal(drvTey.boardProfile.id, 'teyleten_ch340e');
+    assert.equal(drvTey.currentBaudRate, 921600);
+    assert.ok(drvTey.transport.label.includes('WebUSB (Teyleten V2 CH340E'));
+    // Verify DTR=false & RTS=false active-low 0xA4 control transfer (~0 & 0xFFFF = 0xFFFF)
+    assert.ok(teyUsb.ctrlCalls.some((c) => c.request === 0xA4 && c.value === 0xFFFF));
+    await drvTey.pulseHardwareReset({ pulseMs: 5, bootMs: 10 });
+    // Verify RTS pulse asserted bit 0x40 low (~0x40 & 0xFFFF = 0xFFBF) then released (0xFFFF)
+    assert.ok(teyUsb.ctrlCalls.some((c) => c.request === 0xA4 && c.value === 0xFFBF));
+    await drvTey.disconnect();
+
+    // 3. Test NULLLAB CH343P over WebUSB (CDC-ACM dual interface @ 1,288,000 bps Turbo HSU!)
+    const nlUsb = createMockWebUsbDevice({ vendorId: 0x1A86, productId: 0x55D3, productName: 'USB Single Serial', cdcDualInterface: true });
+    const drvNl = new PN532Driver();
+    const fwNl = await drvNl.connect(new WebUsbTransport(), { device: nlUsb.device, settleMs: 5, autoTurbo: true });
+    assert.equal(fwNl.icName, 'PN532');
+    assert.equal(drvNl.boardProfile.id, 'nulllab_ch343p');
+    assert.equal(drvNl.currentBaudRate, 1288000);
+    assert.ok(drvNl.transport.label.includes('WebUSB (NULLLAB CH343P'));
+    // Verify CDC SET_CONTROL_LINE_STATE (0x22) value=0 (DTR=0, RTS=0) and SET_LINE_CODING (0x20) 1,288,000 bps
+    assert.ok(nlUsb.ctrlCalls.some((c) => c.requestType === 'class' && c.request === 0x22 && c.value === 0));
+    assert.ok(nlUsb.ctrlCalls.some((c) => c.requestType === 'class' && c.request === 0x20 && c.data && new DataView(c.data.buffer).getUint32(0, true) === 1288000));
+    await drvNl.disconnect();
+  });
+
+  it('recovers wedged PN532 silicon via automatic RTS# reset pulse and classifies brltty, charge-cable, Android OTG, and DIP diagnostics', async () => {
+    const { diagnoseConnectionFailure } = await import('../js/pn532.js');
+    const cpNode = await import('node:child_process');
+
+    // 1. Wedged PN532 recovers automatically during connect() via RTS# pulseReset
+    const wedged = new MockPN532Transport(new MockNTAG215());
+    wedged.wedgedUntilReset = true;
+    const drv = new PN532Driver();
+    const fw = await drv.connect(wedged, { baudrate: 115200, usbInfo: { vid: '1a86', pid: '7523' } });
+    assert.equal(fw.firmware, '1.6');
+    assert.equal(wedged.resetPulses, 1);
+    assert.deepEqual(wedged.signals, { dataTerminalReady: false, requestToSend: false });
+    await drv.disconnect();
+
+    // 2. Verify Python bridge pre-clears DTR=False & RTS=False prior to ser.open()
+    const repoRoot = new URL('..', import.meta.url).pathname;
+    const pyCheck = cpNode.execFileSync('python3', ['-c', [
+      'import sys, types; m = types.ModuleType("serial"); m.EIGHTBITS = 8; m.PARITY_NONE = "N"; m.STOPBITS_ONE = 1; m.SerialException = Exception; tl = types.ModuleType("serial.tools.list_ports"); tl.comports = lambda: []; sys.modules["serial"] = m; sys.modules["serial.tools"] = types.ModuleType("serial.tools"); sys.modules["serial.tools.list_ports"] = tl; import pn532_bridge',
+      'events = []',
+      'class FakeSerial:',
+      '    def __init__(self):',
+      '        self.dtr = True; self.rts = True; self.is_open = False; self.in_waiting = 0',
+      '    def open(self):',
+      '        events.append(("open_signals", self.dtr, self.rts)); self.is_open = True',
+      '    def reset_input_buffer(self): events.append("flush")',
+      '    def read(self, n=1): import time; time.sleep(0.01); return b""',
+      '    def close(self): self.is_open = False',
+      'pn532_bridge.serial.Serial = FakeSerial',
+      'b = pn532_bridge.SerialBridge()',
+      'b.open(port="/dev/ttyUSB0", baudrate=115200, settle_ms=5)',
+      'b.pulse_reset(pulse_ms=5, boot_ms=10)',
+      'b.close()',
+      'assert events[0] == ("open_signals", False, False), events',
+      'print("RTS_SAFE_OK")',
+    ].join('\n')], { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(pyCheck.trim(), 'RTS_SAFE_OK');
+
+    // 3. Verify diagnoseConnectionFailure classifications
+    const dAndroid = diagnoseConnectionFailure(new Error('Web Serial unsupported'), {
+      transportMode: 'webserial',
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Chrome/131.0',
+      webSerialSupported: false,
+      webUsbSupported: true,
+    });
+    assert.equal(dAndroid.category, 'android_use_webusb');
+    assert.equal(dAndroid.suggestTransport, 'webusb');
+
+    const dBrltty = diagnoseConnectionFailure(Object.assign(new Error('Failed to open serial port'), { name: 'NetworkError' }), {
+      transportMode: 'webserial',
+      usbInfo: { vid: '1a86', pid: '7523' },
+      userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0',
+      webSerialSupported: true,
+      webUsbSupported: true,
+    });
+    assert.equal(dBrltty.category, 'port_busy_or_permission');
+    assert.ok(dBrltty.hints.some((h) => h.includes('brltty')));
+
+    const dCable = diagnoseConnectionFailure(Object.assign(new Error('No port selected by the user.'), { name: 'NotFoundError' }), {
+      transportMode: 'webserial',
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      webSerialSupported: true,
+      webUsbSupported: true,
+    });
+    assert.equal(dCable.category, 'no_device_enumerated');
+    assert.ok(dCable.hints.some((h) => h.includes('charge-only')));
+
+    const dDesktopUsb = diagnoseConnectionFailure(Object.assign(new Error('Unable to claim interface.'), { name: 'SecurityError' }), {
+      transportMode: 'webusb',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)',
+      webSerialSupported: true,
+      webUsbSupported: true,
+    });
+    assert.equal(dDesktopUsb.category, 'webusb_claimed_by_os');
+    assert.equal(dDesktopUsb.suggestTransport, 'webserial');
+  });
+
+  it('detects CUID vs Locked Block 0, falls back from Key A to Key B on Block 0 writes, and unbricks Bad-BCC CUID (9-bit Crypto1), Bad-SAK & Type 2 tags', async () => {
+    const {
+      Crypto1Cipher, crypto1PrngSuccessor, computeIso14443aCrc,
+      pack9BitParityStream, unpack9BitParityStream,
+      probeMagicCardCapabilities, writeMagicUid, unbrickMagicCard,
+    } = await import('../js/ciuhacks.js');
+
+    // 1. Verify ISO 14443-A CRC_A & 9-bit parity pack/unpack round-trip
+    assert.deepEqual(computeIso14443aCrc(new Uint8Array([0x60, 0x00])), new Uint8Array([0xF5, 0x7B]));
+    const sampleBytes = new Uint8Array([0x93, 0x70, 0x99, 0x64, 0x00, 0x20, 0x00]);
+    const samplePar = [1, 0, 1, 1, 0, 0, 1];
+    const packed = pack9BitParityStream(sampleBytes, samplePar);
+    const unpacked = unpack9BitParityStream(packed.frame, packed.txLastBits);
+    assert.deepEqual(unpacked.bytes, sampleBytes);
+    assert.deepEqual(unpacked.parityBits, samplePar);
+
+    // 2. Build realistic MIFARE Classic Gen2 CUID / Locked simulator supporting BOTH InDataExchange AND raw 9-bit Crypto1 InCommunicateThru
+    class MockCuidCard {
+      constructor({
+        block0Hex = '11223344000804006263646566676869',
+        keyAHex = 'A0A1A2A3A4A5',
+        keyBHex = 'B0B1B2B3B4B5',
+        allowWriteKeyA = false,
+        allowWriteKeyB = true,
+        block0Locked = false,
+        failRatsWithoutAts = false,
+      } = {}) {
+        this.blocks = Array.from({ length: 64 }, () => new Uint8Array(16));
+        this.blocks[0] = parseHex(block0Hex);
+        this.keyA = parseHex(keyAHex);
+        this.keyB = parseHex(keyBHex);
+        this.allowWriteKeyA = allowWriteKeyA;
+        this.allowWriteKeyB = allowWriteKeyB;
+        this.block0Locked = block0Locked;
+        this.failRatsWithoutAts = failRatsWithoutAts;
+        this.authedRole = null;
+        this.rawSelected = false;
+        this.rawCipher = null;
+        this.rawAuthPendingKey = null;
+        this.rawAuthPendingRole = null;
+        this.rawNtWord = 0x12345678;
+        this.rawPendingWriteBlock = null;
+      }
+
+      get uid() { return this.blocks[0].slice(0, 4); }
+      get sak() { return this.blocks[0][5]; }
+      get atqa() { return new Uint8Array([this.blocks[0][7], this.blocks[0][6]]); }
+
+      hasInvalidBcc() {
+        const b = this.blocks[0];
+        return ((b[0] ^ b[1] ^ b[2] ^ b[3]) & 0xFF) !== b[4];
+      }
+
+      onRfOff() {
+        this.authedRole = null;
+        this.rawSelected = false;
+        this.rawCipher = null;
+        this.rawPendingWriteBlock = null;
+      }
+
+      onResetSelection() {
+        this.authedRole = null;
+      }
+
+      exchange(tx) {
+        if (tx[0] === 0x60 && tx[1] === 0x00) {
+          if (equalBytes(tx.slice(2, 8), this.keyA)) { this.authedRole = 'A'; return { status: 0, data: new Uint8Array(0) }; }
+          this.authedRole = null;
+          return { status: 0x14, data: new Uint8Array(0) };
+        }
+        if (tx[0] === 0x61 && tx[1] === 0x00) {
+          if (equalBytes(tx.slice(2, 8), this.keyB)) { this.authedRole = 'B'; return { status: 0, data: new Uint8Array(0) }; }
+          this.authedRole = null;
+          return { status: 0x14, data: new Uint8Array(0) };
+        }
+        if (tx[0] === 0x30) {
+          if (!this.authedRole) return { status: 0x14, data: new Uint8Array(0) };
+          return { status: 0, data: this.blocks[tx[1]].slice() };
+        }
+        if (tx[0] === 0xA0) {
+          if (!this.authedRole) return { status: 0x14, data: new Uint8Array(0) };
+          const blk = tx[1];
+          if (blk === 0 && this.block0Locked) { this.authedRole = null; return { status: 0x01, data: new Uint8Array(0) }; }
+          if (this.authedRole === 'A' && !this.allowWriteKeyA) { this.authedRole = null; return { status: 0x01, data: new Uint8Array(0) }; }
+          if (this.authedRole === 'B' && !this.allowWriteKeyB) { this.authedRole = null; return { status: 0x01, data: new Uint8Array(0) }; }
+          this.blocks[blk] = tx.slice(2, 18);
+          return { status: 0, data: new Uint8Array(0) };
+        }
+        return { status: 0x01, data: new Uint8Array(0) };
+      }
+
+      communicateThru(tx, regs) {
+        const parityDisabled = Boolean((regs[0x630D] ?? 0) & 0x10);
+        const txLastBits = (regs[0x633D] ?? 0) & 0x07;
+
+        // 7-bit WUPA (0x52) or REQA (0x26)
+        if (!parityDisabled && txLastBits === 7 && tx.length === 1 && (tx[0] === 0x52 || tx[0] === 0x26)) {
+          this.rawSelected = false;
+          this.rawCipher = null;
+          this.rawAuthPendingKey = null;
+          this.rawPendingWriteBlock = null;
+          return { status: 0, data: this.atqa };
+        }
+        // CL1 Anticollision 93 20 -> returns raw 5 bytes Block0[0..4] (including corrupted BCC!)
+        if (!parityDisabled && tx.length === 2 && tx[0] === 0x93 && tx[1] === 0x20) {
+          return { status: 0, data: this.blocks[0].slice(0, 5) };
+        }
+        // CL1 Select 93 70 + 5B CL1 + 2B CRC_A
+        if (!parityDisabled && tx.length === 9 && tx[0] === 0x93 && tx[1] === 0x70) {
+          const crc = computeIso14443aCrc(tx.slice(0, 7));
+          if (equalBytes(tx.slice(2, 7), this.blocks[0].slice(0, 5)) && equalBytes(tx.slice(7, 9), crc)) {
+            this.rawSelected = true;
+            const sakBody = new Uint8Array([this.sak]);
+            return { status: 0, data: concatBytes(sakBody, computeIso14443aCrc(sakBody)) };
+          }
+          return { status: 0x01, data: new Uint8Array(0) };
+        }
+        // Plaintext Auth A (60 00) / Auth B (61 00) + CRC_A -> returns 4-byte plaintext challenge nt
+        if (!parityDisabled && this.rawSelected && tx.length === 4 && (tx[0] === 0x60 || tx[0] === 0x61) && tx[1] === 0x00) {
+          const crc = computeIso14443aCrc(tx.slice(0, 2));
+          if (!equalBytes(tx.slice(2, 4), crc)) return { status: 0x01, data: new Uint8Array(0) };
+          this.rawAuthPendingRole = tx[0] === 0x61 ? 'B' : 'A';
+          this.rawAuthPendingKey = tx[0] === 0x61 ? this.keyB : this.keyA;
+          this.rawCipher = null;
+          return { status: 0, data: new Uint8Array([0x12, 0x34, 0x56, 0x78]) };
+        }
+        // Encrypted 9-bit Crypto1 frames (ParityDisable = 1)
+        if (parityDisabled && this.rawSelected) {
+          const unp = unpack9BitParityStream(tx, txLastBits);
+          // Step A: 8-byte {nr}{ar} handshake (72 bits)
+          if (!this.rawCipher && this.rawAuthPendingKey && unp.bytes.length === 8) {
+            const c = new Crypto1Cipher(this.rawAuthPendingKey);
+            const u = this.uid;
+            const uidWord = (((u[0] << 24) | (u[1] << 16) | (u[2] << 8) | u[3]) >>> 0);
+            c.clockWordBe((uidWord ^ this.rawNtWord) >>> 0, false);
+            const nrDec = c.decryptFrame(unp.bytes.slice(0, 4), unp.parityBits.slice(0, 4), true);
+            const arDec = c.decryptFrame(unp.bytes.slice(4, 8), unp.parityBits.slice(4, 8), false);
+            const expAr = crypto1PrngSuccessor(this.rawNtWord, 64);
+            const gotAr = (((arDec.plainBytes[0] << 24) | (arDec.plainBytes[1] << 16) | (arDec.plainBytes[2] << 8) | arDec.plainBytes[3]) >>> 0);
+            if (!nrDec.parityOk || !arDec.parityOk || gotAr !== expAr) {
+              this.rawAuthPendingKey = null;
+              return { status: 0x01, data: new Uint8Array(0) };
+            }
+            this.rawCipher = c;
+            const atWord = crypto1PrngSuccessor(this.rawNtWord, 96);
+            const atBytes = new Uint8Array([(atWord >>> 24) & 0xFF, (atWord >>> 16) & 0xFF, (atWord >>> 8) & 0xFF, atWord & 0xFF]);
+            const atEnc = c.encryptFrame(atBytes);
+            return { status: 0, data: atEnc.packed.frame, rxLastBits: atEnc.packed.txLastBits };
+          }
+          // Step B: Encrypted 4-byte Write command [A0, blk, crc0, crc1] (36 bits)
+          if (this.rawCipher && this.rawPendingWriteBlock === null && unp.bytes.length === 4) {
+            const cmdDec = this.rawCipher.decryptFrame(unp.bytes, unp.parityBits, false);
+            const crc = computeIso14443aCrc(cmdDec.plainBytes.slice(0, 2));
+            if (!cmdDec.parityOk || cmdDec.plainBytes[0] !== 0xA0 || !equalBytes(cmdDec.plainBytes.slice(2, 4), crc)) {
+              this.rawCipher = null;
+              return { status: 0x01, data: new Uint8Array(0) };
+            }
+            const canWrite = !this.block0Locked && (this.rawAuthPendingRole === 'B' ? this.allowWriteKeyB : this.allowWriteKeyA);
+            if (!canWrite) {
+              const nack = this.rawCipher.encryptNibble(0x04);
+              this.rawCipher = null;
+              return { status: 0, data: new Uint8Array([nack]), rxLastBits: 4 };
+            }
+            this.rawPendingWriteBlock = cmdDec.plainBytes[1];
+            const ack = this.rawCipher.encryptNibble(0x0A);
+            return { status: 0, data: new Uint8Array([ack]), rxLastBits: 4 };
+          }
+          // Step C: Encrypted 18-byte Data + CRC_A (162 bits)
+          if (this.rawCipher && this.rawPendingWriteBlock !== null && unp.bytes.length === 18) {
+            const dataDec = this.rawCipher.decryptFrame(unp.bytes, unp.parityBits, false);
+            const crc = computeIso14443aCrc(dataDec.plainBytes.slice(0, 16));
+            if (!dataDec.parityOk || !equalBytes(dataDec.plainBytes.slice(16, 18), crc)) {
+              this.rawCipher = null;
+              return { status: 0x01, data: new Uint8Array(0) };
+            }
+            this.blocks[this.rawPendingWriteBlock] = dataDec.plainBytes.slice(0, 16);
+            this.rawPendingWriteBlock = null;
+            const ack = this.rawCipher.encryptNibble(0x0A);
+            return { status: 0, data: new Uint8Array([ack]), rxLastBits: 4 };
+          }
+        }
+        return { status: 0x01, data: new Uint8Array(0) };
+      }
+    }
+
+    // 3. Part 4.1 & 4.2: Detect Gen2 CUID (Key-B-only 878787 ACL) vs Locked FUID, and write Block 0 via automatic Key A -> Key B fallback
+    const cuidCard = new MockCuidCard({
+      block0Hex: '11223344440804006263646566676869', // 11^22^33^44 = 0x44 (valid BCC!)
+      keyAHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+      allowWriteKeyA: false,
+      allowWriteKeyB: true,
+    });
+    const drv = new PN532Driver();
+    await drv.connect(new MockPN532Transport(cuidCard));
+
+    const probeCuid = await probeMagicCardCapabilities(drv, {
+      keyHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+    });
+    assert.equal(probeCuid.detected, 'gen2');
+    assert.equal(probeCuid.subType, 'gen2_cuid');
+    assert.equal(probeCuid.isCuidWritable, true);
+    assert.equal(probeCuid.writableViaKeyA, false);
+    assert.equal(probeCuid.writableViaKeyB, true);
+    assert.equal(probeCuid.bambuAmsSafe, false);
+
+    // Locked Block 0 card must report standard_locked & bambuAmsSafe: true
+    cuidCard.block0Locked = true;
+    const probeLocked = await probeMagicCardCapabilities(drv, {
+      keyHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+    });
+    assert.equal(probeLocked.detected, 'standard_locked');
+    assert.equal(probeLocked.isCuidWritable, false);
+    assert.equal(probeLocked.bambuAmsSafe, true);
+    cuidCard.block0Locked = false;
+
+    // Part 4.2: writeMagicUid automatically falls back from Key A (write denied) to Key B!
+    const wrKeyB = await writeMagicUid(drv, {
+      mode: 'gen2',
+      uidHex: 'CAFEF00D',
+      keyHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+      keyType: 'auto',
+    });
+    assert.equal(wrKeyB.authKeyTypeUsed, 'B');
+    assert.equal(wrKeyB.uid, 'CA FE F0 0D');
+    assert.equal(cuidCard.hasInvalidBcc(), false);
+
+    // 4. Part 4.3A: Brick the CUID card with real Bambu AMS 2 Pro corrupted-BCC vector (9964002000000000..., BCC=0x00 != 0xDD)
+    cuidCard.blocks[0] = parseHex('99640020000000003E000000F3630208');
+    assert.equal(cuidCard.hasInvalidBcc(), true);
+    assert.equal((await drv.inListPassiveTarget(1, 0x00)).length, 0, 'Standard InListPassiveTarget must fail on bad BCC');
+
+    const probeBricked = await probeMagicCardCapabilities(drv, {
+      keyHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+    });
+    assert.equal(probeBricked.detected, 'bricked_bcc');
+    assert.equal(probeBricked.isBricked, true);
+    assert.equal(probeBricked.uid, '99 64 00 20');
+
+    // Unbrick via raw 93 20 / 93 70 + CIU_ManualRCV 9-bit software Crypto1 (Key B)!
+    const unbrickRes = await unbrickMagicCard(drv, {
+      strategy: 'auto',
+      targetUidHex: '99640020',
+      sakHex: '08',
+      atqaHex: '0400',
+      keyHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+    });
+    assert.equal(unbrickRes.unbricked, true);
+    assert.equal(unbrickRes.verified, true);
+    assert.equal(unbrickRes.keyTypeUsed, 'B');
+    assert.equal(cuidCard.hasInvalidBcc(), false);
+    assert.equal(cuidCard.blocks[0][4], 0x99 ^ 0x64 ^ 0x00 ^ 0x20);
+    assert.equal((await drv.inListPassiveTarget(1, 0x00)).length, 1, 'Card must enumerate normally after unbricking');
+
+    // 5. Part 4.3B: Soft-bricked SAK=0x28 without ATS (stalls standard fAutomaticRATS polling)
+    cuidCard.blocks[0][5] = 0x28;
+    cuidCard.failRatsWithoutAts = true;
+    assert.equal((await drv.inListPassiveTarget(1, 0x00)).length, 0);
+    const probeSakBrick = await probeMagicCardCapabilities(drv);
+    assert.equal(probeSakBrick.detected, 'bricked_sak_rats');
+
+    const unbrickSak = await unbrickMagicCard(drv, {
+      strategy: 'gen2_cuid',
+      targetUidHex: '99640020',
+      sakHex: '08',
+      atqaHex: '0400',
+      keyHex: 'A0A1A2A3A4A5',
+      keyBHex: 'B0B1B2B3B4B5',
+    });
+    assert.equal(unbrickSak.unbricked, true);
+    assert.equal(unbrickSak.verified, true);
+    assert.equal(cuidCard.blocks[0][5], 0x08);
+
+    // 6. Part 4.3C: Soft-bricked 7-byte Type 2 DirectWrite NTAG (corrupted BCC0 & BCC1)
+    const pagesT2 = [
+      new Uint8Array([0x04, 0xAA, 0xBB, 0xFF]), // bad BCC0 (expected 0x88^0x04^0xAA^0xBB = 0x9D)
+      new Uint8Array([0x11, 0x22, 0x33, 0x44]),
+      new Uint8Array([0xEE, 0x48, 0x00, 0x00]), // bad BCC1 (expected 0x11^0x22^0x33^0x44 = 0x44)
+      new Uint8Array([0xE1, 0x10, 0x3E, 0x00]),
+    ];
+    const mockT2Brick = {
+      atqa: new Uint8Array([0x00, 0x44]),
+      sak: 0x00,
+      get uid() { return new Uint8Array([pagesT2[0][0], pagesT2[0][1], pagesT2[0][2], pagesT2[1][0], pagesT2[1][1], pagesT2[1][2], pagesT2[1][3]]); },
+      hasInvalidBcc() {
+        const b0Ok = pagesT2[0][3] === ((0x88 ^ pagesT2[0][0] ^ pagesT2[0][1] ^ pagesT2[0][2]) & 0xFF);
+        const b1Ok = pagesT2[2][0] === ((pagesT2[1][0] ^ pagesT2[1][1] ^ pagesT2[1][2] ^ pagesT2[1][3]) & 0xFF);
+        return !(b0Ok && b1Ok);
+      },
+      communicateThru(tx, regs) {
+        const txLast = (regs[0x633D] ?? 0) & 0x07;
+        if (txLast === 7 && tx.length === 1 && (tx[0] === 0x52 || tx[0] === 0x26)) return { status: 0, data: new Uint8Array([0x00, 0x44]) };
+        if (tx.length === 2 && tx[0] === 0x93 && tx[1] === 0x20) return { status: 0, data: new Uint8Array([0x88, pagesT2[0][0], pagesT2[0][1], pagesT2[0][2], pagesT2[0][3]]) };
+        if (tx.length === 9 && tx[0] === 0x93 && tx[1] === 0x70) return { status: 0, data: new Uint8Array([0x04, 0xDA, 0x17]) };
+        if (tx.length === 2 && tx[0] === 0x95 && tx[1] === 0x20) return { status: 0, data: new Uint8Array([pagesT2[1][0], pagesT2[1][1], pagesT2[1][2], pagesT2[1][3], pagesT2[2][0]]) };
+        if (tx.length === 9 && tx[0] === 0x95 && tx[1] === 0x70) return { status: 0, data: new Uint8Array([0x00, 0xFE, 0x51]) };
+        if (tx.length === 4 && tx[0] === 0x30 && tx[1] === 0x00) {
+          const d = concatBytes(pagesT2[0], pagesT2[1], pagesT2[2], pagesT2[3]);
+          return { status: 0, data: concatBytes(d, computeIso14443aCrc(d)) };
+        }
+        if (tx.length === 8 && tx[0] === 0xA2 && tx[1] <= 2) {
+          pagesT2[tx[1]] = tx.slice(2, 6);
+          return { status: 0, data: new Uint8Array([0x0A]) };
+        }
+        return { status: 1, data: new Uint8Array(0) };
+      },
+    };
+    const drvT2 = new PN532Driver();
+    await drvT2.connect(new MockPN532Transport(mockT2Brick));
+    assert.equal((await drvT2.inListPassiveTarget(1, 0x00)).length, 0);
+    const t2Res = await unbrickMagicCard(drvT2, {
+      strategy: 'auto',
+      targetUidHex: '04AABB11223344',
+    });
+    assert.equal(t2Res.unbricked, true);
+    assert.equal(t2Res.verified, true);
+    assert.equal(mockT2Brick.hasInvalidBcc(), false);
+    assert.equal(pagesT2[2][1], 0x48, 'Type 2 internal byte must be preserved');
+    await drvT2.disconnect();
+    await drv.disconnect();
+
+    // 7. UI Integrity checks for WebUSB, Teyleten CH340E profile, Connection Diagnostics & Card #17 Unbricker
+    const fsNode = await import('node:fs');
+    const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    assert.ok(html.includes("connectFromModal('webusb')"));
+    assert.ok(html.includes("toggleCloneCard('clone_unbrick')"));
+    assert.ok(html.includes('runUnbrickMagicCard()'));
+    assert.ok(html.includes('pulseHardwareResetAction()'));
+    assert.ok(html.includes('boardProfile.isTeyleten'));
   });
 });

@@ -1477,7 +1477,8 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
     return describeBPrimeByte(tag, pageNum, byteIdx);
   }
   const chip = tag?.chip || 'NTAG215';
-  const profile = NTAG_PROFILES[chip] || NTAG_PROFILES.NTAG215;
+  const profile = NTAG_PROFILES[chip] || (chip === 'NTAG 213 TT' ? NTAG_PROFILES['NTAG213 TT'] : null) || NTAG_PROFILES.NTAG215;
+  const isUltralightEv1 = chip.startsWith('MIFARE Ultralight EV1');
   const decPlainPages = Array.isArray(tag?.decrypted_data?.plain_pages) && tag.decrypted_data.plain_pages.length
     ? tag.decrypted_data.plain_pages : null;
   const decPageObj = decPlainPages ? decPlainPages.find((p) => p.page === pageNum) : null;
@@ -1843,6 +1844,28 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
       byteName = `TT_MSG[${byteIdx}]`;
       byteDesc = `Custom Tag Tamper message byte ${byteIdx} (${asciiChar(b)}).`;
     }
+  } else if (pageNum === profile.cfg0Page && isUltralightEv1) {
+    pageTitle += ' - Ultralight EV1 CFG0 (Modulation & AUTH0)';
+    pageDesc = 'Controls strong load modulation (MOD) and sets AUTH0 (first page requiring 32-bit PWD_AUTH). EV1 also provides 3 independent 24-bit one-way counters via READ_CNT (0x39).';
+    if (byteIdx === 0) {
+      byteName = 'MOD (Modulation Config)';
+      byteDesc = 'Configures strong load modulation strength on MIFARE Ultralight EV1.';
+      if (b !== null) {
+        bits = makeBitRows(b, [
+          { bit: 2, name: 'STRG_MOD_EN', zero: 'Normal load modulation', one: 'Strong load modulation enabled' },
+        ]);
+      }
+    } else if (byteIdx === 1 || byteIdx === 2) {
+      byteName = 'RFUI';
+      byteDesc = 'Reserved for future use (keep 0x00).';
+    } else if (byteIdx === 3) {
+      byteName = 'AUTH0 (Password Protection Start Page)';
+      byteDesc = b !== null
+        ? (b >= profile.totalPages
+            ? `0x${b.toString(16).toUpperCase()} (>= ${profile.totalPages}) - Password protection is DISABLED.`
+            : `Pages ${b} through ${profile.totalPages - 1} require PWD_AUTH (password protection ACTIVE).`)
+        : 'First page requiring password authentication.';
+    }
   } else if (pageNum === profile.cfg0Page) {
     pageTitle += ` - CFG0 (Mirroring${profile.hasFieldDetect ? ', Field Detect' : ''}${profile.hasTagTamper213 ? ', Tag Tamper' : ''} & AUTH0)`;
     pageDesc = 'Controls ASCII UID/NFC-Counter mirroring into user memory and sets AUTH0 (first page requiring password auth).';
@@ -1942,6 +1965,25 @@ export function describeType2Byte(tag, pageNum, byteIdx = null, opts = {}) {
     pageTitle += ' - Ultralight C 3DES Key (Write-Only)';
     pageDesc = '16-byte 2-key 3DES authentication key across pages 44-47 (hardware always blocks reads).';
     if (byteIdx !== null) { byteName = `3DES Key Byte ${(pageNum - 44) * 4 + byteIdx}`; byteDesc = 'Write-only secret 3DES key byte.'; }
+  } else if (profile.isUltralightAes && pageNum >= 48 && pageNum <= 51) {
+    pageTitle += ' - Ultralight AES DataProtKey (AES-128 Key 0, Write-Only)';
+    pageDesc = '16-byte AES-128 Data Protection Key across Pages 48-51 used for 0x1A mutual authentication and optional CMAC_PROT (hardware always blocks reads).';
+    if (byteIdx !== null) { byteName = `DataProtKey Byte ${(pageNum - 48) * 4 + byteIdx}`; byteDesc = 'Write-only AES-128 DataProtKey byte (Key 0).'; }
+  } else if (profile.isUltralightAes && pageNum >= 52 && pageNum <= 55) {
+    pageTitle += ' - Ultralight AES UIDRetrKey (AES-128 Key 1, Write-Only)';
+    pageDesc = '16-byte AES-128 UID Retrieval Key across Pages 52-55 used to read the real 7-byte UID when Random ID (RID) is active (hardware always blocks reads).';
+    if (byteIdx !== null) { byteName = `UIDRetrKey Byte ${(pageNum - 52) * 4 + byteIdx}`; byteDesc = 'Write-only AES-128 UIDRetrKey byte (Key 1).'; }
+  } else if (profile.isUltralightAes && pageNum >= 56 && pageNum <= 59) {
+    pageTitle += ' - Ultralight AES OriginalityKey (NXP Key 2, Write-Only)';
+    pageDesc = '16-byte NXP AES-128 Originality Key across Pages 56-59 for silicon authenticity verification (factory-locked write-only).';
+    if (byteIdx !== null) { byteName = `OriginalityKey Byte ${(pageNum - 56) * 4 + byteIdx}`; byteDesc = 'Write-only NXP AES-128 OriginalityKey byte (Key 2).'; }
+  } else if (profile.hasTagTamper213 && pageNum === profile.ttMsgPage) {
+    pageTitle += ' - NTAG213 TT TagTamper Message (TT_MSG)';
+    pageDesc = '4-byte programmable TagTamper custom ASCII/hex message (Page 45) returned by READ_TT_STATUS (0xA4) and mirrored into NDEF when the physical tamper loop is inspected.';
+    if (byteIdx !== null) {
+      byteName = `TT_MSG[${byteIdx}]`;
+      byteDesc = `TagTamper custom message byte ${byteIdx} (read via READ_TT_STATUS 0xA4 or dynamic NDEF mirroring).`;
+    }
   } else if (profile.isI2c && pageNum === 231) {
     pageTitle += ' - PT_I2C (NTAG I2C Plus Pass-Through & I2C Lock)';
     pageDesc = 'Controls I2C interface write/read protection and pass-through authentication on NT3H2111 / NT3H2211.';

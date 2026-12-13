@@ -45,7 +45,7 @@ Field532 talks directly to the PN532 over HSU serial with no installation or dri
 
 ## 2. Hardware Setup
 
-Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART serial bridge (such as the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, **WCH CH343/CH9102**, **CH340/CH341**, **Silicon Labs CP2102**, **FTDI FT232**, or **Prolific PL2303**). Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, auto-negotiates **1,288,000 bps Turbo HSU** on NULLLAB CH343P modules, and updates the top baud dropdown to reflect the active verified link speed.
+Most USB PN532 modules consist of an NXP PN532 / PN5321 controller paired with a USB-to-UART serial bridge - including the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, the **Teyleten Robot PN532 V2.0 USB-C module (`1a86:7523`, WCH CH340E 12 MHz RC, hardwired HSU)**, **WCH CH343/CH9102**, **CH341A**, **Silicon Labs CP2102**, **FTDI FT232**, or **Prolific PL2303**. Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, de-asserts `DTR#`/`RTS#` with startup settling so `RSTPD_N` is not glitched during crystal boot, auto-negotiates **1,288,000 bps Turbo HSU** on NULLLAB CH343P modules and **64-byte burst-verified 921,600 / 460,800 bps Turbo HSU** on Teyleten CH340E modules, and ships built-in **WebUSB drivers for both NULLLAB (`CH343P` / CDC-ACM) and Teyleten (`CH340E`)** for native **Android Chrome USB OTG** and driverless Linux support.
 
 1. **Set the PN532 interface switches to HSU (UART) mode:**
    * `SEL0 = 0` (`OFF` / `L`)
@@ -62,7 +62,7 @@ Most USB PN532 modules consist of an NXP PN532 board paired with a USB-to-UART s
 ### Option A: Hosted HTTPS Web App / Installable PWA (Zero Install)
 
 1. Open the hosted HTTPS URL in **Chrome, Edge, or Brave**.
-2. Click **Connect USB PN532 (Chrome Web Serial)** in the startup prompt and pick your USB serial device.
+2. Click **Connect Web Serial** (desktop Chrome/Edge/Brave) or **Connect WebUSB (Android OTG)** (Android Chrome USB OTG & driverless Linux via built-in CH340E / CH343P drivers) in the startup prompt and pick your USB PN532 device.
 3. **Auto-Scan** is enabled by default; tap an NFC tag to the reader to inspect it.
 4. Click **Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
 
@@ -187,7 +187,7 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
 ### Read Tab
 
 * **Auto-Scan, 224/UL-AES Auth, Decryption Keys, Multi-Tag (`MaxTg=2`), Clear & Universal Import:** Tap any tag to read it automatically (with automatic `InCommunicateThru` fallback for Type-B ST25TB/SR176/CTS/CryptoRF/PicoPass, Innovatron B', and Kovio barcodes on **Tap & Read Tag**), toggle **224/UL AES** for authenticated NTAG 224 DNA & Ultralight AES (`CMAC_PROT`) reads, click **Import Tag** (`.json`, `.pm3json`, `.mdjson`, `.nfc`, `.picopass`, `.dfc`, `.trace`, `.mct`, `.eml`, `.bin`, `.mfd`, `.dmp`, `.ndef`), toggle **Keys** to manage browser-persisted decryption keys, or click **Multi-Tag (2)** to inspect two simultaneous ISO 14443-A targets.
-* **3D Printer Filament Spool, Gaming / Arcade, Multi-Tag `.bin` Bundle Browser & Decryption Keys:** Automatically unlocks and decodes **Bambu Lab RFID** (HKDF-SHA256 UID sector keys + RSA-2048 signature check), **OpenSpool** (`application/json`), **OpenTag3D** (`application/opentag3d`), **OpenPrintTag** (`application/vnd.openprinttag`), **Anycubic ACE Pro**, and **Creality CFS**, plus air-gapped gaming/arcade tag classification (**Nintendo Amiibo** NTAG215 & I2C Plus 2K, **Pokemon Rumble U** NTAG203 & Topaz 512, **Sega Aime / Bandai Namco Banapassport** Classic 1K `"WCCFv2"` Key A + 20-digit BCD Access Code, **Skylanders**, **Disney Infinity**, and **LEGO Dimensions**). Importing concatenated multi-tag `.bin` archives opens the lazy-decoded **Multi-Tag Bundle Browser** (instant filter by series, character hex ID, vehicle/machine, or UID + single-slot **Export Slot `.bin`**), and loading retail keys in **Decryption Keys** unlocks a live **View Decrypted Pages / Viewing Decrypted Plaintext** toggle in the Memory Explorer.
+* **3D Printer Filament Spool, Gaming / Arcade, Multi-Tag `.bin` Bundle Browser & Decryption Key Vault:** Automatically unlocks and decodes **Bambu Lab RFID** (HKDF-SHA256 UID sector keys + RSA-2048 signature check), **OpenSpool** (`application/json`), **OpenTag3D** (`application/opentag3d`), **OpenPrintTag** (`application/vnd.openprinttag`), **Anycubic ACE Pro**, and **Creality CFS**, plus air-gapped gaming/arcade tag classification (**Nintendo Amiibo** NTAG215 & **Kirby Air Riders** NTAG I2C Plus 2K `NT3H2211` with SRAM Machine IDs, **Pokemon Rumble U** NTAG203 & Topaz 512, **Sega Aime / Bandai Namco Banapassport** Classic 1K `"WCCFv2"` Key A + 20-digit BCD Access Code, **Skylanders**, **Disney Infinity**, and **LEGO Dimensions**). Importing concatenated multi-tag `.bin` archives opens the lazy-decoded **Multi-Tag Bundle Browser** (instant filter by series, character hex ID, vehicle/machine, or UID + single-slot **Export Slot `.bin`**), and loading user-supplied retail keys into the browser-persisted **Decryption Key Vault** unlocks automatic HMAC verification and a live **View Decrypted Pages / Viewing Decrypted Plaintext** toggle in the Memory Explorer.
 * **NXP Originality, StatusDetect / TagTamper & Deep Smartcard Inspectors:** Verifies `32B secp128r1` (NTAG21x / Ultralight Nano / EV1) and `48B secp192r1` (NTAG 223/224 DNA & Ultralight AES) `READ_SIG (0x3C)` signatures live; inspects **NTAG 223/224 DNA StatusDetect (`0xA4`)** & **NTAG 424 DNA TagTamper (`0xF7`)** sensors and live inline SUN cryptograms; inspects **DESFire (`MF3ICD40` / Light / EV1-3 & `.dfc`)** files and key posture; audits **MIFARE Plus (`SL0`-`SL3`)**; reads EMV PPSE/public records; and inspects **FIDO2/CTAP2**, **OpenPGP**, **NIST PIV (X.509)**, **ICAO 9303 ePassports**, **OSPT CIPURSE Rev2**, **Apple Wallet VAS (`OSE.VAS.01`)**, **Google Smart Tap 2.1**, **Singapore CEPAS 2.0** (SGD balance, CAN & tx log), **Korea T-money (`KS X 6924`)** (KRW balance), **HID iCLASS SEOS**, and **Calypso**.
 * **RF Packet Trace Timeline (`.trace` -> Wireshark `.pcap`):** Importing a Proxmark3 `.trace` capture renders a cycle-accurate (`13.56 MHz`) filterable `Reader -> Tag` / `Tag -> Reader` packet timeline decoding ISO 14443-A/B framing, Apple ECP, UL-AES, MIFARE Plus SL3, DESFire, Seos, and ISO 7816-4 APDUs, linked directly to the bit-level Memory Explorer and 1-click **Export Wireshark `.pcap`**.
 * **MIFARE Classic 1K / 4K Deep Inspector:** Automatic HALT-safe sector key scanning across all 16/40 sectors, Block 0 BCC and silicon/manufacturer fingerprinting, MAD1/MAD2 directory and CRC-8 verification, full `C1/C2/C3` sector trailer access-bit decoding, Value Block detection, visual sector access map, one-click **Try Public Keys (33)** quick audit, and direct handoff to Lab #1 for deep dictionary scanning.
@@ -209,7 +209,7 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
 
 ### Clone & Other Tab
 
-Organized as **16 full-width collapsible cards** (**#1 Clone / Duplicate** and **#2 Erase / Format** open by default, with **Expand All / Collapse All** controls):
+Organized as **17 full-width collapsible cards** (**#1 Clone / Duplicate** and **#2 Erase / Format** open by default, with **Expand All / Collapse All** controls):
 
 * **#1 Clone / Duplicate:** Clone the last read tag in **NDEF Mode** (works across different tag sizes) or **Full User Memory Mode** (page-for-page for matching chips, including automatic **Amiibo UID Re-Keying** to the target NTAG215's 7-byte UID + derived `PWD`/`PACK` when retail Amiibo keys are loaded in **Decryption Keys**), plus **Batch Clone**.
 * **#2 Erase / Format:** Clears user memory and writes a clean NDEF Capability Container + empty NDEF TLV.
@@ -221,6 +221,7 @@ Organized as **16 full-width collapsible cards** (**#1 Clone / Duplicate** and *
 * **#12-#14 DESFire & OSPT CIPURSE Workbench (#12), NTAG 424 DNA / TagTamper Provisioner (#13) & ICAO 9303 BAC (#14):** Authenticate DESFire (`MF3ICD40` / Light / EV1-3) via EV2 (`0x71`), AES-128 (`0xAA`), 2K3DES (`0x1A`), or Legacy DES (`0x0A`) for file/value R/W (`0xBD`/`0x3D`/`0x6C`), or run **OSPT CIPURSE Rev2** 3-pass AES-128 mutual auth (`00 84` + `00 82`) and `READ BINARY`/`UPDATE BINARY` (#12); provision NTAG 424 DNA & **TagTamper** tags with Zero-Math `{PICC}`/`{UID}`/`{CTR}`/`{TT}`/`{CMAC}` templates, `GetTTStatus (0xF7)` sensing, `ChangeKey 0xC4` rotation with JSON backup receipt, `GetCardUID 0x51` real UID recovery, monotonic replay verification, and live Type 4 SUN tap simulation (#13); and derive/test offline **ICAO 9303 ePassport MRZ BAC** keys (#14).
 * **#15 Raw Type-B / B-Prime / PicoPass & Kovio Barcode Transceiver (`InCommunicateThru`):** Auto-probe, read, write, verify, and clone **STMicro ST25TB (`SRI512`/`SRIX4K`)**, **STMicro SR176 (`16 x 2B`)**, **ASK CTS256B/CTS512B C-Ticket**, **HID iCLASS / PicoPass 14B** (with optional 8B `Kd` & 4B `UPDATE` MAC), **Atmel CryptoRF (`AT88RF04C`)**, **Innovatron ISO 14443-B' (`APGEN`)**, and **Kovio / Thinfilm 128b/256b NFC Barcodes** over direct PN532 CIU register framing (`0x6302`/`0x6303`).
 * **#16 NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam & Receiver:** Push or receive NDEF messages over **ISO/IEC 18092 NFC-DEP** (`InJumpForDEP 0x56` / `TgInitAsTarget 0x8C` at `106 / 212 / 424 kbps`, Active or Passive DEP) using **NFC Forum LLCP 1.1** (`46 66 6D`, SAP `0x04` or SDP `urn:nfc:sn:snep` on SAP `0x01`, `I-PDU`/`UI-PDU`/`PAX`) and **SNEP v1.0** `PUT` (`0x02` -> `Continue 0x80` -> `Success 0x81`) & `GET` (`0x01`). Compatible with legacy **Android 4.0-9.0 Beam** NDEF pushes, `nfcpy`/`libnfc`, and second PN532 units, with offline `.bin` LLCP+SNEP frame generation and bit-level **Memory Explorer** inspection.
+* **#17 Magic Card Detector & Soft-Bricked Tag Unbricker (`Bad-BCC` / `Bad-SAK` / `CUID` / `Gen1a-Gen4` / `Type 2`):** Non-destructively distinguishes unlocked **Gen2 CUID** cards from locked FUID/standard MIFARE Classic cards (via a safe same-bytes Block 0 write probe with automatic Key A -> Key B fallback), and rescues tags soft-bricked by corrupted **Block 0 BCC** checksums or **SAK `0x20`/`0x28` without ATS** using an automatic waterfall across Gen1a (`0x40`/`0x43`), `SetParameters` RATS-bypass, raw BCC-ignoring anticollision (`0x93 0x20`), and parity-disabled (`CIU_ManualRCV 0x630D`) **9-bit software Crypto1** Block 0 rewrites.
 
 ### Emulate Tab (Tag Emulation & External Reader Protocol Analyzer)
 
@@ -340,7 +341,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript unit & integration test suite (133 tests across 47 suites):
+Run the automated JavaScript unit & integration test suite (138 tests across 48 suites):
 
 ```bash
 node --experimental-global-webcrypto --test tests/test_web_core.mjs
@@ -413,7 +414,7 @@ field532/
 ├── validate_nfc_corpus.mjs      # Automated 4,000-file importer, lossless JSON & fuzz corpus validator
 ├── requirements.txt             # Optional Python dependencies (pyserial) for local serial bridge
 ├── LICENSE                      # MIT License
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (133 tests across 47 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (138 tests across 48 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 

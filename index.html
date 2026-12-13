@@ -24,7 +24,7 @@
     <div>
       <div>Field532</div>
       <div style="font-size:11px;font-weight:500;color:var(--muted)"
-           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'PN532 Field Workbench · Web Serial, Python Bridge, or Simulator'"></div>
+           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'PN532 Field Workbench · Web Serial, WebUSB (Android OTG), Python Bridge, or Simulator'"></div>
       <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
         <span class="pill" :class="connected ? 'pill-green' : 'pill-red'" x-text="connected ? '● Online' : '○ Offline'"></span>
         <span class="pill pill-amber" x-show="connected && boardProfile && boardProfile.badge" x-text="boardProfile.badge" :title="boardProfile ? boardProfile.name : ''"></span>
@@ -34,8 +34,9 @@
     </div>
   </div>
   <div class="row">
-    <select x-model="transportMode" :disabled="connected" title="Connection transport: Chrome/Edge Web Serial connects directly to USB PN532 with no server; Python Bridge uses local pn532_bridge.py; Simulator Mode runs offline without hardware.">
-      <option value="webserial" x-text="webSerialSupported ? 'Web Serial (Direct USB)' : 'Web Serial (Chrome/Edge only)'"></option>
+    <select x-model="transportMode" :disabled="connected" title="Connection transport: Web Serial connects directly via OS serial port on desktop Chrome/Edge; WebUSB drives NULLLAB CH343P &amp; Teyleten CH340E directly on Android Chrome OTG &amp; driverless Linux; Python Bridge uses local pn532_bridge.py; Simulator runs offline.">
+      <option value="webserial" x-text="webSerialSupported ? 'Web Serial (Direct USB)' : 'Web Serial (Desktop Chrome/Edge)'"></option>
+      <option value="webusb" x-text="webUsbSupported ? 'WebUSB (Android OTG / CH340E &amp; CH343P)' : 'WebUSB (Not supported)'"></option>
       <option value="bridge" x-text="bridgeAvailable ? 'Local Python Bridge (Ready)' : 'Local Python Bridge (Not running)'"></option>
       <option value="mock">Simulator Mode (No Hardware)</option>
     </select>
@@ -81,12 +82,32 @@
   <div class="card row" x-show="!connected && !welcomeOpen" style="justify-content:space-between;border-color:var(--accent);background:rgba(249,115,22,.07);padding:11px 16px">
     <div style="font-size:13px">
       <b>PN532 not connected.</b>
-      <span class="muted">Plug in your USB PN532 or click to connect.</span>
+      <span class="muted">Plug in your USB PN532 (Desktop USB or Android OTG) or click to connect.</span>
     </div>
-    <div class="row">
-      <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Select and open your USB PN532 reader directly over the browser Web Serial API (auto-negotiates 1.288 Mbps Turbo HSU on NULLLAB CH343P modules).">Grant USB Permission &amp; Connect</button>
+    <div class="row" style="flex-wrap:wrap;gap:6px">
+      <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Select and open your USB PN532 reader directly over the browser Web Serial API (auto-negotiates Turbo HSU on NULLLAB CH343P &amp; Teyleten CH340E modules).">Connect Web Serial</button>
+      <button class="btn-sm" :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E (Teyleten V2.0) and WCH CH343P / CDC-ACM (NULLLAB) drivers - enables full Android Chrome USB OTG &amp; driverless Linux support.">Connect WebUSB (Android OTG)</button>
       <button class="btn-blue btn-sm" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy" title="Connect to your USB PN532 via the local pn532_bridge.py serial server.">Connect Python Bridge</button>
       <button class="btn-sm" @click="connectFromModal('mock')" :disabled="busy" title="Connect to the built-in virtual PN532 and simulated NTAG215 tag with no physical hardware required.">Simulator</button>
+    </div>
+  </div>
+
+  <!-- INTELLIGENT CONNECTION DIAGNOSTICS BANNER (brltty / charge-only cable / OTG WebUSB / DIP / TX-RX) -->
+  <div class="card" x-show="!connected && connectionDiag" style="border-left:4px solid var(--amber);padding:12px 16px;margin-bottom:12px">
+    <div class="row" style="justify-content:space-between;align-items:flex-start;gap:10px">
+      <div style="flex:1">
+        <div style="font-weight:700;font-size:13px" x-text="connectionDiag ? connectionDiag.title : ''"></div>
+        <div class="muted mono" style="font-size:11.5px;margin-top:2px" x-text="connectionDiag ? connectionDiag.summary : ''"></div>
+        <ul style="margin:6px 0 0 18px;padding:0;font-size:12px;line-height:1.45">
+          <template x-for="(hint, hi) in (connectionDiag && connectionDiag.hints ? connectionDiag.hints : [])" :key="hi">
+            <li x-text="hint"></li>
+          </template>
+        </ul>
+      </div>
+      <div class="row" style="gap:6px">
+        <button class="btn-sm btn-primary" x-show="connectionDiag && connectionDiag.suggestTransport" @click="switchTransportFromDiag(connectionDiag.suggestTransport)" :disabled="busy" title="Switch to the recommended USB transport and retry connecting immediately." x-text="connectionDiag && connectionDiag.suggestTransport === 'webusb' ? 'Retry via WebUSB' : 'Retry via Web Serial'"></button>
+        <button class="btn-sm" @click="connectionDiag = null" title="Dismiss this connection diagnostic notice.">Dismiss</button>
+      </div>
     </div>
   </div>
 
@@ -1907,9 +1928,23 @@
               <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400" title="2-byte ATQA in hex as stored in Block 0 bytes 6..7 (0400 = 4B 1K, 4400 = 7B UID, 0200 = 4K).">
             </div>
           </div>
-          <div class="field" x-show="magicForm.mode === 'gen2' || magicForm.mode === 'gen3'">
-            <label class="tip-label" title="6-byte Sector Key A (12 hex chars) used to authenticate sectors on Gen2 CUID (and Sectors 0..N data blocks on Gen3). Default is FFFFFFFFFFFF.">Sector Key A (12 hex)</label>
-            <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte (12 hex char) Sector Key A currently on the target Gen2/Gen3 card.">
+          <div class="row" style="gap:8px" x-show="magicForm.mode === 'gen2' || magicForm.mode === 'gen3'">
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 CUID (and data sectors on Gen3). Factory default is FFFFFFFFFFFF.">Sector Key A (12 hex)</label>
+              <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte (12 hex char) Sector Key A currently on the target Gen2/Gen3 card.">
+            </div>
+            <div class="field" style="flex:1" x-show="magicForm.mode === 'gen2'">
+              <label class="tip-label" title="Optional 6-byte Sector 0 Key B (12 hex chars) for cloned Gen2 CUID cards whose Sector 0 access bits (e.g. 878787 / Bambu) restrict Block 0 writes to Key B.">Key B Fallback (12 hex, opt.)</label>
+              <input type="text" x-model="magicForm.keyBHex" class="mono" placeholder="Auto / same as Key A" title="Optional 6-byte Sector 0 Key B (12 hex chars) tried automatically when Key A cannot write Block 0.">
+            </div>
+            <div class="field" style="width:118px" x-show="magicForm.mode === 'gen2'">
+              <label class="tip-label" title="Auto tries Key A first, then re-selects and tries Key B (plus loaded dump &amp; factory keys) so Key-B-only CUID tags write cleanly.">Auth Key</label>
+              <select x-model="magicForm.keyType" title="Choose automatic Key A -> Key B fallback, Key A only, or Key B only for Gen2 CUID Block 0 writes.">
+                <option value="auto">Auto (A -&gt; B)</option>
+                <option value="A">Key A Only</option>
+                <option value="B">Key B Only</option>
+              </select>
+            </div>
           </div>
           <div class="row" style="gap:8px" x-show="magicForm.mode === 'gen4'">
             <div class="field" style="flex:1">
@@ -1935,7 +1970,7 @@
           <button class="btn-danger" @click="writeMagicBlock0()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Build Block 0 with auto-calculated BCC and write it using the selected Gen1a / Gen2 / Gen3 / Gen4 protocol.">Write Block 0 (Auto-BCC)</button>
           <button class="btn-danger" @click="cloneFullMagic1k()" :disabled="!connected || busy || !lastTag || (multiTargets && multiTargets.length > 1)" title="Clone the entire loaded MIFARE Classic Mini/1K/2K/4K dump (Block 0 UID + all sectors) onto a Gen1a, Gen2, Gen3, or Gen4 Magic Card.">Clone Full Dump to Magic Card</button>
         </div>
-        <div class="kv mono" style="margin-bottom:10px;font-size:11.5px" x-show="magicProbeResult" x-text="magicProbeResult ? ('Probe: ' + magicProbeResult.detected.toUpperCase() + ' — ' + magicProbeResult.detail) : ''"></div>
+        <div class="kv mono" style="margin-bottom:10px;font-size:11.5px" x-show="magicProbeResult" x-text="magicProbeResult ? ('Probe: ' + magicProbeResult.detected.toUpperCase() + ' - ' + magicProbeResult.detail) : ''"></div>
         <div style="border-top:1px solid var(--border);padding-top:12px">
           <div style="font-size:12px;font-weight:700;margin-bottom:8px">Raw MIFARE Classic Block Write (Key A/B, Gen1a Backdoor, or Gen4 GTU)</div>
           <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -2334,6 +2369,83 @@
       </div>
     </div>
 
+    <!-- 17. Magic Card Detector & Soft-Bricked Tag Unbricker (Bad-BCC / Bad-SAK / CUID / Gen1a-Gen4 / Type 2) -->
+    <div class="lab-card" id="clone-unbrick-card">
+      <div class="lab-head" @click="toggleCloneCard('clone_unbrick')" :aria-expanded="Boolean(cloneCardsOpen['clone_unbrick'])">
+        <div class="lab-head-main">
+          <span class="lab-head-title">17. Magic Card Detector &amp; Soft-Bricked Tag Unbricker (<code>Bad-BCC</code> / <code>Bad-SAK</code> / <code>CUID</code> / <code>Gen1a-Gen4</code>)</span>
+          <span class="lab-head-sub">Non-destructive Gen2 CUID vs. Locked-Block-0 detector + raw anticollision, RATS-bypass &amp; 9-bit software Crypto1 unbricker</span>
+        </div>
+        <span class="lab-toggle" x-text="cloneCardsOpen['clone_unbrick'] ? '−' : '+'"></span>
+      </div>
+      <div class="lab-body" x-show="cloneCardsOpen['clone_unbrick']">
+        <p class="muted" style="margin-top:0;font-size:12px"><b>How &amp; Why:</b> Detects whether a tag is an unlocked <b>Gen2 CUID</b> (such as the card &amp; keyfob bundled with Teyleten V2.0 kits), <b>Gen1a/Gen3/Gen4</b>, <b>Type 2 DirectWrite</b>, or a <b>locked FUID / standard MIFARE Classic</b> via a safe same-bytes Block 0 write probe, and rescues tags soft-bricked by corrupted <b>Block 0 BCC</b> checksums (e.g. Bambu AMS overwrites) or <b>SAK=0x20/0x28 without ATS</b> using raw CIU anticollision (<code>0x93 0x20</code>), <code>SetParameters</code> RATS-disable, and parity-disabled (<code>CIU_ManualRCV 0x630D</code>) 9-bit software Crypto1.</p>
+
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <button class="btn-sm btn-blue" @click="probeBrickedOrMagicCard()" :disabled="!connected || busy" title="Probe standard selection, RATS-disabled selection, raw WUPA/REQA + 93 20 anticollision (catching invalid BCC bytes), Gen1a/Gen3/Gen4 backdoors, and non-destructive Gen2 CUID Block 0 writability.">Detect Magic Type &amp; Check Brick Status</button>
+          <button class="btn-sm" @click="prefillUnbrickFromLoadedTag()" :disabled="!lastTag || busy" title="Copy the valid UID, Block 0 bytes, and Sector 0 Key A / Key B from the source dump currently open in the Read tab (ideal when unbricking a CUID clone whose Sector 0 uses custom keys).">Prefill Keys &amp; UID from Read Tab Dump</button>
+          <button class="btn-sm btn-danger" @click="runUnbrickMagicCard()" :disabled="!connected || busy || (multiTargets && multiTargets.length > 1)" title="Run the selected unbrick strategy to rewrite a valid Block 0 (or Type 2 Pages 0..2) with auto-calculated BCC and verify normal ISO 14443-A re-enumeration.">Unbrick &amp; Restore Block 0</button>
+        </div>
+
+        <template x-if="unbrickProbe">
+          <div class="kv" style="margin-bottom:10px;font-size:11.5px" :style="{ borderLeft: unbrickProbe.isBricked ? '3px solid var(--red)' : '3px solid var(--blue)' }">
+            <div style="font-weight:700" x-text="unbrickProbe.label"></div>
+            <div class="mono muted" style="margin-top:3px" x-text="unbrickProbe.detail"></div>
+          </div>
+        </template>
+
+        <div class="grid2" style="gap:8px">
+          <div class="field">
+            <label class="tip-label" title="Auto Waterfall tries Gen1a 0x40/0x43, RATS-bypassed Gen4/Gen3/Gen2 Key A+B, raw BCC-ignore Type 2 / Gen3 / Gen4, and raw BCC-ignore + 9-bit software Crypto1 for Gen2 CUID.">Unbrick Rescue Strategy</label>
+            <select x-model="unbrickForm.strategy" title="Select Auto Waterfall across all recovery methods or target a specific Magic card generation.">
+              <option value="auto">Auto Waterfall (Gen1a -&gt; RATS-Bypass -&gt; Raw BCC + Crypto1 -&gt; Type 2)</option>
+              <option value="gen2_cuid">Gen2 CUID (RATS Bypass + Raw BCC-Ignore 9-Bit Software Crypto1)</option>
+              <option value="gen1a">Gen1a Backdoor (7-Bit 0x40 + 0x43 Plaintext Block 0 Write)</option>
+              <option value="gen3">Gen3 APDU (Raw 93 70 Select + 90 F0 CC CC 10)</option>
+              <option value="gen4">Gen4 GTU (Raw / RATS-Bypass CF &lt;pwd4&gt; CD 00)</option>
+              <option value="type2_directwrite">Type 2 DirectWrite NTAG / Ultralight (Raw BCC0/BCC1 Page 0..2)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label class="tip-label" title="Clean replacement UID to restore: 4-byte UID (8 hex chars, auto-BCC) for MIFARE Classic Magic cards, or 7-byte UID (14 hex chars, auto-BCC0/BCC1) for Type 2 DirectWrite tags.">Replacement UID (8 hex for 4B, or 14 hex for Type 2 7B)</label>
+            <input type="text" x-model="unbrickForm.targetUidHex" class="mono" placeholder="01020304" title="Enter 8 hex chars for 4-byte MIFARE Classic UID or 14 hex chars for 7-byte Type 2 DirectWrite UID.">
+          </div>
+          <div class="row" style="gap:8px">
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="Clean replacement SAK byte (08 = MIFARE Classic 1K, 18 = Classic 4K). Resets invalid SAK=20/28 RATS soft-bricks.">SAK (2 hex)</label>
+              <input type="text" x-model="unbrickForm.sakHex" class="mono" placeholder="08" title="Replacement 1-byte SAK in hex (08 = Classic 1K, 18 = Classic 4K).">
+            </div>
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="Clean replacement ATQA bytes in Block 0 order (0400 = Classic 1K 4B, 0200 = Classic 4K).">ATQA (4 hex)</label>
+              <input type="text" x-model="unbrickForm.atqaHex" class="mono" placeholder="0400" title="Replacement 2-byte ATQA in hex (0400 = Classic 1K).">
+            </div>
+          </div>
+          <div class="row" style="gap:8px">
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="Sector 0 Key A (12 hex chars) on the bricked Gen2 CUID card (FFFFFFFFFFFF if factory, or the source dump's Sector 0 Key A if cloned prior to bricking).">Sector 0 Key A (12 hex)</label>
+              <input type="text" x-model="unbrickForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte Sector 0 Key A (12 hex chars) for Crypto1 authentication during CUID unbricking.">
+            </div>
+            <div class="field" style="flex:1">
+              <label class="tip-label" title="Optional Sector 0 Key B (12 hex chars) - essential when unbricking Bambu or 878787-ACL CUID clones where only Key B has Block 0 write permission.">Sector 0 Key B (12 hex, opt.)</label>
+              <input type="text" x-model="unbrickForm.keyBHex" class="mono" placeholder="Optional Key B" title="Optional 6-byte Sector 0 Key B (12 hex chars) tried automatically alongside Key A.">
+            </div>
+          </div>
+        </div>
+        <div class="row" style="gap:8px;margin-top:6px;flex-wrap:wrap">
+          <div class="field" style="flex:1;min-width:220px;margin:0">
+            <label class="tip-label" title="Optional exact 16-byte Block 0 hex override (32 hex chars with valid BCC). Leave blank to build Block 0 automatically from Replacement UID + SAK + ATQA.">Optional Full 16B Block 0 Override (32 hex)</label>
+            <input type="text" x-model="unbrickForm.rawBlock0Hex" class="mono" placeholder="Leave empty to auto-build clean Block 0 with valid BCC" title="Optional exact 16-byte Block 0 hex payload (32 hex chars).">
+          </div>
+          <div class="field" style="width:155px;margin:0" x-show="unbrickForm.strategy === 'auto' || unbrickForm.strategy === 'gen4'">
+            <label class="tip-label" title="4-byte (8 hex char) Gen4 GTU password (default 00000000).">Gen4 Password (8 hex)</label>
+            <input type="text" x-model="unbrickForm.gen4PasswordHex" class="mono" placeholder="00000000" title="4-byte (8 hex char) Gen4 GTU password.">
+          </div>
+        </div>
+
+        <div class="kv mono" style="margin-top:8px;font-size:11.5px;border-left:3px solid var(--green)" x-show="unbrickResult" x-text="unbrickResult ? ('UNBRICKED via ' + unbrickResult.method + ' · Verified Active UID: ' + unbrickResult.uid + (unbrickResult.block0Hex ? (' · Block 0: ' + unbrickResult.block0Hex) : '')) : ''"></div>
+      </div>
+    </div>
+
   </div>
 
   <!-- ==================== EMULATE TAB ==================== -->
@@ -2720,12 +2832,12 @@
         <div class="row" style="margin-bottom:10px;flex-wrap:wrap">
           <button @click="readGpio()" :disabled="!connected || busy" title="Safely read current logic levels of P3, P7, and I0/I1 without changing any pin state.">Read GPIO</button>
           <label class="row" style="font-size:12px;font-weight:600;color:var(--red)" title="You must explicitly arm GPIO outputs before toggling any P3 or P7 pin."><input type="checkbox" x-model="hwGpioArmed"> Arm GPIO Outputs</label>
-          <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0') + ' (SW1=' + dipSwitchInfo().mode + ')') : ''"></span>
+          <span class="mono muted" x-show="gpio" x-text="gpio ? ('P3=0x' + gpio.p3.toString(16).padStart(2,'0') + '  P7=0x' + gpio.p7.toString(16).padStart(2,'0') + '  I0I1=0x' + gpio.i0i1.toString(16).padStart(2,'0') + ((boardProfile && boardProfile.hardwiredHsu) ? ' (Hardwired HSU)' : (' (SW1=' + dipSwitchInfo().mode + ')'))) : ''"></span>
         </div>
-        <div class="kv" x-show="gpio && dipSwitchInfo() && dipSwitchInfo().warning" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px" x-text="gpio && dipSwitchInfo() ? dipSwitchInfo().warning : ''"></div>
+        <div class="kv" x-show="gpio && (!boardProfile || boardProfile.hasDipSwitch !== false) && dipSwitchInfo() && dipSwitchInfo().warning" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px" x-text="gpio && dipSwitchInfo() ? dipSwitchInfo().warning : ''"></div>
         <div class="row" x-show="gpio" style="flex-wrap:wrap;gap:6px">
-          <button class="btn-sm" :class="(gpio && (gpio.p7 & (1 << 1))) ? 'btn-green' : ''" @click="toggleGpioP7(1)" :disabled="!connected || busy || !hwGpioArmed" title="Toggle Port 7 pin P71 (exposed on NULLLAB J1-4 MISO in HSU mode).">P71 (J1 MISO)</button>
-          <button class="btn-sm" :class="(gpio && (gpio.p7 & (1 << 2))) ? 'btn-green' : ''" @click="toggleGpioP7(2)" :disabled="!connected || busy || !hwGpioArmed" title="Toggle Port 7 pin P72 (exposed on NULLLAB J1-3 SCK in HSU mode).">P72 (J1 SCK)</button>
+          <button class="btn-sm" :class="(gpio && (gpio.p7 & (1 << 1))) ? 'btn-green' : ''" :style="(boardProfile && boardProfile.p7Routed === false) ? 'opacity:0.55' : ''" @click="toggleGpioP7(1)" :disabled="!connected || busy || !hwGpioArmed" title="Toggle Port 7 pin P71 (exposed on NULLLAB J1-4 MISO in HSU mode; unpopulated on Teyleten V2.0 USB-C PCB).">P71 (J1 MISO)</button>
+          <button class="btn-sm" :class="(gpio && (gpio.p7 & (1 << 2))) ? 'btn-green' : ''" :style="(boardProfile && boardProfile.p7Routed === false) ? 'opacity:0.55' : ''" @click="toggleGpioP7(2)" :disabled="!connected || busy || !hwGpioArmed" title="Toggle Port 7 pin P72 (exposed on NULLLAB J1-3 SCK in HSU mode; unpopulated on Teyleten V2.0 USB-C PCB).">P72 (J1 SCK)</button>
           <template x-for="bit in [0,1,2,3,4,5]" :key="bit">
             <button class="btn-sm" :class="(gpio && (gpio.p3 & (1 << bit))) ? 'btn-green' : ''" :style="(boardProfile && !boardProfile.p3Routed) ? 'opacity:0.55' : ''" @click="toggleGpioP3(bit)" :disabled="!connected || busy || !hwGpioArmed" x-text="'P3' + bit" :title="'Toggle 3.3V CMOS pin P3' + bit + ((boardProfile && !boardProfile.p3Routed) ? ' (unrouted NC on NULLLAB PCB)' : '') + ' (requires Arm GPIO Outputs).'"></button>
           </template>
@@ -2752,7 +2864,10 @@
           <div class="kv" x-show="boardProfile && boardProfile.isNulllab" style="margin-bottom:8px;border-left:3px solid var(--green);font-size:11.5px">
             <b>NULLLAB Hardware Profile Detected (<span class="mono" x-text="(boardProfile && boardProfile.vid) ? (boardProfile.vid + ':' + boardProfile.pid) : '1a86:55d3'"></span> · WCH CH343P 6 Mbps):</b> Automatically negotiates native <b>1,288,000 bps (11.2x Turbo HSU)</b> on connect with 3-burst loopback verification (stepping down cleanly if cable loading on <code>J2</code> introduces bit errors) and updates the baud selector to show the live link speed.
           </div>
-          <div class="kv" x-show="!boardProfile || !boardProfile.isNulllab" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
+          <div class="kv" x-show="boardProfile && boardProfile.isTeyleten" style="margin-bottom:8px;border-left:3px solid var(--green);font-size:11.5px">
+            <b>Teyleten V2.0 Hardware Profile Detected (<span class="mono" x-text="(boardProfile && boardProfile.vid) ? (boardProfile.vid + ':' + boardProfile.pid) : '1a86:7523'"></span> · WCH CH340E 12 MHz RC · Hardwired HSU):</b> Skips 1,288,000 bps (+3.52% CH340E divider skew) and automatically validates <b>921,600 bps (8x)</b> with <b>3x 64-byte Diagnose (0x00) bursts</b>, stepping down to <b>460,800 bps (4x)</b> if OS <code>ch341</code> driver rounding or stop-bit stretching introduces bit errors.
+          </div>
+          <div class="kv" x-show="!boardProfile || (!boardProfile.isNulllab && !boardProfile.isTeyleten)" style="margin-bottom:8px;border-left:3px solid var(--amber);font-size:11.5px">
             <b>Device Warning:</b> Switching baud rate takes effect immediately on the PN532. Use <b>Auto-Turbo</b> to step down safely with loopback verification; unplug and replug USB to reset to 115,200 bps if needed.
           </div>
           <div class="row" style="flex-wrap:wrap;gap:6px">
@@ -2793,9 +2908,10 @@
           </select>
           <button class="btn-sm" @click="applyAnalogPreset()" :disabled="!connected || busy" title="Send RFConfiguration (0x32) to program the selected analog sensitivity or timing register table.">Apply RFConfig</button>
         </div>
-        <div class="row">
+        <div class="row" style="flex-wrap:wrap;gap:6px">
           <button class="btn-sm btn-blue" @click="probeP2pDep()" :disabled="!connected || busy" title="Test Peer-to-Peer NFC-DEP initiator activation (InJumpForDEP 0x56).">P2P DEP Probe</button>
           <button class="btn-sm" @click="testPowerDown()" :disabled="!connected || busy" title="Send PowerDown (0x16) with HSU wakeup enabled, then wake back up.">PowerDown Test</button>
+          <button class="btn-sm" @click="pulseHardwareResetAction()" :disabled="!connected || busy" title="Pulse RTS# reset line (25 ms pulse + 45 ms crystal settle at 115,200 bps) and re-run HSU Wakeup + SAMConfiguration.">Pulse RTS Reset</button>
           <button class="btn-sm btn-danger" @click="runRfRegTest()" :disabled="!connected || busy" title="RFRegulationTest (0x58): emits continuous 13.56 MHz wave for RF compliance lab testing.">RF Reg Test (CW)</button>
         </div>
       </div>
@@ -3369,7 +3485,7 @@
       <div class="lab-head" @click="toggleLab('lab8')" :aria-expanded="Boolean(labsOpen['lab8'])">
         <div class="lab-head-main">
           <span class="lab-head-title">11. RF Coupling Benchmarker &amp; Wallet Shielding Tester</span>
-          <span class="lab-head-sub">33–48 dB gain sweep benchmarker & RFID-blocking wallet / clash tester</span>
+          <span class="lab-head-sub">33-48 dB gain sweep benchmarker &amp; RFID-blocking wallet / clash tester</span>
         </div>
         <span class="lab-toggle" x-text="labsOpen['lab8'] ? '−' : '+'"></span>
       </div>
@@ -3713,7 +3829,7 @@
             <strong style="font-size:12.5px">2. Message / Data (Plaintext, Signed, Sealed, or Decoded Output)</strong>
             <span class="mono muted" style="font-size:11px" x-text="(new TextEncoder().encode(kp.messageText || '').length) + ' UTF-8 bytes'"></span>
           </div>
-          <textarea rows="4" x-model="kp.messageText" class="mono" style="font-size:12px;margin-bottom:8px" placeholder="Enter message to sign or encrypt onto a card — or scan a Signed / Sealed / Encrypted card to display decoded data here..." title="UTF-8 message payload to sign, key-seal, or encrypt onto a card, or decoded plaintext recovered from a verified card."></textarea>
+          <textarea rows="4" x-model="kp.messageText" class="mono" style="font-size:12px;margin-bottom:8px" placeholder="Enter message to sign or encrypt onto a card - or scan a Signed / Sealed / Encrypted card to display decoded data here..." title="UTF-8 message payload to sign, key-seal, or encrypt onto a card, or decoded plaintext recovered from a verified card."></textarea>
           <div class="row" style="gap:6px;flex-wrap:wrap;margin-bottom:8px">
             <button class="btn-sm btn-blue" @click="kpReadCryptoCard()" :disabled="!connected || busy || kp.scanning || kp.webhookArmed" title="Read a single card and auto-detect whether it is a Private Key, Public Key, Signed Data, Key-Sealed Data, or Encrypted Data card.">Read / Detect Crypto Card</button>
             <button class="btn-sm btn-primary" @click="kpWriteSignedCard(false)" :disabled="!connected || busy || !kp.privParsed || !kp.messageText" title="Sign message with Private Key so scanning the Public Key card verifies authenticity.">Write Signed Data Card</button>
@@ -4598,8 +4714,11 @@
       Your field-ready workbench for NXP <b>PN532</b> NFC readers - read, explore every byte &amp; bit, craft NDEF records, clone, and emulate phone-scannable tags straight from your browser.
     </p>
     <div style="display:flex;flex-direction:column;gap:8px">
-      <button class="btn-primary" style="justify-content:center;padding:10px" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Connect directly to a USB PN532 reader over Web Serial (zero install; auto-negotiates 1.288 Mbps Turbo HSU on NULLLAB CH343P modules).">
+      <button class="btn-primary" style="justify-content:center;padding:10px" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Connect directly to a USB PN532 reader over Web Serial (zero install; auto-negotiates Turbo HSU on NULLLAB CH343P &amp; Teyleten CH340E modules).">
         Connect USB PN532 (Web Serial)
+      </button>
+      <button :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" style="justify-content:center;padding:10px" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E (Teyleten V2.0) &amp; WCH CH343P / CDC-ACM (NULLLAB) drivers on Android Chrome OTG or driverless Linux.">
+        Connect USB OTG / WebUSB (Android &amp; Direct USB)
       </button>
       <button class="btn-blue" style="justify-content:center;padding:10px" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy" title="Connect to a USB PN532 reader through the local pn532_bridge.py server.">
         Connect via Local Python Bridge
@@ -4651,7 +4770,7 @@
       <ul class="md-list" style="margin-top:0">
         <li><b>Read:</b> ~20 Hz interleaved Auto-Scan is on by default - tap any tag (or import <code>.json</code>, <code>.pm3json</code>, <code>.mdjson</code>, <code>.nfc</code>, <code>.picopass</code>, <code>.dfc</code>, <code>.trace</code>, <code>.mct</code>/<code>.eml</code>, single or multi-tag <code>.bin</code>/<code>.mfd</code>, <code>.ndef</code>). Click any NDEF record card to expand full fields, or hover/click any byte in the Memory Explorer for live bit-by-bit spec meanings.</li>
         <li><b>Write:</b> Pick from 32 NDEF record types, drag-reorder them, meter capacity across NTAG / DNA / Ultralight AES / ST25TB sizes, optionally prepend a Lock Control TLV (<code>0x01</code>) or append post-<code>0xFE</code> hidden data, and write with automatic verification.</li>
-        <li><b>Clone &amp; Other:</b> 16 tools covering Clone/Batch Clone (incl. Amiibo UID re-keying), Erase, double-guarded OTP Lock, 3D Filament Spools, NTAG21x &amp; NTAG 223/224/424 DNA SUN Provisioning, Ultralight C/AES, MIFARE Classic Keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, ePassport BAC, raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio, and NFCIP-1 LLCP/SNEP Beam.</li>
+        <li><b>Clone &amp; Other:</b> 17 tools covering Clone/Batch Clone (incl. Amiibo UID re-keying), Erase, double-guarded OTP Lock, 3D Filament Spools, NTAG21x &amp; NTAG 223/224/424 DNA SUN Provisioning, Ultralight C/AES, MIFARE Classic Keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, ePassport BAC, raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio, NFCIP-1 LLCP/SNEP Beam, and the Magic Card Detector &amp; Soft-Bricked Tag Unbricker.</li>
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts &amp; NDEF Boundary QA vectors, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
         <li><b>Hooks:</b> Map Tag UIDs (or <code>*</code>) to HTTP <code>GET</code> (<code>{uid}</code> &amp; <code>{tag_data}</code>) or <code>POST</code> (complete tag JSON) webhooks with 3s cooldown debounce, per-hook ON/OFF, sorting, and Save/Load config.</li>

@@ -21,6 +21,7 @@ import queue
 import socketserver
 import sys
 import threading
+import time
 import webbrowser
 from typing import Any
 
@@ -53,9 +54,9 @@ class SerialBridge:
     @classmethod
     def auto_detect(cls) -> str | None:
         ports = cls.list_ports()
-        # Prioritize NULLLAB WCH CH343P (1a86:55d3) first when multiple serial devices are attached
+        # Prioritize NULLLAB WCH CH343P (1a86:55d3) and Teyleten V2.0 WCH CH340E (1a86:7523)
         for p in ports:
-            if p["vid"] == "1a86" and p["pid"] == "55d3":
+            if p["vid"] == "1a86" and p["pid"] in ("55d3", "7523"):
                 return p["device"]
         preferred = {"1a86", "10c4", "0403", "067b"}
         for p in ports:
@@ -66,7 +67,7 @@ class SerialBridge:
                 return p["device"]
         return ports[0]["device"] if ports else None
 
-    def open(self, port: str | None = None, baudrate: int = 115200) -> str:
+    def open(self, port: str | None = None, baudrate: int = 115200, settle_ms: int = 30) -> str:
         old_thread: threading.Thread | None = None
         with self._lock:
             old_thread = self._close_locked()
@@ -76,7 +77,28 @@ class SerialBridge:
             target = port or self.auto_detect()
             if not target:
                 raise RuntimeError("No serial port found")
-            ser = serial.Serial(target, baudrate=baudrate, timeout=0.015)
+            # Pre-clear DTR & RTS before opening so CH340E / FTDI / CP210x lines do not pulse PN532 RSTPD_N
+            ser = serial.Serial()
+            ser.port = target
+            ser.baudrate = int(baudrate)
+            ser.timeout = 0.015
+            try:
+                ser.dtr = False
+                ser.rts = False
+            except Exception:
+                pass
+            ser.open()
+            try:
+                ser.dtr = False
+                ser.rts = False
+            except Exception:
+                pass
+            if settle_ms > 0:
+                time.sleep(min(max(int(settle_ms), 0), 250) / 1000.0)
+            try:
+                ser.reset_input_buffer()
+            except Exception:
+                pass
             stop_ev = threading.Event()
             self._ser = ser
             self.port = target
@@ -84,6 +106,23 @@ class SerialBridge:
             self._reader_thread = threading.Thread(target=self._read_loop, args=(ser, stop_ev), daemon=True)
             self._reader_thread.start()
             return target
+
+    def pulse_reset(self, pulse_ms: int = 25, boot_ms: int = 45) -> None:
+        with self._lock:
+            if self._ser is None or not self._ser.is_open:
+                raise RuntimeError("Serial port is not open")
+            try:
+                self._ser.rts = True
+                time.sleep(min(max(int(pulse_ms), 5), 250) / 1000.0)
+                self._ser.rts = False
+                self._ser.dtr = False
+            except Exception:
+                pass
+            time.sleep(min(max(int(boot_ms), 10), 300) / 1000.0)
+            try:
+                self._ser.reset_input_buffer()
+            except Exception:
+                pass
 
     def set_baudrate(self, baudrate: int) -> int:
         with self._lock:
@@ -259,6 +298,13 @@ def make_handler(bridge: SerialBridge, web_dir: str):
                 if self.path == "/bridge/baud":
                     baud = bridge.set_baudrate(int(body.get("baudrate", 115200)))
                     self._send_json({"ok": True, "baudrate": baud})
+                    return
+                if self.path == "/bridge/reset":
+                    bridge.pulse_reset(
+                        pulse_ms=int(body.get("pulse_ms", 25)),
+                        boot_ms=int(body.get("boot_ms", 45)),
+                    )
+                    self._send_json({"ok": True})
                     return
                 if self.path == "/bridge/close":
                     bridge.close()

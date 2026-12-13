@@ -173,6 +173,31 @@ export class PN532Driver {
               // Try next candidate baud
             }
           }
+          if (!recovered && typeof this.transport.setBaudRate === 'function') {
+            await this.transport.setBaudRate(initialBaud).catch(() => {});
+            this.currentBaudRate = initialBaud;
+          }
+          if (!recovered && opts.autoPulseReset !== false && typeof this.transport.pulseReset === 'function') {
+            try {
+              if (typeof this.transport.setBaudRate === 'function') {
+                await this.transport.setBaudRate(115200);
+              }
+              this.currentBaudRate = 115200;
+              await this.transport.pulseReset({ pulseMs: 25, bootMs: 45 });
+              await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+                timeoutMs: 500,
+                prependBytes: WAKEUP_SEQUENCE,
+                logSummary: 'SAMConfiguration (RTS Hardware Reset Recovery @ 115200 bps)',
+              });
+              this.log.add('Recovered PN532 via RTS# hardware reset pulse @ 115,200 bps', {
+                level: 'info',
+                category: 'serial',
+              });
+              recovered = true;
+            } catch {
+              // Fall through to throw original error
+            }
+          }
           if (!recovered) throw retryErr || firstErr;
         }
       }
@@ -182,7 +207,7 @@ export class PN532Driver {
       if (
         opts.autoTurbo
         && this.boardProfile
-        && this.boardProfile.isNulllab
+        && (this.boardProfile.isNulllab || this.boardProfile.isTeyleten || this.boardProfile.autoTurboOnConnect)
         && this.currentBaudRate === 115200
         && typeof this.transport.setBaudRate === 'function'
       ) {
@@ -239,6 +264,30 @@ export class PN532Driver {
       await sleep(25);
       await this.transport.flushInput();
     });
+  }
+
+  async pulseHardwareReset({ pulseMs = 25, bootMs = 45 } = {}) {
+    this._ensureConnected();
+    if (typeof this.transport.pulseReset === 'function') {
+      if (this.currentBaudRate !== 115200 && typeof this.transport.setBaudRate === 'function') {
+        await this.transport.setBaudRate(115200);
+        this.currentBaudRate = 115200;
+      }
+      await this.transport.pulseReset({ pulseMs, bootMs });
+    } else {
+      await this.abortAndWakeup();
+    }
+    await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+      prependBytes: WAKEUP_SEQUENCE,
+      logSummary: 'SAMConfiguration (Post-RTS Reset + Normal Mode)',
+    });
+    const fw = await this.getFirmwareVersion();
+    this.firmwareInfo = fw;
+    this.log.add(`PN532 hardware reset complete (${fw.icName} FW ${fw.firmware} @ ${this.currentBaudRate.toLocaleString()} bps)`, {
+      level: 'info',
+      category: 'pn532',
+    });
+    return fw;
   }
 
   async sendAck() {
@@ -521,14 +570,23 @@ export class PN532Driver {
   }
 
   /**
-   * Run multi-burst 16-byte alternating-edge Diagnose (0x00, NumTst=0x00) loopback checks
-   * to validate high-speed HSU signal integrity (e.g. 1.288 Mbps across 2N7002DW level shifters).
+   * Run multi-burst alternating-edge Diagnose (0x00, NumTst=0x00) loopback checks
+   * (64-byte payloads on WCH CH340E / Teyleten V2.0 to catch stop-bit stretching & Linux ch341 divisor skew;
+   * 16-byte payloads on NULLLAB CH343P at 1.288 Mbps).
    */
-  async verifyCommLoopback({ bursts = 3, timeoutMs = 450 } = {}) {
-    const pattern = new Uint8Array([
+  async verifyCommLoopback({ bursts = 3, payloadBytes = null, timeoutMs = 500 } = {}) {
+    const seed = [
       0x55, 0xAA, 0x01, 0x02, 0x03, 0x04, 0xF0, 0x0F,
       0xA5, 0x5A, 0x0F, 0xF0, 0x12, 0x34, 0x56, 0x78,
-    ]);
+    ];
+    const requestedLen = Number(payloadBytes) || (this.boardProfile && this.boardProfile.loopbackPayloadBytes) || 16;
+    const len = Math.max(8, Math.min(240, requestedLen));
+    const pattern = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      pattern[i] = (seed[i % seed.length] ^ ((i * 0x1D) & 0xFF)) & 0xFF;
+    }
+    // Preserve exact 16-byte canonical vector when len === 16
+    if (len === 16) pattern.set(seed);
     const rtts = [];
     for (let i = 0; i < bursts; i++) {
       const t0 = Date.now();
@@ -559,6 +617,7 @@ export class PN532Driver {
     const sum = rtts.reduce((a, b) => a + b, 0);
     return {
       ok: true,
+      payloadBytes: len,
       burstsPassed: bursts,
       burstsTotal: bursts,
       avgRttMs: rtts.length ? +(sum / rtts.length).toFixed(1) : 0,
@@ -918,4 +977,147 @@ export class PN532Driver {
     if (r.length < 2) throw new PN532Error('Short TgGetTargetStatus response');
     return { state: r[0], brRx: (r[1] >> 4) & 0x07, brTx: r[1] & 0x07 };
   }
+}
+
+/**
+ * Classify serial / WebUSB / PN532 handshake failures into actionable hardware diagnostics
+ * (Linux brltty / simple_nfc port hijack on 1a86:7523, charge-only USB-C cables, Android OTG WebUSB,
+ * desktop kernel driver claims, Teyleten V2.0 vs red 2-switch breakout wiring, and NULLLAB SW1 DIP state).
+ */
+export function diagnoseConnectionFailure(err, {
+  transportMode = 'webserial',
+  boardProfile = null,
+  usbInfo = null,
+  userAgent = (typeof navigator !== 'undefined' ? navigator.userAgent : ''),
+  webSerialSupported = false,
+  webUsbSupported = false,
+} = {}) {
+  const msg = String((err && err.message) || err || '').trim();
+  const errName = String((err && err.name) || '');
+  const lower = `${errName} ${msg}`.toLowerCase();
+  const ua = String(userAgent || '').toLowerCase();
+  const isLinux = ua.includes('linux') && !ua.includes('android');
+  const isAndroid = ua.includes('android');
+  const isWindows = ua.includes('windows');
+  const vid = String((usbInfo && usbInfo.vid) || (boardProfile && boardProfile.vid) || '').toLowerCase();
+  const pid = String((usbInfo && usbInfo.pid) || (boardProfile && boardProfile.pid) || '').toLowerCase();
+  const isCh340 = (vid === '1a86' && (pid === '7523' || pid === '5523')) || Boolean(boardProfile && boardProfile.isTeyleten);
+  const isNulllab = (vid === '1a86' && pid === '55d3') || Boolean(boardProfile && boardProfile.isNulllab);
+
+  // 1. Android browser attempting Web Serial (unsupported on Android Chrome)
+  if (isAndroid && transportMode === 'webserial' && !webSerialSupported && webUsbSupported) {
+    return {
+      category: 'android_use_webusb',
+      title: 'Android OTG Detected — Switch Transport to WebUSB',
+      summary: 'Chrome on Android does not expose the Web Serial API over USB OTG, but supports direct WebUSB drivers for Teyleten (CH340E) and NULLLAB (CH343P).',
+      hints: [
+        'Switch the connection mode to WebUSB (Android OTG / Direct USB) and tap Connect.',
+        'Confirm your USB-C or Micro-USB OTG adapter is firmly seated in the phone port.',
+      ],
+      suggestTransport: 'webusb',
+    };
+  }
+
+  // 2. Device picker empty / cancelled / no serial port enumerated
+  if (
+    errName === 'NotFoundError'
+    || lower.includes('no serial port')
+    || lower.includes('no port selected')
+    || lower.includes('no usb device selected')
+    || lower.includes('no device selected')
+  ) {
+    const hints = [
+      'Verify you are using a USB data cable — charge-only USB-C / Micro-USB cables omit D+/D- data lines so the reader never enumerates.',
+    ];
+    if (isAndroid) {
+      hints.push('Verify USB OTG is enabled on your Android phone and use WebUSB mode with the bundled OTG adapter.');
+    }
+    if (isWindows) {
+      hints.push('If no COM port appears in Device Manager for a Teyleten CH340E (1a86:7523) or NULLLAB CH343P (1a86:55d3), install the WCH CH341SER / CH343SER driver or connect via WebUSB.');
+    }
+    if (isLinux) {
+      hints.push('Run lsusb to confirm 1a86:7523 (Teyleten CH340E) or 1a86:55d3 (NULLLAB CH343P) is visible. If ch341.ko is absent (SteamOS / handhelds), switch to WebUSB.');
+    }
+    return {
+      category: 'no_device_enumerated',
+      title: 'No USB PN532 Device Selected or Enumerated',
+      summary: msg || 'The browser or OS did not see an selected PN532 USB interface.',
+      hints,
+      suggestTransport: (!isWindows && webUsbSupported && transportMode === 'webserial') ? 'webusb' : '',
+    };
+  }
+
+  // 3. Port busy / permission denied / kernel driver claimed interface
+  if (
+    errName === 'NetworkError'
+    || errName === 'SecurityError'
+    || lower.includes('failed to open')
+    || lower.includes('access denied')
+    || lower.includes('permission denied')
+    || lower.includes('unable to claim interface')
+    || lower.includes('busy')
+  ) {
+    if (transportMode === 'webusb' && !isAndroid && lower.includes('claim interface')) {
+      return {
+        category: 'webusb_claimed_by_os',
+        title: 'USB Interface Claimed by OS Serial Driver',
+        summary: 'Your desktop OS kernel VCP driver (ch341 / cdc_acm / usbser) already owns this USB interface, blocking direct WebUSB claiming.',
+        hints: [
+          webSerialSupported
+            ? 'On desktop Chrome/Edge, switch transport to Web Serial (Direct USB) to use the OS COM / tty port directly.'
+            : 'Use the local Python Bridge on desktop, or unload the conflicting kernel module if testing raw WebUSB.',
+          isLinux && isCh340
+            ? 'On Ubuntu/Debian Linux, check whether brltty hijacked 1a86:7523: sudo systemctl mask --now brltty.path brltty.service'
+            : 'Close any other open serial monitor, Arduino IDE, Zaparoo, or background Field532 tab.',
+        ],
+        suggestTransport: webSerialSupported ? 'webserial' : '',
+      };
+    }
+
+    const hints = [];
+    if (isLinux) {
+      hints.push('Ubuntu/Debian brltty hijack: brltty udev rules frequently grab WCH CH340E (1a86:7523) readers as Braille displays. Fix with: sudo systemctl mask --now brltty.path brltty.service');
+      hints.push('Check serial permissions (sudo usermod -aG dialout $USER, then re-login) and stop Batocera simple_nfc or ModemManager if active.');
+    } else {
+      hints.push('Close any other app holding the COM/serial port (Arduino Serial Monitor, PuTTY, Zaparoo Core, Proxmark/libnfc CLI, or another browser window).');
+    }
+    return {
+      category: 'port_busy_or_permission',
+      title: 'USB Port Busy or Permission Blocked',
+      summary: msg || 'The serial or USB device could not be opened exclusively.',
+      hints,
+      suggestTransport: (transportMode === 'webserial' && isAndroid && webUsbSupported) ? 'webusb' : '',
+    };
+  }
+
+  // 4. Port opened, but PN532 did not return ACK / valid HSU response frame
+  if (lower.includes('timeout waiting for pn532') || lower.includes('nack') || lower.includes('response start code')) {
+    const hints = [];
+    if (isCh340) {
+      hints.push('Teyleten V2.0 USB-C PCB (CH340E 1a86:7523): On Linux, ensure brltty is disabled (it steals incoming ACK bytes from /dev/ttyUSB0), and connect directly rather than through an unpowered USB hub.');
+      hints.push('Red 2-Switch PN532 Breakout + External CH340G Dongle: Verify TXD and RXD are crossed (TXD -> RXD, RXD -> TXD) and both DIP switches are OFF [SEL0=L, SEL1=L] for HSU mode before power-up.');
+    } else if (isNulllab) {
+      hints.push('NULLLAB PN532 USB-C (CH343P 1a86:55d3): Verify onboard DIP switch SW1 has both switches OFF [0, 0] (HSU mode), then unplug and replug USB-C so the PN532 latches HSU on reset.');
+    } else {
+      hints.push('Verify the PN532 board is strapped for HSU / UART mode (I0=0, I1=0) prior to power-on — changing DIP switches without power-cycling does not switch the PN532 host bus.');
+      hints.push('If using a separate USB-TTL adapter, confirm TXD <-> RXD crossover and common GND.');
+    }
+    return {
+      category: 'no_pn532_ack',
+      title: 'USB Bridge Opened, but PN532 Did Not Respond on HSU',
+      summary: msg,
+      hints,
+      suggestTransport: '',
+    };
+  }
+
+  return {
+    category: 'generic_connection_error',
+    title: 'PN532 Connection Failed',
+    summary: msg || 'Unable to initialize PN532 connection.',
+    hints: [
+      'Unplug and replug the USB cable (confirming it is a data-capable cable) and click Connect again.',
+    ],
+    suggestTransport: '',
+  };
 }
