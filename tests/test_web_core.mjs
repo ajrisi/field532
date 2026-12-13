@@ -8415,18 +8415,23 @@ describe('Suite 46: Low-Latency Tag Detection, Retry Preservation, Fast Smartcar
     await drv.connect(t);
     await drv.ensurePassiveRetries(0x01, { quiet: true });
     const mgr = new TagManager(drv);
-    const tag = await mgr.readTag();
+    const progressEvents = [];
+    const tag = await mgr.readTag({ onProgress: (p) => progressEvents.push(p) });
     assert.equal(drv.passiveActivationRetries, 0x01, '_readMifareClassic must restore background 0x01 retry count');
     await drv.disconnect();
 
     assert.equal(tag.sectors.length, 16);
+    assert.ok(progressEvents.length >= 16, 'onProgress must report live sector-by-sector progress');
     assert.equal(tag.sectors[0].authed, true);
     assert.equal(tag.sectors[0].key_a, 'A0A1A2A3A4A5');
     assert.equal(authAttempts[0].blk, 0);
     assert.equal(authAttempts[0].type, 'A');
-    assert.equal(authAttempts[0].keyHex, 'A0A1A2A3A4A5', 'Sector 0 must try MAD Key A first without failing FFFFFFFFFFFF A+B first');
+    assert.equal(authAttempts[0].keyHex, 'FFFFFFFFFFFF', 'Sector 0 tries factory FFFFFFFFFFFF Key A first for zero-fail blank cards');
+    assert.equal(authAttempts[1].blk, 0);
+    assert.equal(authAttempts[1].type, 'A');
+    assert.equal(authAttempts[1].keyHex, 'A0A1A2A3A4A5', 'Sector 0 tries MAD Key A second without falling through to Key B');
     // Once cardOnCoil became false on Sector 1's first failed auth, _readMifareClassic must abort immediately!
-    assert.equal(authAttempts.length, 2, 'Card removal mid-read must abort immediately after 1 failed Sector 1 auth instead of hammering Sectors 2..15');
+    assert.equal(authAttempts.length, 3, 'Card removal mid-read must abort immediately after 1 failed Sector 1 auth instead of hammering Sectors 2..15');
   });
 
   it('piggybacks atomic flush onto PythonBridgeTransport /bridge/write and streams short PN532 frames in <15ms in pn532_bridge.py', async () => {

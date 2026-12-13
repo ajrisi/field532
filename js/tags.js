@@ -1065,7 +1065,7 @@ export class TagManager {
   async readTag({
     passwordHex = '', ulcKeyHex = '', ntag224KeyHex = '', customKeys = [],
     timeoutMs = 8000, resetRf = false, preselectedTargets = null, targetUidCompact = '',
-    probeThru = undefined, picopassKeyHex = '', onDetected = null,
+    probeThru = undefined, picopassKeyHex = '', onDetected = null, onProgress = null,
   } = {}) {
     const coldRfReset = async () => {
       try {
@@ -1270,7 +1270,7 @@ export class TagManager {
         } catch {}
       }
     } else if (result.protocol === 'ISO14443-A' && [0x08, 0x18, 0x09, 0x28, 0x88, 0x81].includes(sak)) {
-      await this._readMifareClassic(t.tg, uid, sak, result, customKeys);
+      await this._readMifareClassic(t.tg, uid, sak, result, customKeys, onProgress);
     } else if (result.protocol === 'Jewel/Topaz') {
       await this._readType1Jewel(t.tg, uid, result);
     } else if (result.protocol.startsWith('FeliCa')) {
@@ -1617,7 +1617,7 @@ export class TagManager {
     } catch {}
   }
 
-  async _readMifareClassic(tg, uid, sak, result, customKeys = []) {
+  async _readMifareClassic(tg, uid, sak, result, customKeys = [], onProgress = null) {
     result.family = 'mifare_classic';
     const is4k = sak === 0x18;
     const isMini = sak === 0x09;
@@ -1665,22 +1665,48 @@ export class TagManager {
       loweredRetries = true;
     } catch {}
 
+    const emitProgress = (sec, lastStatus = '') => {
+      if (typeof onProgress !== 'function') return;
+      let unlockedSectors = 0;
+      let lockedSectors = 0;
+      for (const s of result.sectors) {
+        if (s.authed) unlockedSectors++;
+        else lockedSectors++;
+      }
+      try {
+        onProgress({
+          phase: 'mifare_sector',
+          sector: sec,
+          totalSectors,
+          completedSectors: result.sectors.length,
+          unlockedSectors,
+          lockedSectors,
+          pct: Math.round((result.sectors.length / totalSectors) * 100),
+          lastStatus,
+        });
+      } catch {}
+    };
+
     try {
+      emitProgress(0, 'Probing Sector 0...');
       for (let sec = 0; sec < totalSectors; sec++) {
         if (cardLost) {
           result.sectors.push({ sector: sec, authed: false, key_a: '', key_type: 'A', blocks: [] });
+          emitProgress(sec, 'Card removed');
           continue;
         }
         const firstBlk = sec < 32 ? sec * 4 : 128 + (sec - 32) * 16;
         const blkCount = sec < 32 ? 4 : 16;
 
-        // Prioritize Bambu UID-derived key (Sector 0 or confirmed Bambu spool), MAD/NDEF keys, and matched keys
+        // Prioritize Bambu UID-derived key (confirmed Bambu spool), custom keys, factory FFFFFFFFFFFF on Sector 0
+        // (so blank factory cards unlock with zero failed auths), MAD/NDEF keys, and matched keys
         const bambuSecKey = bambuKeysA && sec < 16 ? bambuKeysA[sec] : null;
         const orderedKeys = [];
         const pushUnique = (k) => { if (k && !orderedKeys.includes(k)) orderedKeys.push(k); };
 
         if (bambuDetected && bambuSecKey) pushUnique(bambuSecKey);
         for (const k of cleanCustomKeys) pushUnique(k);
+        if (sec === 0 && seen.has('FFFFFFFFFFFF')) pushUnique('FFFFFFFFFFFF');
         if ((sec === 0 || sec === 16) && seen.has('A0A1A2A3A4A5')) pushUnique('A0A1A2A3A4A5');
         if (sec > 0 && madDetected && seen.has('D3F7D3F7D3F7')) pushUnique('D3F7D3F7D3F7');
         for (const k of matchedKeys) pushUnique(k);
@@ -1741,6 +1767,7 @@ export class TagManager {
           key_type: auth.keyType,
           blocks,
         });
+        emitProgress(sec, auth.authed ? `Sector ${sec} unlocked (${auth.keyType}:${auth.keyHex})` : `Sector ${sec} locked`);
       }
     } finally {
       if (loweredRetries) {

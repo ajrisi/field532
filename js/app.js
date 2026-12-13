@@ -1201,6 +1201,9 @@ window.pn532App = function () {
               this.multiTargets = coTargets;
             }
           },
+          onProgress: (prog) => {
+            if (this.detectingTag) this.detectingTag = { ...this.detectingTag, progress: prog };
+          },
         });
         const nextMulti = (tag.co_detected_targets && tag.co_detected_targets.length > 1) ? tag.co_detected_targets : [];
         this._activateReadTag(tag, { multiTargets: nextMulti });
@@ -1667,6 +1670,9 @@ window.pn532App = function () {
                       preselectedTargets: found,
                       onDetected: (det) => {
                         this.detectingTag = det;
+                      },
+                      onProgress: (prog) => {
+                        if (this.detectingTag) this.detectingTag = { ...this.detectingTag, progress: prog };
                       },
                     });
                     if (t) {
@@ -2708,6 +2714,12 @@ window.pn532App = function () {
           timeoutMs: 4000,
           resetRf: true,
           targetUidCompact: mt.uid_compact,
+          onDetected: (det) => {
+            this.detectingTag = det;
+          },
+          onProgress: (prog) => {
+            if (this.detectingTag) this.detectingTag = { ...this.detectingTag, progress: prog };
+          },
         });
         const nextMulti = (tag.co_detected_targets && tag.co_detected_targets.length > 1)
           ? tag.co_detected_targets
@@ -2718,6 +2730,7 @@ window.pn532App = function () {
         this.notify(`Viewing ${tag.chip} (UID ${tag.uid}${propNote}${decNote})`);
       } catch (e) { this.notify(e.message, 'err'); }
       finally {
+        this.detectingTag = null;
         if (this._autoReadActive && this.connected) {
           await driver.setMaxRetries(0x20, 0x01, 0x03).catch(() => {});
         }
