@@ -134,8 +134,8 @@
         </div>
       </h3>
 
-      <div class="kv" x-show="detectingTag" style="display:none;margin-bottom:12px;border-left:3px solid var(--accent)" title="Live target activation state: UID and modulation have been captured by InListPassiveTarget while full memory and applet contents are being read.">
-        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+      <div class="kv" x-show="detectingTag" style="display:none;margin-bottom:12px;border-left:3px solid var(--accent);overflow:hidden" title="Live target activation state: UID and modulation have been captured by InListPassiveTarget while full memory and applet contents are being read.">
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;min-width:0">
           <div>
             <b style="color:var(--accent)">Tag Detected - Reading Memory...</b>
             <span class="mono" style="margin-left:8px" x-text="detectingTag ? ('UID: ' + (detectingTag.uid || '-')) : ''"></span>
@@ -145,13 +145,13 @@
             <span class="pill pill-amber" x-show="detectingTag && detectingTag.multi_count > 1" x-text="detectingTag ? (detectingTag.multi_count + ' targets on coil') : ''" title="Multiple passive targets responded during RF anti-collision."></span>
           </div>
         </div>
-        <div x-show="detectingTag && detectingTag.progress" style="margin-top:8px">
-          <div class="row" style="justify-content:space-between;font-size:11.5px;margin-bottom:4px;gap:8px;flex-wrap:wrap">
+        <div x-show="detectingTag && detectingTag.progress" style="margin-top:8px;overflow:hidden">
+          <div class="row" style="justify-content:space-between;font-size:11.5px;margin-bottom:4px;gap:8px;flex-wrap:wrap;min-width:0">
             <span class="mono" x-text="detectingTag && detectingTag.progress ? ('Sector ' + detectingTag.progress.completedSectors + '/' + detectingTag.progress.totalSectors + ' · ' + detectingTag.progress.unlockedSectors + ' unlocked · ' + detectingTag.progress.lockedSectors + ' locked') : ''"></span>
-            <span class="muted mono" x-text="detectingTag && detectingTag.progress ? (detectingTag.progress.lastStatus || '') : ''"></span>
+            <span class="muted mono" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" x-text="detectingTag && detectingTag.progress ? (detectingTag.progress.lastStatus || '') : ''"></span>
           </div>
           <div style="height:4px;background:var(--border);border-radius:2px;overflow:hidden">
-            <div style="height:100%;background:var(--accent);transition:width 0.12s ease" :style="{ width: (detectingTag && detectingTag.progress ? detectingTag.progress.pct : 0) + '%' }"></div>
+            <div style="height:100%;width:100%;background:var(--accent);transform-origin:left center;transition:transform 0.12s ease" :style="{ transform: 'scaleX(' + ((detectingTag && detectingTag.progress ? detectingTag.progress.pct : 0) / 100) + ')' }"></div>
           </div>
         </div>
       </div>
@@ -976,7 +976,7 @@
       <div class="mem-split">
         <!-- Left: Pages, Sectors, or Structured Type 4 / Type 3 Files & Blocks -->
         <div>
-          <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.pages.length">
+          <div style="max-height:690px;overflow-y:auto" x-show="lastTag && lastTag.pages.length">
             <table class="mem-table">
               <thead>
                 <tr>
@@ -993,7 +993,21 @@
                     <td @click="inspectType2(p.page, null, true)" style="cursor:pointer" :title="pageRowTitle(p)" x-text="String(p.page).padStart(3,'0') + ' (0x' + p.page.toString(16).toUpperCase().padStart(2,'0') + ')'"></td>
                     <td>
                       <template x-if="editPageNum === p.page">
-                        <input type="text" x-model="editPageHex" class="mono" :style="lastTag && lastTag.family === 'picopass' ? 'width:185px;padding:2px 6px' : 'width:125px;padding:2px 6px'" :title="inlineEditTooltip(lastTag, p)">
+                        <div class="byte-edit-grid" :title="inlineEditTooltip(lastTag, p)">
+                          <template x-for="(bHex, bi) in editByteCells" :key="bi">
+                            <input type="text" maxlength="2" class="byte-edit-pill"
+                                   :class="byteCellClass(bi)"
+                                   :value="bHex"
+                                   :title="'Page ' + p.page + ' Byte +' + bi + ' (type 2 hex chars, arrow keys to move, paste hex to fill)'"
+                                   @focus="inspectType2(p.page, bi); $event.target.select()"
+                                   @mouseenter.stop="inspectType2(p.page, bi)"
+                                   @input="onByteCellInput(bi, $event, 'editPageHex')"
+                                   @keydown="onByteCellKeydown(bi, $event)"
+                                   @keydown.enter.prevent="savePageEdit(p.page)"
+                                   @keydown.escape.prevent="editPageNum = null"
+                                   @paste="onByteCellPaste(bi, $event, 'editPageHex')">
+                          </template>
+                        </div>
                       </template>
                       <template x-if="editPageNum !== p.page">
                         <span>
@@ -1009,11 +1023,11 @@
                         </span>
                       </template>
                     </td>
-                    <td x-text="p.ascii"></td>
+                    <td x-text="editPageNum === p.page ? editByteAsciiPreview() : p.ascii"></td>
                     <td x-text="type2PageRole(p)" :title="'Memory role for Page ' + p.page + ': ' + type2PageRole(p)"></td>
                     <td>
                       <template x-if="canInlineEditPage(lastTag, p) && editPageNum !== p.page">
-                        <button class="btn-sm" @click="editPageNum = p.page; editPageHex = p.hex" :disabled="!connected || multiTargets.length > 1" :title="inlineEditTooltip(lastTag, p)">Edit</button>
+                        <button class="btn-sm" @click="editMifareBlock = null; editFelicaBlock = null; editPageNum = p.page; editPageHex = startByteEdit(p.hex)" :disabled="!connected || multiTargets.length > 1" :title="inlineEditTooltip(lastTag, p)">Edit</button>
                       </template>
                       <template x-if="editPageNum === p.page">
                         <span class="row">
@@ -1028,7 +1042,7 @@
             </table>
           </div>
 
-          <div style="max-height:460px;overflow-y:auto" x-show="lastTag && lastTag.sectors.length">
+          <div style="max-height:690px;overflow-y:auto" x-show="lastTag && lastTag.sectors.length">
             <template x-for="s in (lastTag ? lastTag.sectors : [])" :key="s.sector">
               <div style="margin-bottom:10px">
                 <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;font-weight:700;font-size:12px;margin-bottom:4px">
@@ -1047,16 +1061,48 @@
                         <span class="pill pill-purple" style="font-size:10px;padding:1px 5px" x-show="b.value_block" title="MIFARE Classic signed 32-bit Value Block with redundant inverted copy and backup address." x-text="b.value_block ? ('=' + b.value_block.value) : ''"></span>
                       </td>
                       <td>
-                        <template x-for="(bHex, bi) in hexBytes(b.hex)" :key="bi">
-                          <span class="byte-pill"
-                                :class="inspectPinned && inspectActiveKey === ('m:' + b.block + ':' + bi) ? 'byte-pill-pinned' : ''"
-                                :title="'Sector ' + s.sector + ' Block ' + b.block + ' Byte +' + bi + ' (card byte 0x' + (b.block * 16 + bi).toString(16).toUpperCase().padStart(3, '0') + ') = 0x' + bHex + ' (click to pin)'"
-                                @mouseenter.stop="inspectMifare(s.sector, b.block, bi)"
-                                @click.stop="inspectMifare(s.sector, b.block, bi, true)"
-                                x-text="bHex"></span>
+                        <template x-if="editMifareBlock === b.block">
+                          <div class="byte-edit-grid-8" :title="mifareInlineEditTooltip(s, b)">
+                            <template x-for="(bHex, bi) in editByteCells" :key="bi">
+                              <input type="text" maxlength="2" class="byte-edit-pill"
+                                     :class="byteCellClass(bi)"
+                                     :value="bHex"
+                                     :title="'Sector ' + s.sector + ' Block ' + b.block + ' Byte +' + bi + ' (type 2 hex chars, arrow keys to move, paste hex to fill)'"
+                                     @focus="inspectMifare(s.sector, b.block, bi); $event.target.select()"
+                                     @mouseenter.stop="inspectMifare(s.sector, b.block, bi)"
+                                     @input="onByteCellInput(bi, $event, 'editMifareHex')"
+                                     @keydown="onByteCellKeydown(bi, $event)"
+                                     @keydown.enter.prevent="saveMifareBlockEdit(s, b)"
+                                     @keydown.escape.prevent="editMifareBlock = null"
+                                     @paste="onByteCellPaste(bi, $event, 'editMifareHex')">
+                            </template>
+                          </div>
+                        </template>
+                        <template x-if="editMifareBlock !== b.block">
+                          <div class="byte-grid-8">
+                            <template x-for="(bHex, bi) in hexBytes(b.hex)" :key="bi">
+                              <span class="byte-pill"
+                                    :class="inspectPinned && inspectActiveKey === ('m:' + b.block + ':' + bi) ? 'byte-pill-pinned' : ''"
+                                    :title="'Sector ' + s.sector + ' Block ' + b.block + ' Byte +' + bi + ' (card byte 0x' + (b.block * 16 + bi).toString(16).toUpperCase().padStart(3, '0') + ') = 0x' + bHex + ' (click to pin)'"
+                                    @mouseenter.stop="inspectMifare(s.sector, b.block, bi)"
+                                    @click.stop="inspectMifare(s.sector, b.block, bi, true)"
+                                    x-text="bHex"></span>
+                            </template>
+                          </div>
                         </template>
                       </td>
-                      <td x-text="b.ascii"></td>
+                      <td x-text="editMifareBlock === b.block ? editByteAsciiPreview() : b.ascii"></td>
+                      <td style="width:110px;text-align:right">
+                        <template x-if="canInlineEditMifareBlock(s, b) && editMifareBlock !== b.block">
+                          <button class="btn-sm" @click="editPageNum = null; editFelicaBlock = null; editMifareBlock = b.block; editMifareHex = startByteEdit(b.hex)" :disabled="!connected || multiTargets.length > 1" :title="mifareInlineEditTooltip(s, b)">Edit</button>
+                        </template>
+                        <template x-if="editMifareBlock === b.block">
+                          <span class="row" style="gap:4px;justify-content:flex-end">
+                            <button class="btn-sm btn-primary" @click="saveMifareBlockEdit(s, b)" :disabled="!connected || busy" title="Write these 16 bytes to this MIFARE Classic block.">Save</button>
+                            <button class="btn-sm" @click="editMifareBlock = null" title="Cancel block edit.">Cancel</button>
+                          </span>
+                        </template>
+                      </td>
                     </tr>
                   </template>
                 </table>
@@ -1065,7 +1111,7 @@
           </div>
 
           <!-- Type 4 (ISO 14443-4 / DESFire / NTAG 424 DNA SDM) & Type 3 (FeliCa) Structured File & Block Explorer -->
-          <div style="max-height:500px;overflow-y:auto" x-show="lastTag && !lastTag.pages.length && !lastTag.sectors.length && structuredMemorySections(lastTag).length">
+          <div style="max-height:750px;overflow-y:auto" x-show="lastTag && !lastTag.pages.length && !lastTag.sectors.length && structuredMemorySections(lastTag).length">
             <template x-for="sec in structuredMemorySections(lastTag)" :key="sec.id">
               <div style="margin-bottom:12px">
                 <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:4px">
@@ -1085,6 +1131,7 @@
                       <th title="Hover any byte to decode its protocol/NDEF/SDM bitfield; click to pin.">Bytes (16B / Row)</th>
                       <th title="Printable 7-bit ASCII characters for this row.">ASCII</th>
                       <th title="Decoded file, block, or NTAG 424 DNA SDM dynamic mirror role.">Role</th>
+                      <th style="width:110px" x-show="sec.id === 't3_ndef'" title="Inline 16-byte block write for Type 3 FeliCa NDEF user blocks (0x01-0x0D).">Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1092,17 +1139,49 @@
                       <tr :class="row.rowClass" @mouseenter="inspectStructuredMemory(sec.id, row.rowIdx, null)">
                         <td style="cursor:pointer;white-space:nowrap" @click="inspectStructuredMemory(sec.id, row.rowIdx, null, true)" :title="'Click to pin ' + sec.title + ' row ' + row.label + ' in the Inspector.'" x-text="row.label"></td>
                         <td>
-                          <template x-for="(bItem, bi) in row.bytes" :key="bi">
-                            <span class="byte-pill"
-                                  :class="(bItem.cssClass ? (bItem.cssClass + ' ') : '') + (inspectPinned && inspectActiveKey === ('s:' + sec.id + ':' + row.rowIdx + ':' + bi) ? 'byte-pill-pinned' : '')"
-                                  :title="bItem.tip + ' (click to pin)'"
-                                  @mouseenter.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi)"
-                                  @click.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi, true)"
-                                  x-text="bItem.hex"></span>
+                          <template x-if="sec.id === 't3_ndef' && editFelicaBlock === row.blockNum">
+                            <div class="byte-edit-grid-8" :title="felicaInlineEditTooltip(row)">
+                              <template x-for="(bHex, bi) in editByteCells" :key="bi">
+                                <input type="text" maxlength="2" class="byte-edit-pill"
+                                       :class="byteCellClass(bi)"
+                                       :value="bHex"
+                                       :title="'FeliCa Block ' + row.blockNum + ' Byte +' + bi + ' (type 2 hex chars, arrow keys to move, paste hex to fill)'"
+                                       @focus="inspectStructuredMemory(sec.id, row.rowIdx, bi); $event.target.select()"
+                                       @mouseenter.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi)"
+                                       @input="onByteCellInput(bi, $event, 'editFelicaHex')"
+                                       @keydown="onByteCellKeydown(bi, $event)"
+                                       @keydown.enter.prevent="saveFelicaBlockEdit(sec, row)"
+                                       @keydown.escape.prevent="editFelicaBlock = null"
+                                       @paste="onByteCellPaste(bi, $event, 'editFelicaHex')">
+                              </template>
+                            </div>
+                          </template>
+                          <template x-if="!(sec.id === 't3_ndef' && editFelicaBlock === row.blockNum)">
+                            <div class="byte-grid-8">
+                              <template x-for="(bItem, bi) in row.bytes" :key="bi">
+                                <span class="byte-pill"
+                                      :class="(bItem.cssClass ? (bItem.cssClass + ' ') : '') + (inspectPinned && inspectActiveKey === ('s:' + sec.id + ':' + row.rowIdx + ':' + bi) ? 'byte-pill-pinned' : '')"
+                                      :title="bItem.tip + ' (click to pin)'"
+                                      @mouseenter.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi)"
+                                      @click.stop="inspectStructuredMemory(sec.id, row.rowIdx, bi, true)"
+                                      x-text="bItem.hex"></span>
+                              </template>
+                            </div>
                           </template>
                         </td>
-                        <td x-text="row.ascii"></td>
+                        <td x-text="(sec.id === 't3_ndef' && editFelicaBlock === row.blockNum) ? editByteAsciiPreview() : row.ascii"></td>
                         <td style="white-space:nowrap;font-size:11px" :title="row.roleTip" x-text="row.role"></td>
+                        <td style="width:110px;text-align:right" x-show="sec.id === 't3_ndef'">
+                          <template x-if="canInlineEditStructuredRow(sec, row) && editFelicaBlock !== row.blockNum">
+                            <button class="btn-sm" @click="editPageNum = null; editMifareBlock = null; editFelicaBlock = row.blockNum; editFelicaHex = startByteEdit(row.bytes.map(x => x.hex).join(' '))" :disabled="!connected || multiTargets.length > 1" :title="felicaInlineEditTooltip(row)">Edit</button>
+                          </template>
+                          <template x-if="editFelicaBlock === row.blockNum">
+                            <span class="row" style="gap:4px;justify-content:flex-end">
+                              <button class="btn-sm btn-primary" @click="saveFelicaBlockEdit(sec, row)" :disabled="!connected || busy" title="Write these 16 bytes to this FeliCa block.">Save</button>
+                              <button class="btn-sm" @click="editFelicaBlock = null" title="Cancel block edit.">Cancel</button>
+                            </span>
+                          </template>
+                        </td>
                       </tr>
                     </template>
                   </tbody>
@@ -1920,61 +1999,59 @@
         <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--red);font-size:12px">
           <b>Tag Damage Warning:</b> Writing Block 0 to an OTP FUID card or an incompatible card, or writing corrupt access bits to a sector trailer, can <b>permanently brick the card</b>. BCC is auto-calculated for Block 0.
         </div>
-        <div class="grid2" style="gap:10px">
-          <div class="field">
-            <label class="tip-label" title="Gen2 (CUID) uses standard MIFARE Auth + Write to Block 0; Gen1a uses 7-bit 0x40 + 0x43 CIU backdoor; Gen3 writes Block 0 via unauthenticated ISO14443-A APDU 90 F0 CC CC 10; Gen4 GTU / Ultimate Magic uses password-authenticated CF <pwd4> commands (supports 4B & 7B UIDs).">Magic Card Type</label>
-            <select x-model="magicForm.mode" title="Select Magic Card generation: Gen2 CUID, Gen1a 7-bit CIU Backdoor, Gen3 APDU (90 F0 CC CC 10), or Gen4 GTU / Ultimate Magic (CF <pwd4>).">
-              <option value="gen2">Gen2 (CUID) - Standard Key A Auth + Block 0 Write</option>
-              <option value="gen1a">Gen1a (Backdoor) - 7-bit 0x40 + 0x43 CIU Unlock</option>
-              <option value="gen3">Gen3 (APDU) - Direct 90 F0 CC CC 10 Block 0 Write</option>
-              <option value="gen4">Gen4 GTU / Ultimate - Password CF &lt;pwd4&gt; (4B / 7B UID)</option>
-            </select>
-          </div>
-          <div class="field">
+        <div class="field" style="margin-bottom:10px">
+          <label class="tip-label" title="Gen2 (CUID) uses standard MIFARE Auth + Write to Block 0; Gen1a uses 7-bit 0x40 + 0x43 CIU backdoor; Gen3 writes Block 0 via unauthenticated ISO14443-A APDU 90 F0 CC CC 10; Gen4 GTU / Ultimate Magic uses password-authenticated CF <pwd4> commands (supports 4B & 7B UIDs).">Magic Card Type</label>
+          <select x-model="magicForm.mode" style="width:100%" title="Select Magic Card generation: Gen2 CUID, Gen1a 7-bit CIU Backdoor, Gen3 APDU (90 F0 CC CC 10), or Gen4 GTU / Ultimate Magic (CF <pwd4>).">
+            <option value="gen2">Gen2 (CUID) - Standard Key A Auth + Block 0 Write</option>
+            <option value="gen1a">Gen1a (Backdoor) - 7-bit 0x40 + 0x43 CIU Unlock</option>
+            <option value="gen3">Gen3 (APDU) - Direct 90 F0 CC CC 10 Block 0 Write</option>
+            <option value="gen4">Gen4 GTU / Ultimate - Password CF &lt;pwd4&gt; (4B / 7B UID)</option>
+          </select>
+        </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px;align-items:flex-end">
+          <div class="field" style="flex:2;min-width:240px;margin:0">
             <label class="tip-label" title="New 4-byte UID (8 hex chars, auto-BCC) for Gen1a/Gen2/Gen3/Gen4, or 7-byte UID (14 hex chars) on Gen4 GTU.">New UID (8 hex for 4B, or 14 hex on Gen4 7B)</label>
             <input type="text" x-model="magicForm.uidHex" class="mono" placeholder="01020304" title="Enter 8 hex chars for a 4-byte UID (BCC auto-computed) or 14 hex chars for a 7-byte Gen4 GTU UID.">
           </div>
-          <div class="row" style="gap:10px">
-            <div class="field" style="flex:1">
-              <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K, 09 = Mini.">SAK (2 hex)</label>
-              <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08" title="1-byte SAK in hex (08 = Classic 1K, 18 = Classic 4K, 09 = Classic Mini).">
-            </div>
-            <div class="field" style="flex:1">
-              <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = 4B 1K, 4400 = 7B Double-UID, 0200 = 4K.">ATQA (4 hex)</label>
-              <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400" title="2-byte ATQA in hex as stored in Block 0 bytes 6..7 (0400 = 4B 1K, 4400 = 7B UID, 0200 = 4K).">
-            </div>
+          <div class="field" style="width:120px;margin:0">
+            <label class="tip-label" title="Select Acknowledge byte (1 byte / 2 hex chars). 08 = MIFARE Classic 1K, 18 = MIFARE Classic 4K, 09 = Mini.">SAK (2 hex)</label>
+            <input type="text" x-model="magicForm.sakHex" class="mono" placeholder="08" title="1-byte SAK in hex (08 = Classic 1K, 18 = Classic 4K, 09 = Classic Mini).">
           </div>
-          <div class="row" style="gap:8px" x-show="magicForm.mode === 'gen2' || magicForm.mode === 'gen3'">
-            <div class="field" style="flex:1">
-              <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 CUID (and data sectors on Gen3). Factory default is FFFFFFFFFFFF.">Sector Key A (12 hex)</label>
-              <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte (12 hex char) Sector Key A currently on the target Gen2/Gen3 card.">
-            </div>
-            <div class="field" style="flex:1" x-show="magicForm.mode === 'gen2'">
-              <label class="tip-label" title="Optional 6-byte Sector 0 Key B (12 hex chars) for cloned Gen2 CUID cards whose Sector 0 access bits (e.g. 878787 / Bambu) restrict Block 0 writes to Key B.">Key B Fallback (12 hex, opt.)</label>
-              <input type="text" x-model="magicForm.keyBHex" class="mono" placeholder="Auto / same as Key A" title="Optional 6-byte Sector 0 Key B (12 hex chars) tried automatically when Key A cannot write Block 0.">
-            </div>
-            <div class="field" style="width:118px" x-show="magicForm.mode === 'gen2'">
-              <label class="tip-label" title="Auto tries Key A first, then re-selects and tries Key B (plus loaded dump &amp; factory keys) so Key-B-only CUID tags write cleanly.">Auth Key</label>
-              <select x-model="magicForm.keyType" title="Choose automatic Key A -> Key B fallback, Key A only, or Key B only for Gen2 CUID Block 0 writes.">
-                <option value="auto">Auto (A -&gt; B)</option>
-                <option value="A">Key A Only</option>
-                <option value="B">Key B Only</option>
-              </select>
-            </div>
+          <div class="field" style="width:130px;margin:0">
+            <label class="tip-label" title="Answer To Request Type A (2 bytes / 4 hex chars). 0400 = 4B 1K, 4400 = 7B Double-UID, 0200 = 4K.">ATQA (4 hex)</label>
+            <input type="text" x-model="magicForm.atqaHex" class="mono" placeholder="0400" title="2-byte ATQA in hex as stored in Block 0 bytes 6..7 (0400 = 4B 1K, 4400 = 7B UID, 0200 = 4K).">
           </div>
-          <div class="row" style="gap:8px" x-show="magicForm.mode === 'gen4'">
-            <div class="field" style="flex:1">
-              <label class="tip-label" title="4-byte (8 hex char) Gen4 GTU configuration & direct-access password (factory default 00000000). Sent in CF <pwd4> <cmd> frames.">Gen4 Password (8 hex)</label>
-              <input type="text" x-model="magicForm.gen4PasswordHex" class="mono" placeholder="00000000" title="4-byte (8 hex char) Gen4 GTU password used in CF <pwd4> commands.">
-            </div>
-            <div class="field" style="width:92px">
-              <label class="tip-label" title="Configure Gen4 GTU anti-collision UID length via CF <pwd4> 6A (00 = 4B Single, 01 = 7B Double).">UID Size</label>
-              <select x-model.number="magicForm.gen4UidLen" title="Select 4-Byte single-size UID or 7-Byte double-size UID for Gen4 GTU anti-collision."><option :value="4">4-Byte</option><option :value="7">7-Byte</option></select>
-            </div>
-            <div class="field" style="width:118px">
-              <label class="tip-label" title="Configure Gen4 GTU Shadow / Pre-Read mode via CF <pwd4> FE (0 = Normal R/W, 1 = High-Speed Shadow, 2 = Single-Use Restore).">Shadow Mode</label>
-              <select x-model.number="magicForm.gen4ShadowMode" title="Select Gen4 GTU Shadow Mode (0 = Normal R/W, 1 = High-Speed Shadow, 2 = Single-Use Restore)."><option :value="0">0 Normal</option><option :value="1">1 Shadow</option><option :value="2">2 Restore</option></select>
-            </div>
+        </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px;align-items:flex-end" x-show="magicForm.mode === 'gen2' || magicForm.mode === 'gen3'">
+          <div class="field" style="flex:1;min-width:200px;margin:0">
+            <label class="tip-label" title="6-byte Sector 0 Key A (12 hex chars) used to authenticate Block 0 on Gen2 CUID (and data sectors on Gen3). Factory default is FFFFFFFFFFFF.">Sector Key A (12 hex)</label>
+            <input type="text" x-model="magicForm.keyHex" class="mono" placeholder="FFFFFFFFFFFF" title="6-byte (12 hex char) Sector Key A currently on the target Gen2/Gen3 card.">
+          </div>
+          <div class="field" style="flex:1;min-width:200px;margin:0" x-show="magicForm.mode === 'gen2'">
+            <label class="tip-label" title="Optional 6-byte Sector 0 Key B (12 hex chars) for cloned Gen2 CUID cards whose Sector 0 access bits (e.g. 878787 / Bambu) restrict Block 0 writes to Key B.">Key B Fallback (12 hex, opt.)</label>
+            <input type="text" x-model="magicForm.keyBHex" class="mono" placeholder="Auto / same as Key A" title="Optional 6-byte Sector 0 Key B (12 hex chars) tried automatically when Key A cannot write Block 0.">
+          </div>
+          <div class="field" style="width:135px;margin:0" x-show="magicForm.mode === 'gen2'">
+            <label class="tip-label" title="Auto tries Key A first, then re-selects and tries Key B (plus loaded dump &amp; factory keys) so Key-B-only CUID tags write cleanly.">Auth Key</label>
+            <select x-model="magicForm.keyType" title="Choose automatic Key A -> Key B fallback, Key A only, or Key B only for Gen2 CUID Block 0 writes.">
+              <option value="auto">Auto (A -&gt; B)</option>
+              <option value="A">Key A Only</option>
+              <option value="B">Key B Only</option>
+            </select>
+          </div>
+        </div>
+        <div class="row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px;align-items:flex-end" x-show="magicForm.mode === 'gen4'">
+          <div class="field" style="flex:1;min-width:220px;margin:0">
+            <label class="tip-label" title="4-byte (8 hex char) Gen4 GTU configuration & direct-access password (factory default 00000000). Sent in CF <pwd4> <cmd> frames.">Gen4 Password (8 hex)</label>
+            <input type="text" x-model="magicForm.gen4PasswordHex" class="mono" placeholder="00000000" title="4-byte (8 hex char) Gen4 GTU password used in CF <pwd4> commands.">
+          </div>
+          <div class="field" style="width:120px;margin:0">
+            <label class="tip-label" title="Configure Gen4 GTU anti-collision UID length via CF <pwd4> 6A (00 = 4B Single, 01 = 7B Double).">UID Size</label>
+            <select x-model.number="magicForm.gen4UidLen" title="Select 4-Byte single-size UID or 7-Byte double-size UID for Gen4 GTU anti-collision."><option :value="4">4-Byte</option><option :value="7">7-Byte</option></select>
+          </div>
+          <div class="field" style="width:140px;margin:0">
+            <label class="tip-label" title="Configure Gen4 GTU Shadow / Pre-Read mode via CF <pwd4> FE (0 = Normal R/W, 1 = High-Speed Shadow, 2 = Single-Use Restore).">Shadow Mode</label>
+            <select x-model.number="magicForm.gen4ShadowMode" title="Select Gen4 GTU Shadow Mode (0 = Normal R/W, 1 = High-Speed Shadow, 2 = Single-Use Restore)."><option :value="0">0 Normal</option><option :value="1">1 Shadow</option><option :value="2">2 Restore</option></select>
           </div>
         </div>
         <div class="row" style="margin-top:8px;margin-bottom:10px;flex-wrap:wrap;gap:6px">

@@ -440,6 +440,7 @@ export async function scanRawIso14443aAnticollision(drv, { keepSelected = false 
     if (typeof drv.setRfField === "function") await drv.setRfField(false).catch(() => {});
     await sleep(12);
     await drv.setRfField(true);
+    await sleep(8);
 
     await drv.writeRegister([
       [CIU_TX_MODE, origTx & 0x7F],
@@ -1473,10 +1474,32 @@ export async function auditMifareClassicPrng(drv, { samples = 8, block = 0 } = {
   const nonces = [];
   let uidHex = '';
   for (let i = 0; i < count; i++) {
-    const scan = await scanRawIso14443aAnticollision(drv, { keepSelected: true });
+    let selectedUid = null;
+    let restore = null;
+    let savedTx = 0x80;
+    let savedRx = 0x80;
     try {
-      if (!scan.present) break;
-      if (!uidHex && scan.uid) uidHex = fmtHexCompact(scan.uid);
+      // Standard InListPassiveTarget initializes PN532 ISO 14443-A 106 kbps CIU registers and selects the card cleanly
+      const targets = await drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), 400, {
+        quietEmpty: true,
+        quietTimeout: true,
+      }).catch(() => []);
+      if (targets.length && targets[0].uid) {
+        selectedUid = targets[0].uid;
+        const regs = await drv.readRegister([CIU_TX_MODE, CIU_RX_MODE]).catch(() => ({}));
+        savedTx = regs[CIU_TX_MODE] ?? 0x80;
+        savedRx = regs[CIU_RX_MODE] ?? 0x80;
+        restore = async () => {
+          await drv.writeRegister([[CIU_TX_MODE, savedTx], [CIU_RX_MODE, savedRx]]).catch(() => {});
+        };
+      } else {
+        // Fallback for Bad-BCC or raw-only targets
+        const scan = await scanRawIso14443aAnticollision(drv, { keepSelected: true });
+        if (!scan.present) break;
+        selectedUid = scan.uid || null;
+        restore = scan.restore || null;
+      }
+      if (!uidHex && selectedUid) uidHex = fmtHexCompact(selectedUid);
       // Program TxCRC=ON (0x80), RxCRC=OFF (0x00) to capture raw 4-byte plaintext tag nonce nt
       await drv.writeRegister([[CIU_TX_MODE, 0x80], [CIU_RX_MODE, 0x00]]);
       const authReq = new Uint8Array([0x60, blk]);
@@ -1485,12 +1508,12 @@ export async function auditMifareClassicPrng(drv, { samples = 8, block = 0 } = {
         nonces.push(fmtHexCompact(r.data.slice(0, 4)));
       }
     } finally {
-      if (scan.restore) await scan.restore();
+      if (restore) await restore();
     }
-    await drv.setRfField(false).catch(() => {});
-    await sleep(6);
-    await drv.setRfField(true).catch(() => {});
-    await sleep(6);
+    await drv.setRfField(false, false, { quiet: true }).catch(() => {});
+    await sleep(10);
+    await drv.setRfField(true, false, { quiet: true }).catch(() => {});
+    await sleep(10);
   }
   const report = classifyMifareNonces(nonces);
   drv.log.add(`MIFARE Classic PRNG Audit (${uidHex || 'no tag'}): ${report.label}`, { level: 'tag', category: 'lab' });

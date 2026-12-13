@@ -15,7 +15,7 @@ import {
   TagManager, exportTagJson, importTagJson, exportRawBinary, importRawBinary,
   canExportFlipperNfc, exportFlipperNfc, importFlipperNfc, importMctOrEml, importPicopass, exportPicopass,
   importProxmarkTrace, importDesfireDfc, parseFlipperAuxiliaryResource, buildSnepTagObject,
-  diffTags, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot,
+  diffTags, decodeValueBlock, detectAmiiboKeyFile, detectMultiTagBundle, summarizeMultiTagBundle, importBundleSlot,
 } from './tags.js';
 import { formatAimeAccessCode } from './gaming_forensics.js';
 import { createKeyVault, KEY_VAULT_STORAGE_KEY } from './key_vault.js';
@@ -168,6 +168,12 @@ window.pn532App = function () {
     _structuredCacheSections: [],
     editPageNum: null,
     editPageHex: '',
+    editMifareBlock: null,
+    editMifareHex: '',
+    editFelicaBlock: null,
+    editFelicaHex: '',
+    editByteCells: [],
+    editByteOrig: [],
 
     // Write tab
     writeRecords: [],
@@ -1131,6 +1137,8 @@ window.pn532App = function () {
       if (tag && tag.tamper_status) this.tamperResult = tag.tamper_status;
       this.expandedRecords = {};
       this.editPageNum = null;
+      this.editMifareBlock = null;
+      this.editFelicaBlock = null;
       this.editPageHex = '';
       this.tagDiff = null;
       this.rfTraceFilter = '';
@@ -1171,6 +1179,8 @@ window.pn532App = function () {
       this.readStegoPass = '';
       this.expandedRecords = {};
       this.editPageNum = null;
+      this.editMifareBlock = null;
+      this.editFelicaBlock = null;
       this.editPageHex = '';
       if (!this.keyScanRunning) {
         this.keyScanProgress = null;
@@ -1437,6 +1447,8 @@ window.pn532App = function () {
     toggleMemViewPlaintext() {
       this.memViewPlaintext = !this.memViewPlaintext;
       this.editPageNum = null;
+      this.editMifareBlock = null;
+      this.editFelicaBlock = null;
       if (this.lastTag && this.lastTag.pages && this.lastTag.pages.length) {
         const pg = typeof this._lastInspectedPage === 'number'
           ? this._lastInspectedPage
@@ -1524,6 +1536,7 @@ window.pn532App = function () {
       if (!tag || !p || this.memViewPlaintext || p.region !== 'user') return false;
       const fam = String(tag.family || '');
       if (fam === 'type2') return p.page >= 4;
+      if (fam === 'type1') return p.page >= 4 && p.page <= 29;
       if (fam === 'st25tb') return p.page >= 7 && p.page < 255;
       if (fam === 'sr176') return p.page >= 4 && p.page <= 14;
       if (fam === 'cts') return p.page >= 2;
@@ -1537,8 +1550,142 @@ window.pn532App = function () {
         return 'Direct block/page writes are disabled while 2+ tags are co-detected on the reader coil to prevent writing to the wrong target.';
       }
       const fam = String(tag?.family || 'type2');
-      const widthMap = { sr176: '2-byte SR176 block', picopass: '8-byte PicoPass block', st25tb: '4-byte ST25TB EEPROM block', cts: '4-byte ASK CTS word-pair', cryptorf: '4-byte CryptoRF user zone row' };
+      const widthMap = { type1: '4-byte Type 1 (Topaz/Jewel) user row', sr176: '2-byte SR176 block', picopass: '8-byte PicoPass block', st25tb: '4-byte ST25TB EEPROM block', cts: '4-byte ASK CTS word-pair', cryptorf: '4-byte CryptoRF user zone row' };
       return `Edit and write this ${widthMap[fam] || '4-byte user-memory page'} directly to the tag over PN532 with readback verification.`;
+    },
+
+    canInlineEditMifareBlock(s, b) {
+      return Boolean(s && s.authed && b && b.block > 0 && !b.is_trailer);
+    },
+
+    mifareInlineEditTooltip(s, b) {
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        return 'Direct block writes are disabled while 2+ tags are co-detected on the reader coil to prevent writing to the wrong target.';
+      }
+      return `Edit and write 16-byte MIFARE Classic Block ${b ? b.block : ''} (Sector ${s ? s.sector : ''}) directly using discovered Key ${s && s.key_type ? s.key_type : 'A'} (${s && s.key_a ? s.key_a : 'FFFFFFFFFFFF'}). Block 0 and Sector Trailers remain guarded in Clone & Tools.`;
+    },
+
+    async saveMifareBlockEdit(s, b) {
+      if (!this.connected || this.busy || !s || !b) return;
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        this.notify('Remove extra tags from the reader coil before writing individual blocks', 'err');
+        return;
+      }
+      const cleanBytes = parseHex(this.editMifareHex);
+      if (cleanBytes.length !== 16) {
+        this.notify('MIFARE Classic block must be exactly 16 bytes (32 hex chars)', 'err');
+        return;
+      }
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        await tags.writeMifareBlock(b.block, fmtHex(cleanBytes), {
+          keyHex: s.key_a || 'FFFFFFFFFFFF',
+          keyType: s.key_type || 'A',
+          allowTrailer: false,
+        });
+        b.hex = fmtHex(cleanBytes);
+        b.ascii = Array.from(cleanBytes, (x) => (x >= 32 && x < 127 ? String.fromCharCode(x) : '.')).join('');
+        b.value_block = decodeValueBlock(cleanBytes);
+        this.editMifareBlock = null;
+        this.notify(`Updated MIFARE Classic Block ${b.block} (Sector ${s.sector})`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    canInlineEditStructuredRow(sec, row) {
+      return Boolean(sec && sec.id === 't3_ndef' && row && !row.isAib && Number.isInteger(row.blockNum) && row.blockNum >= 1 && row.blockNum <= 13);
+    },
+
+    felicaInlineEditTooltip(row) {
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        return 'Direct block writes are disabled while 2+ tags are co-detected on the reader coil to prevent writing to the wrong target.';
+      }
+      return `Edit and write 16-byte Type 3 FeliCa Block ${row ? row.blockNum : ''} via Update Without Encryption (0x08, Service 0x0009). Block 0 (AIB) remains protected.`;
+    },
+
+    async saveFelicaBlockEdit(sec, row) {
+      if (!this.connected || this.busy || !sec || !row) return;
+      if (this.multiTargets && this.multiTargets.length > 1) {
+        this.notify('Remove extra tags from the reader coil before writing individual blocks', 'err');
+        return;
+      }
+      const cleanBytes = parseHex(this.editFelicaHex);
+      if (cleanBytes.length !== 16) {
+        this.notify('Type 3 (FeliCa) block must be exactly 16 bytes (32 hex chars)', 'err');
+        return;
+      }
+      await this._stopEmuIfRunning();
+      this.busy = true;
+      try {
+        await tags.writeSinglePage(row.blockNum, fmtHex(cleanBytes), { family: 'type3' });
+        if (this.lastTag && this.lastTag.felica && Array.isArray(this.lastTag.felica.ndef_blocks)) {
+          const targetBlk = this.lastTag.felica.ndef_blocks.find((x, idx) => (x.block ?? (idx + 1)) === row.blockNum);
+          if (targetBlk) targetBlk.hex = fmtHex(cleanBytes);
+        }
+        this.editFelicaBlock = null;
+        this.notify(`Updated Type 3 FeliCa Block ${row.blockNum}`);
+      } catch (e) { this.notify(e.message, 'err'); }
+      finally { this.busy = false; }
+    },
+
+    startByteEdit(hexStr) {
+      const cells = this.hexBytes(hexStr).map((h) => h.toUpperCase());
+      this.editByteCells = [...cells];
+      this.editByteOrig = [...cells];
+      return cells.join(' ');
+    },
+
+    byteCellClass(bi) {
+      const val = String(this.editByteCells[bi] ?? '').toUpperCase();
+      if (!/^[0-9A-F]{2}$/.test(val)) return 'byte-edit-pill-invalid';
+      if (val !== String(this.editByteOrig[bi] ?? '').toUpperCase()) return 'byte-edit-pill-changed';
+      return '';
+    },
+
+    onByteCellInput(bi, ev, targetProp) {
+      const clean = String(ev.target.value || '').replace(/[^0-9a-fA-F]/g, '').toUpperCase().slice(0, 2);
+      ev.target.value = clean;
+      this.editByteCells[bi] = clean;
+      this[targetProp] = this.editByteCells.join(' ');
+      if (clean.length === 2) {
+        const next = ev.target.nextElementSibling;
+        if (next && next.tagName === 'INPUT') { next.focus(); next.select(); }
+      }
+    },
+
+    onByteCellKeydown(bi, ev) {
+      if (ev.key === 'Backspace' && !ev.target.value) {
+        const prev = ev.target.previousElementSibling;
+        if (prev && prev.tagName === 'INPUT') { ev.preventDefault(); prev.focus(); prev.select(); }
+      } else if (ev.key === 'ArrowLeft' && ev.target.selectionStart === 0) {
+        const prev = ev.target.previousElementSibling;
+        if (prev && prev.tagName === 'INPUT') { ev.preventDefault(); prev.focus(); prev.select(); }
+      } else if (ev.key === 'ArrowRight' && ev.target.selectionEnd === ev.target.value.length) {
+        const next = ev.target.nextElementSibling;
+        if (next && next.tagName === 'INPUT') { ev.preventDefault(); next.focus(); next.select(); }
+      }
+    },
+
+    onByteCellPaste(bi, ev, targetProp) {
+      const text = (ev.clipboardData && ev.clipboardData.getData('text')) || '';
+      const hex = text.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+      if (!hex) return;
+      ev.preventDefault();
+      let idx = bi;
+      for (let i = 0; i < hex.length && idx < this.editByteCells.length; i += 2) {
+        const pair = hex.slice(i, i + 2);
+        if (pair.length) this.editByteCells[idx++] = pair.padEnd(2, '0');
+      }
+      this[targetProp] = this.editByteCells.join(' ');
+    },
+
+    editByteAsciiPreview() {
+      return this.editByteCells.map((h) => {
+        if (!/^[0-9A-F]{2}$/.test(String(h || ''))) return '?';
+        const n = parseInt(h, 16);
+        return (n >= 32 && n < 127) ? String.fromCharCode(n) : '.';
+      }).join('');
     },
 
     hexBytes(hexStr) {
@@ -1725,6 +1872,8 @@ window.pn532App = function () {
           picopassMacHex: this.thruForm.picopassMacHex || '',
         });
         this.editPageNum = null;
+      this.editMifareBlock = null;
+      this.editFelicaBlock = null;
         this.notify(`Updated ${isRawThru ? (fam.toUpperCase() + ' block') : 'page'} ${page}`);
         if (isRawThru) {
           const refreshed = await tags.readThruTag(fam, {

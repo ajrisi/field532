@@ -2307,6 +2307,48 @@ export class TagManager {
     if (fam === 'kovio') {
       throw new PN532Error('Kovio / Thinfilm NFC Barcode tags are mask-programmed ROM and cannot be modified');
     }
+    if (fam === 'type1') {
+      const data4 = parseHex(dataHex);
+      if (data4.length !== 4) throw new Error('Type 1 (Topaz/Jewel) row write requires exactly 4 bytes (8 hex chars)');
+      if (page < 4 || page > 29) throw new PN532Error('Safety guard: refusing direct write to Type 1 UID/Lock/CC rows (0–3)');
+      const targets = await this.drv.inListPassiveTarget(1, 0x04, new Uint8Array(0), 1500);
+      if (!targets.length) throw new PN532Error('No Type 1 (Jewel/Topaz) tag detected');
+      const t = targets[0];
+      const uid4 = t.uid.slice(0, 4);
+      const baseAddr = page * 4 - 2;
+      for (let i = 0; i < 4; i++) {
+        const addr = baseAddr + i;
+        if (addr >= 0x78) throw new PN532Error(`Type 1 byte address 0x${addr.toString(16)} out of user range`);
+        const w = await this.drv.inDataExchange(t.tg, concatBytes(new Uint8Array([0x53, addr, data4[i]]), uid4));
+        if (w.status !== 0) throw new PN532Error(`Type 1 WRITE-E failed at byte 0x${addr.toString(16)} (${errorName(w.status)})`, w.status);
+      }
+      this.drv.log.add(`Wrote Type 1 row ${page} (${fmtHex(data4)})`, { level: 'tag', category: 'tag', tx: data4 });
+      return { chip: 'NFC Forum Type 1 (Jewel/Topaz)', page, hex: fmtHex(data4) };
+    }
+    if (fam === 'type3') {
+      const data16 = parseHex(dataHex);
+      if (data16.length !== 16) throw new Error('Type 3 (FeliCa) block write requires exactly 16 bytes (32 hex chars)');
+      if (page < 1 || page > 13) throw new PN532Error('Safety guard: refusing direct write to FeliCa AIB (Block 0) or system blocks (>13)');
+      let targets = await this.drv.inListPassiveTarget(1, 0x01, new Uint8Array(0), 1200).catch(() => []);
+      if (!targets.length) targets = await this.drv.inListPassiveTarget(1, 0x02, new Uint8Array(0), 1200).catch(() => []);
+      if (!targets.length) throw new PN532Error('No Type 3 (FeliCa) tag detected');
+      const t = targets[0];
+      const idm = t.uid.slice(0, 8);
+      // FeliCa Update Without Encryption (0x08) on Read/Write NDEF Service 0x0009 (little-endian 09 00)
+      const frame = concatBytes(
+        new Uint8Array([0x20, 0x08]),
+        idm,
+        new Uint8Array([0x01, 0x09, 0x00, 0x01, 0x80, page & 0xFF]),
+        data16,
+      );
+      const w = await this.drv.inDataExchange(t.tg, frame);
+      if (w.status !== 0) throw new PN532Error(`FeliCa Update (0x08) failed on block ${page} (${errorName(w.status)})`, w.status);
+      if (w.data.length >= 12 && (w.data[10] !== 0x00 || w.data[11] !== 0x00)) {
+        throw new PN532Error(`FeliCa Update rejected on block ${page} (SF1=0x${w.data[10].toString(16)}, SF2=0x${w.data[11].toString(16)})`);
+      }
+      this.drv.log.add(`Wrote Type 3 FeliCa block ${page} (${fmtHex(data16)})`, { level: 'tag', category: 'tag', tx: data16 });
+      return { chip: 'NFC Forum Type 3 (FeliCa)', page, hex: fmtHex(data16) };
+    }
     const data4 = parseHex(dataHex);
     if (data4.length !== 4) throw new Error('Single-page write requires exactly 4 bytes (8 hex chars)');
     if (page < 4) throw new PN532Error('Safety guard: refusing direct write to UID/Lock/CC pages (0–3)');

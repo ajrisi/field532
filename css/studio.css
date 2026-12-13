@@ -100,6 +100,13 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); bo
 @media (max-width: 860px) { .mem-split { grid-template-columns: 1fr; } }
 .byte-pill { display: inline-block; padding: 2px 5px; margin-right: 3px; border-radius: 5px; cursor: pointer; border: 1px solid transparent; transition: .08s; }
 .byte-pill:hover { background: rgba(249,115,22,.18); border-color: var(--accent); color: var(--text); }
+.byte-edit-grid { display: inline-flex; flex-wrap: wrap; gap: 3px; align-items: center; }
+.byte-grid-8, .byte-edit-grid-8 { display: inline-grid; grid-template-columns: repeat(8, 28px); gap: 3px; align-items: center; }
+.byte-grid-8 .byte-pill { margin-right: 0; padding: 2px 1px; width: 28px; text-align: center; box-sizing: border-box; }
+.byte-edit-pill { width: 28px; padding: 2px 1px; text-align: center; font-family: var(--mono); font-size: 12px; font-weight: 600; text-transform: uppercase; border-radius: 5px; border: 1px solid var(--border); background: var(--card); color: var(--text); outline: none; box-sizing: border-box; transition: border-color .08s, background .08s; }
+.byte-edit-pill:focus { border-color: var(--accent); background: rgba(249,115,22,.14); box-shadow: 0 0 0 1px var(--accent); }
+.byte-edit-pill-changed { border-color: var(--amber); background: rgba(217,119,6,.16); color: var(--amber); }
+.byte-edit-pill-invalid { border-color: var(--red); background: rgba(220,38,38,.14); color: var(--red); }
 .inspector-box { position: sticky; top: 72px; background: var(--card2); border: 1.5px solid var(--border); border-radius: 11px; padding: 13px; }
 .inspector-box h4 { margin: 0 0 6px; font-size: 13.5px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .bit-table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 8px; }
