@@ -213,19 +213,30 @@ class SerialBridge:
                 self._pcsc_conn = conn
                 self.port = target
                 return target
-            # Pre-clear DTR & RTS before opening so CH340E / FTDI / CP210x lines do not pulse PN532 RSTPD_N
+            profile_id = "generic"
+            try:
+                meta = next((p for p in self.list_ports() if p["device"] == target), None)
+                if meta:
+                    profile_id = meta.get("profile", "generic")
+            except Exception:
+                pass
+            target_low = target.lower()
+            is_cdc_acm = profile_id in ("nulllab_ch343p", "wch_ch343") or "usbmodem" in target_low or "ttyacm" in target_low
+            # Keep DTR asserted on CDC-ACM / WCH CH343P / CH9102 bridges so macOS/Linux forward UART frames;
+            # de-assert DTR+RTS on CH340/FTDI/CP210x boards so RSTPD_N is never glitched during boot.
+            self._keep_dtr = is_cdc_acm
             ser = serial.Serial()
             ser.port = target
             ser.baudrate = int(baudrate)
             ser.timeout = 0.015
             try:
-                ser.dtr = False
+                ser.dtr = self._keep_dtr
                 ser.rts = False
             except Exception:
                 pass
             ser.open()
             try:
-                ser.dtr = False
+                ser.dtr = self._keep_dtr
                 ser.rts = False
             except Exception:
                 pass
@@ -251,7 +262,7 @@ class SerialBridge:
                 self._ser.rts = True
                 time.sleep(min(max(int(pulse_ms), 5), 250) / 1000.0)
                 self._ser.rts = False
-                self._ser.dtr = False
+                self._ser.dtr = getattr(self, "_keep_dtr", False)
             except Exception:
                 pass
             time.sleep(min(max(int(boot_ms), 10), 300) / 1000.0)

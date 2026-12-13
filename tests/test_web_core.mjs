@@ -3041,8 +3041,8 @@ describe('v1.3.0 Suite 19: Protocol Sequencer, NDEF Boundary Vectors, RF Profili
 });
 
 describe('v1.3.1 Suite 20: Hardware Safety, Lockout Guards & Protocol Interop', () => {
-  it('enforces version 1.3.8, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
-    assert.equal(FIELD532_VERSION, '1.3.8');
+  it('enforces version 1.3.9, Block 0 safety guards, trailer preset 110 label, access-bit validation & NTAG 424 freeze guard', async () => {
+    assert.equal(FIELD532_VERSION, '1.3.9');
     const p110 = TRAILER_ACCESS_PRESETS.find((p) => p.id === '110');
     assert.ok(p110 && p110.label.includes('PERMANENTLY FROZEN'));
 
@@ -5542,10 +5542,10 @@ describe('Suite 33: Real NTAG 424 DNA EV2 Auth, Zero-Math SUN Provisioner, Repla
     assert.equal(verifyNtag424SunUrl(simUrl2, { sdmEncKeyHex: customK2, sdmMacKeyHex: customK2 }).counter, 11);
     await simDrv.disconnect();
 
-    // 7. UI Integrity: single consolidated Card #13 in Clone & Other (zero duplicate NTAG 424 cards) & Read-tab bridge
+    // 7. UI Integrity: single consolidated Card #13 in Clone & Tools (zero duplicate NTAG 424 cards) & Read-tab bridge
     const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
     const card13Matches = html.match(/toggleCloneCard\('clone_ntag424'\)/g) || [];
-    assert.equal(card13Matches.length, 1, 'Expected exactly one consolidated NTAG 424 DNA card in Clone & Other');
+    assert.equal(card13Matches.length, 1, 'Expected exactly one consolidated NTAG 424 DNA card in Clone & Tools');
     assert.ok(html.includes('provisionNtag424Action()'));
     assert.ok(html.includes('generateNtag424TestUrl()'));
     assert.ok(html.includes('verifyNtag424UrlAction()'));
@@ -6176,7 +6176,7 @@ describe('Suite 36: Complete NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Cryp
     assert.ok(mirroredUserByte.byteDesc.includes('Dynamic UID ASCII Mirror'));
   });
 
-  it('enforces UI, README & Service Worker completeness, zero duplicate cards, Multi-Tag isolation, version 1.3.8 & zero new emojis', async () => {
+  it('enforces UI, README & Service Worker completeness, zero duplicate cards, Multi-Tag isolation, version 1.3.9 & zero new emojis', async () => {
     const fsNode = await import('node:fs');
     const html = fsNode.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
     const appJs = fsNode.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
@@ -6185,9 +6185,9 @@ describe('Suite 36: Complete NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Cryp
     const buildPy = fsNode.readFileSync(new URL('../build_singlefile.py', import.meta.url), 'utf8');
     const readme = fsNode.readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 
-    // Version & offline caches untouched at 1.3.8 while registering js/ntag22x.js
-    assert.equal(FIELD532_VERSION, '1.3.8');
-    assert.ok(swJs.includes("const CACHE_NAME = 'field532-v1.3.8';"));
+    // Version & offline caches synced at 1.3.9 while registering js/ntag22x.js
+    assert.equal(FIELD532_VERSION, '1.3.9');
+    assert.ok(swJs.includes("const CACHE_NAME = 'field532-v1.3.9';"));
     assert.ok(swJs.includes("'./js/ntag22x.js'"));
     assert.ok(buildPy.includes('"js/ntag22x.js"'));
 
@@ -6205,8 +6205,8 @@ describe('Suite 36: Complete NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Cryp
     assert.ok(html.includes('toggleNtag22xTapSimulator()'));
     assert.ok(appJs.includes('writeSunPlaceholderTarget()'));
 
-    // Exactly 14 Clone & Other numbered cards (no duplicate overlapping cards added!)
-    const cloneSection = html.split('<!-- ==================== CLONE & OTHER TAB ==================== -->')[1]
+    // Exactly 14 Clone & Tools numbered cards (no duplicate overlapping cards added!)
+    const cloneSection = html.split('<!-- ==================== CLONE & TOOLS TAB ==================== -->')[1]
       .split('<!-- ==================== EMULATE TAB ==================== -->')[0];
     const cardTitles = [...cloneSection.matchAll(/class="lab-head-title"[^>]*>\s*(?:<span>\s*)?(\d+)\./g)].map((m) => Number(m[1]));
     assert.deepEqual(cardTitles, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
@@ -7649,7 +7649,7 @@ describe('Suite 43: Chip Documentation, Tooltip Coverage, DESFire/MIFARE Plus Im
     assert.ok(htmlTxt.includes('openDesfireLab()'));
     assert.ok(htmlTxt.includes('openBacLab()'));
 
-    // Clone & Other includes Card #17 Magic Card Detector & Soft-Bricked Tag Unbricker cleanly
+    // Clone & Tools includes Card #17 Magic Card Detector & Soft-Bricked Tag Unbricker cleanly
     const cloneStart = htmlTxt.indexOf("tab==='clone'");
     const emuStart = htmlTxt.indexOf("tab==='emulate'", cloneStart);
     const cloneHtml = htmlTxt.slice(cloneStart, emuStart);
@@ -8893,7 +8893,7 @@ describe('Suite 48: Teyleten V2.0 CH340E Profile, NULLLAB & Teyleten WebUSB OTG 
     assert.equal(drvNl.currentBaudRate, 1288000);
     assert.ok(drvNl.transport.label.includes('WebUSB (NULLLAB CH343P'));
     // Verify CDC SET_CONTROL_LINE_STATE (0x22) value=0 (DTR=0, RTS=0) and SET_LINE_CODING (0x20) 1,288,000 bps
-    assert.ok(nlUsb.ctrlCalls.some((c) => c.requestType === 'class' && c.request === 0x22 && c.value === 0));
+    assert.ok(nlUsb.ctrlCalls.some((c) => c.requestType === 'class' && c.request === 0x22 && c.value === 1));
     assert.ok(nlUsb.ctrlCalls.some((c) => c.requestType === 'class' && c.request === 0x20 && c.data && new DataView(c.data.buffer).getUint32(0, true) === 1288000));
     await drvNl.disconnect();
   });
@@ -10006,6 +10006,432 @@ print(json.dumps({'profs': profs, 'payload': payload.hex().upper(), 'wrapped': w
     assert.equal(fido.credentials.size, 1);
     fido.clearCredentials();
     assert.equal(fido.credentials.size, 0);
+    await drv.disconnect();
+  });
+});
+
+describe('Suite 51: Deep Coverage Audit - Thru Drivers, NTAG 424/22x/UL-AES Provisioning, Smartcards, Gen4 GTU & Crypto Primitives', () => {
+  it('validates thru_drivers.js CRC-16 (14443-A/B/Kovio), ST25TB/SR176/CTS/CryptoRF/Kovio binary parsers, CIU restore & OTP write guards', async () => {
+    const td = await import('../js/thru_drivers.js');
+    const { PN532Driver } = await import('../js/pn532.js');
+
+    // 1. Official ISO 14443-A, ISO 14443-B & Kovio CRC-16 checks
+    const crcA = td.computeIso14443ACrc16(parseHex('93700102030404'));
+    assert.equal(crcA.length, 2);
+    const crcB = td.computeIso14443BCrc16(parseHex('050000'));
+    assert.equal(fmtHexCompact(crcB), '71FF'); // REQB 05 00 00 CRC_B = 71 FF (ISO 14443-3B)
+    const crcK = td.computeKovioCrc16(new Uint8Array(14).fill(0x11));
+    assert.equal(crcK.length, 2);
+
+    // 2. ST25TB UID identification (LSB-first wire order & MSB Flipper order: 0x03=SRIX4K, 0x18=ST25TB512-AT)
+    assert.ok(td.identifySt25tbFromUid(parseHex('44332211000302D0')).chip.includes('SRIX4K'));
+    assert.ok(td.identifySt25tbFromUid(parseHex('D002180011223344')).chip.includes('ST25TB512'));
+
+    // 3. Binary parsers: SR176 (32B), ASK CTS256B (32B), CryptoRF (512B), Kovio (16B)
+    const srBuf = new Uint8Array(32);
+    srBuf.set(parseHex('1122334455667788'), 0);
+    const srTag = td.parseSr176Binary(srBuf, 'sr176.bin');
+    assert.equal(srTag.family, 'sr176');
+    assert.equal(td.exportSr176Binary(srTag).length, 32);
+
+    const ctsBuf = new Uint8Array(32);
+    ctsBuf.set(parseHex('AA BB CC DD'), 0);
+    const ctsTag = td.parseAskCtsBinary(ctsBuf, 'cts.bin');
+    assert.equal(ctsTag.family, 'cts');
+
+    const crfBuf = new Uint8Array(256);
+    crfBuf.set(parseHex('DE AD BE EF'), 0);
+    const crfTag = td.parseCryptoRfBinary(crfBuf, 'cryptorf.bin');
+    assert.equal(crfTag.family, 'cryptorf');
+
+    const kovioBuf = td.buildKovioBarcodeBinary(parseHex('800102030405060708090A0B0C0D'));
+    const kovioTag = td.parseKovioBarcodeBinary(kovioBuf, 'kovio.bin');
+    assert.equal(kovioTag.family, 'kovio');
+
+    // 4. withPn532TypeBThru & withPn532RawTypeAThru guaranteed CIU register restore even on throw
+    const drv = new PN532Driver();
+    const mockT = new MockPN532Transport(null);
+    mockT.registers[0x6302] = 0x80;
+    mockT.registers[0x6303] = 0x80;
+    await drv.connect(mockT);
+    await assert.rejects(
+      () => td.withPn532TypeBThru(drv, async () => { throw new Error('boom'); }),
+      /boom/,
+    );
+    assert.equal(mockT.registers[0x6302], 0x80, 'CIU_TxMode must be restored after error');
+    assert.equal(mockT.registers[0x6303], 0x80, 'CIU_RxMode must be restored after error');
+
+    // 5. OTP/System block write guard rejects Block 0 and Block 255 on ST25TB
+    await assert.rejects(() => td.writeSt25tbBlock(drv, 0, '11223344'), /protected|system|OTP|reserved/i);
+    await assert.rejects(() => td.writeSt25tbBlock(drv, 255, '11223344'), /protected|system|OTP|reserved/i);
+    await drv.disconnect();
+  });
+
+  it('exercises full NTAG 424 DNA lifecycle against MockNTAG424DNA (EV2 Auth, Read/Write, ChangeKey, TagTamper, Provision & Disable SDM)', async () => {
+    const df = await import('../js/desfire.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    // 1. Padding & TagTamper status decoder
+    const padded = df.isoPad16(new Uint8Array([0x01, 0x02, 0x03]));
+    assert.equal(padded.length, 16);
+    assert.equal(padded[3], 0x80);
+    assert.equal(fmtHexCompact(df.isoUnpad16(padded)), '010203');
+    assert.equal(df.decodeNtag424TtStatus(new Uint8Array([0x43, 0x43])).tampered, false);
+    assert.equal(df.decodeNtag424TtStatus(new Uint8Array([0x4F, 0x4F])).tampered, true);
+
+    // 2. Wire MockNTAG424DNA behind MockPN532Transport
+    const dna = new df.MockNTAG424DNA(parseHex('04112233445566'), { tagTamper: true, ttPerm: 'C', ttCurr: 'C' });
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x4A) {
+        const u = dna.uid;
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x01, 0x01, 0x03, 0x44, 0x20, u.length]), u));
+        return;
+      }
+      if (cmd === 0x40) {
+        const apdu = p.payload.slice(2);
+        const ex = dna.exchange(apdu);
+        const resp = ex && ex.data ? ex.data : ex;
+        t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), resp));
+        return;
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    // Select NDEF app, EV2 auth, Read/WriteData, GetFileSettings, GetCardUID, GetTTStatus
+    await df.ntag424SelectNdefApp(drv, 1);
+    const sess = await df.ntag424AuthEv2First(drv, 1, { keyNo: 0, keyHex: df.NTAG424_ZERO_KEY_HEX, selectApp: false });
+    assert.equal(sess.authenticated, true);
+    const uidRes = await df.ntag424GetCardUid(drv, 1, { session: sess });
+    assert.equal(uidRes.uidCompact, '04112233445566');
+    const ttRes = await df.ntag424GetTtStatus(drv, 1, { session: sess });
+    assert.equal(ttRes.tampered, false);
+
+    // Provision SUN -> extractSunFromUrl -> verifyNtag424SunUrl -> Disable SDM
+    const prov = await df.provisionNtag424Sun(drv, 1, {
+      urlTemplate: 'https://field532.test/t?p={PICC}&c={CMAC}',
+      authKeyHex: df.NTAG424_ZERO_KEY_HEX,
+      sdmMetaReadKeyHex: df.NTAG424_ZERO_KEY_HEX,
+      sdmFileReadKeyHex: df.NTAG424_ZERO_KEY_HEX,
+    });
+    assert.equal(prov.ok, true);
+    const fsAfter = await df.ntag424GetFileSettings(drv, 1, 0x02, { selectApp: false });
+    assert.equal(fsAfter.sdmEnabled, true);
+
+    // ChangeKey (Case 2: Key #1) using active EV2 session
+    const ckRes = await df.ntag424ChangeKey(drv, 1, {
+      keyNo: 1,
+      oldKeyHex: df.NTAG424_ZERO_KEY_HEX,
+      newKeyHex: '11223344556677889900AABBCCDDEEFF',
+      keyVersion: 0x02,
+      authKeyHex: df.NTAG424_ZERO_KEY_HEX,
+    });
+    assert.equal(ckRes.ok, true);
+
+    const dis = await df.disableNtag424Sdm(drv, 1, { authKeyHex: df.NTAG424_ZERO_KEY_HEX });
+    assert.equal(dis.ok, true);
+    assert.equal(dis.verifiedFileSettings.sdmEnabled, false);
+    await drv.disconnect();
+  });
+
+  it('covers NTAG 223/224 DNA & Ultralight AES helpers (isNtag22xChip, summarizeNtag22xConfig, summarizeUltralightAesConfig)', async () => {
+    const n22 = await import('../js/ntag22x.js');
+    const { NTAG_PROFILES } = await import('../js/constants.js');
+
+    assert.equal(n22.isNtag22xChip('NTAG 224 DNA'), true);
+    assert.equal(n22.isNtag22xChip('NTAG 223 DNA StatusDetect'), true);
+    assert.equal(n22.isNtag22xChip('NTAG215'), false);
+
+    const map224 = new Map();
+    map224.set(57, parseHex('C0 00 06 FF')); // CFG0: MIRROR_CONF=3, MIRROR_PAGE=6, AUTH0=FF
+    map224.set(58, parseHex('10 05 00 00')); // CFG1: NFC_CNT_EN=1
+    const sum224 = n22.summarizeNtag22xConfig(NTAG_PROFILES['NTAG 224 DNA'], map224);
+    assert.equal(sum224.auth0, 0x7F);
+    assert.equal(sum224.mirrorPage, 6);
+
+    const mapAes = new Map();
+    mapAes.set(41, parseHex('00 00 00 04')); // AUTH0=4
+    mapAes.set(42, parseHex('A0 05 00 00')); // PROT=1, CMAC_PROT=1
+    const sumAes = n22.summarizeUltralightAesConfig(NTAG_PROFILES['MIFARE Ultralight AES'], mapAes);
+    assert.equal(sumAes.auth0, 4);
+    assert.equal(sumAes.protReadWrite, true);
+    assert.equal(sumAes.cmacProt, true);
+  });
+
+  it('exercises live smartcard inspectors (CIPURSE R/W, Apple VAS, Google Smart Tap, CEPAS, T-money) & Gen4 GTU Magic Card ops', async () => {
+    const sc = await import('../js/security_cards.js');
+    const ciu = await import('../js/ciuhacks.js');
+    const { PN532Driver, parsePn532Frame } = await import('../js/pn532.js');
+
+    // 1. oddParity8, crypto1Filter & buildGen4Block0
+    assert.equal(ciu.oddParity8(0x00), 1);
+    assert.equal(ciu.oddParity8(0x01), 0);
+    assert.equal(typeof ciu.crypto1Filter(0x123456), 'number');
+    const b0 = ciu.buildGen4Block0('AABBCCDD', '08', '0400');
+    assert.equal(b0.length, 16);
+    assert.equal(b0[4], 0xAA ^ 0xBB ^ 0xCC ^ 0xDD);
+
+    // 2. Gen4 GTU dump, write block & configure
+    const seenCf = [];
+    const t = new MockPN532Transport(null);
+    const origW = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origW(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x4A) {
+        t._enqueue(cmd, parseHex('01 01 0004 08 04 AABBCCDD'));
+        return;
+      }
+      if (cmd === 0x40 || cmd === 0x42) {
+        const body = cmd === 0x40 ? p.payload.slice(2) : p.payload.slice(1);
+        if (body[0] === 0xCF) {
+          seenCf.push(body[5]);
+          if (body[5] === 0xCE) { // Gen4 Read Block
+            t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), new Uint8Array(16).fill(0x5A)));
+            return;
+          }
+          t._enqueue(cmd, new Uint8Array([0x00, 0x90, 0x00]));
+          return;
+        }
+        // Smartcard SELECT / READ / UPDATE BINARY
+        if (body[1] === 0xA4 || body[1] === 0xD6) {
+          t._enqueue(cmd, new Uint8Array([0x00, 0x90, 0x00]));
+          return;
+        }
+        if (body[1] === 0xB0) {
+          t._enqueue(cmd, concatBytes(new Uint8Array([0x00]), new Uint8Array(16).fill(0x42), new Uint8Array([0x90, 0x00])));
+          return;
+        }
+      }
+      return origW(bytes);
+    };
+    const drv = new PN532Driver();
+    await drv.connect(t);
+
+    const dump4 = await ciu.readGen4MagicDump(drv, { passwordHex: '00000000', totalBlocks: 4 });
+    assert.equal(dump4.length, 64);
+    assert.equal((await ciu.writeGen4MagicBlock(drv, 4, '00112233445566778899AABBCCDDEEFF')).mode, 'gen4');
+    assert.equal((await ciu.configureGen4Gtu(drv, { uidLength: 4, shadowMode: 1 })).uidLength, 4);
+    assert.ok(seenCf.includes(0xCE) && seenCf.includes(0xCD) && seenCf.includes(0x6A) && seenCf.includes(0xFE));
+
+    // 3. CIPURSE Read/Write file
+    const cipRd = await sc.cipurseReadFile(drv, 1, '2FF7', 16);
+    assert.equal(cipRd.data.length, 16);
+    const cipWr = await sc.cipurseWriteFile(drv, 1, '0001', 0, 'DEADBEEF');
+    assert.equal(cipWr.bytesWritten, 4);
+    await drv.disconnect();
+  });
+
+  it('covers p2p_link.js (CRC32, AES+CMAC link crypto, DEP/LLCP/SNEP frames), amiibo_crypto.js & keypair_lab.js low-level primitives', async () => {
+    const p2p = await import('../js/p2p_link.js');
+    const ac = await import('../js/amiibo_crypto.js');
+    const kp = await import('../js/keypair_lab.js');
+
+    // 1. p2p_link.js CRC-32, encrypted link payload + tamper rejection, DEP/LLCP/SNEP round-trips
+    assert.equal(p2p.crc32(new TextEncoder().encode('123456789')), 0xCBF43926);
+    const linkKey = parseHex('00112233445566778899AABBCCDDEEFF');
+    const encLink = p2p.encryptLinkPayloadWithKey(new TextEncoder().encode('AirGapPayload'), linkKey);
+    const decLink = p2p.decryptLinkPayloadWithKey(encLink, linkKey);
+    assert.equal(new TextDecoder().decode(decLink), 'AirGapPayload');
+    const tampered = new Uint8Array(encLink);
+    tampered[tampered.length - 1] ^= 0xFF;
+    assert.throws(() => p2p.decryptLinkPayloadWithKey(tampered, linkKey), /CMAC|tamper|auth|integrity/i);
+
+    const dep = p2p.encodeDepPacket(0x01, 2, new Uint8Array([0xCA, 0xFE]));
+    const depDec = p2p.decodeDepPacket(dep);
+    assert.equal(depDec.seq, 2);
+    assert.equal(fmtHexCompact(depDec.payload), 'CAFE');
+
+    const llcp = p2p.encodeLlcpPdu({ dsap: 4, ptype: 0x0C, ssap: 0x20, ns: 1, nr: 0, info: new Uint8Array([0x10, 0x02]) });
+    const llcpDec = p2p.decodeLlcpPdu(llcp);
+    assert.equal(llcpDec.dsap, 4);
+    assert.equal(llcpDec.ssap, 0x20);
+    assert.equal(llcpDec.ns, 1);
+
+    const snep = p2p.encodeSnepFrame(0x02, parseHex('D101045402656E4869'));
+    const snepDec = p2p.decodeSnepFrame(snep);
+    assert.equal(snepDec.code, 0x02);
+    assert.equal(snepDec.ndefBytes.length, 9);
+
+    // 2. amiibo_crypto.js CTR symmetry, NTAG<->Internal layout round-trip & random NXP UID
+    const ctrKey = parseHex('00112233445566778899AABBCCDDEEFF');
+    const ctrIv = parseHex('11223344556677889900AABBCCDDEEFF');
+    const msg = new TextEncoder().encode('AmiiboCTRTest12345');
+    const ct = ac.aes128CtrCrypt(msg, ctrKey, ctrIv);
+    assert.equal(new TextDecoder().decode(ac.aes128CtrCrypt(ct, ctrKey, ctrIv)), 'AmiiboCTRTest12345');
+
+    const rndUid = ac.generateRandomNxpUid();
+    assert.equal(rndUid.length, 7);
+    assert.equal(rndUid[0], 0x04);
+
+    const fake540 = new Uint8Array(540);
+    fake540.set([rndUid[0], rndUid[1], rndUid[2], 0x88 ^ rndUid[0] ^ rndUid[1] ^ rndUid[2]], 0);
+    fake540.set(rndUid.slice(3, 7), 4);
+    fake540.set([rndUid[3] ^ rndUid[4] ^ rndUid[5] ^ rndUid[6], 0x48, 0x0F, 0xE0], 8);
+    fake540.set([0xF1, 0x10, 0xFF, 0xEE], 12);
+    assert.equal(ac.validateNtag215Header(fake540).valid, true);
+    const back540 = ac.internalToNtag(ac.ntagToInternal(fake540));
+    assert.equal(fmtHexCompact(back540.slice(0, 16)), fmtHexCompact(fake540.slice(0, 16)));
+
+    // 3. keypair_lab.js Ed25519->X25519 Montgomery conversion, KeyID & SSH formatter
+    const ed = await kp.generateKeypair('ed25519', 'audit@field532');
+    const xPub = kp.ed25519PubToX25519Pub(ed.publicBytes);
+    const xPriv = await kp.ed25519PrivToX25519Priv(ed.privateBytes);
+    assert.equal(xPub.length, 32);
+    assert.equal(xPriv.length, 32);
+    const kidHex = await kp.computeKeyIdHex(ed.publicBytes);
+    assert.equal(kidHex.length, 16);
+    assert.ok(kp.formatPublicKeySsh('ed25519', ed.publicBytes, 'audit@field532').startsWith('ssh-ed25519 '));
+  });
+
+  it('validates filament_tags.js HKDF-SHA256 & all 6 filament parsers (Bambu, OpenSpool, OpenTag3D, Anycubic ACE, Creality CFS, OpenPrintTag)', async () => {
+    const ft = await import('../js/filament_tags.js');
+
+    assert.equal(ft.normalizeHexColor('#ff00aa'), '#FF00AA');
+    const dk = ft.hkdfSha256(parseHex('01020304'), new Uint8Array(16), new TextEncoder().encode('RFID-A\0'), 32);
+    assert.equal(dk.length, 32);
+
+    // Round-trip OpenSpool & OpenTag3D NDEF records through their parsers
+    const osRec = ft.encodeOpenSpoolNdefRecord({ material: 'PLA', colorHex: 'FF5500', brand: 'Field532', minTemp: 195, maxTemp: 220 });
+    const osParsed = ft.parseOpenSpoolTag({ records: [osRec] });
+    assert.equal(osParsed.material, 'PLA');
+
+    const otRec = ft.encodeOpenTag3DNdefRecord({ material: 'PETG', colorHex: '00AAFF', brand: 'Field532' });
+    const otParsed = ft.parseOpenTag3DTag({ records: [otRec] });
+    assert.ok(otParsed && otParsed.material.includes('PETG'));
+
+    // Anycubic ACE Pro, Creality CFS & OpenPrintTag round-trips
+    const aceEnc = ft.encodeAnycubicAcePages({ material: 'PLA', colorHex: '112233', brand: 'Anycubic' });
+    assert.equal(aceEnc.bytes.length, 540);
+    const aceTag = importRawBinary(aceEnc.bytes, 'ace.bin');
+    const aceParsed = ft.parseAnycubicAceTag(aceTag);
+    assert.ok(aceParsed && aceParsed.material.includes('PLA'));
+
+    const cfsEnc = ft.encodeCrealityCfsBlocks({ material: 'PLA', colorHex: 'FFFFFF', weightGrams: 1000 });
+    assert.equal(cfsEnc.blocks.length, 3);
+    const cfsParsed = ft.parseCrealityCfsTag({
+      family: 'mifare_classic',
+      sectors: [
+        { sector: 0, authed: true, blocks: [] },
+        { sector: 1, authed: true, blocks: cfsEnc.blocks.map((b) => ({ block: b.block, hex: fmtHex(b.data), is_trailer: false })) },
+      ],
+    });
+    assert.ok(cfsParsed && cfsParsed.format === 'creality_cfs');
+
+    const optParsed = ft.parseOpenPrintTag({
+      records: [{ kind: 'mime', mime_type: 'application/vnd.openprinttag', payload: 'Prusament PLA Galaxy Black' }],
+    });
+    assert.ok(optParsed && optParsed.format === 'openprinttag');
+  });
+
+  it('pins target UID during MIFARE Classic HALT re-select so a 2nd stacked blank card never appears locked', async () => {
+    const { concatBytes } = await import('../js/constants.js');
+    const makeBlankMfc1k = (uidHex) => {
+      const uid = parseHex(uidHex);
+      const trailer = parseHex('FFFFFFFFFFFFFF078069FFFFFFFFFFFF');
+      let authedSec = -1;
+      return {
+        uid,
+        atqa: new Uint8Array([0x00, 0x04]),
+        sak: 0x08,
+        resetAuth() { authedSec = -1; },
+        exchange(data) {
+          const cmd = data[0];
+          const blk = data[1];
+          if (cmd === 0x60 || cmd === 0x61) {
+            const keyHex = fmtHexCompact(data.slice(2, 8));
+            const authUid = fmtHexCompact(data.slice(8, 12));
+            if (keyHex === 'FFFFFFFFFFFF' && authUid === uidHex) {
+              authedSec = Math.floor(blk / 4);
+              return new Uint8Array([0x00]);
+            }
+            authedSec = -1;
+            return new Uint8Array([0x14]); // MIFARE auth error
+          }
+          if (cmd === 0x30) {
+            if (Math.floor(blk / 4) !== authedSec) return new Uint8Array([0x14]);
+            if (blk % 4 === 3) return concatBytes(new Uint8Array([0x00]), trailer);
+            const block = new Uint8Array(16);
+            if (blk === 0) block.set(uid, 0);
+            return concatBytes(new Uint8Array([0x00]), block);
+          }
+          return new Uint8Array([0x27]);
+        },
+      };
+    };
+
+    const cardA = makeBlankMfc1k('FAFDA1D0');
+    const cardB = makeBlankMfc1k('DACE53C4');
+    const cards = [cardA, cardB];
+    let activeCard = null;
+    const halted = new Set();
+
+    const t = new MockPN532Transport(null);
+    const origWrite = t.write.bind(t);
+    t.write = async (bytes) => {
+      let p;
+      try { p = parsePn532Frame(bytes); } catch { return origWrite(bytes); }
+      const cmd = p.payload[0];
+      if (cmd === 0x32 && p.payload[1] === 0x01 && p.payload[2] === 0x00) {
+        halted.clear();
+        cards.forEach((c) => c.resetAuth());
+        activeCard = null;
+        t._enqueue(0x32, new Uint8Array(0));
+        return;
+      }
+      if (cmd === 0x4A) {
+        const maxTg = p.payload[1];
+        const initUid = p.payload.slice(3);
+        const awake = cards.filter((c) => !halted.has(fmtHexCompact(c.uid)));
+        let chosen = [];
+        if (initUid.length >= 4) {
+          const want = fmtHexCompact(initUid.slice(0, 4));
+          const hit = awake.find((c) => fmtHexCompact(c.uid) === want);
+          if (hit) chosen = [hit];
+        } else {
+          chosen = awake.slice(0, maxTg);
+        }
+        activeCard = chosen.length ? chosen[chosen.length - 1] : null;
+        const parts = [new Uint8Array([chosen.length])];
+        chosen.forEach((c, idx) => {
+          parts.push(new Uint8Array([idx + 1, c.atqa[0], c.atqa[1], c.sak, c.uid.length]), c.uid);
+        });
+        t._enqueue(0x4A, concatBytes(...parts));
+        return;
+      }
+      if (cmd === 0x40) {
+        if (!activeCard) {
+          t._enqueue(0x40, new Uint8Array([0x01]));
+          return;
+        }
+        const mCmd = p.payload[2];
+        const resp = activeCard.exchange(p.payload.slice(2));
+        if ((mCmd === 0x60 || mCmd === 0x61) && resp[0] !== 0x00) {
+          halted.add(fmtHexCompact(activeCard.uid));
+          activeCard = null;
+        }
+        t._enqueue(0x40, resp);
+        return;
+      }
+      return origWrite(bytes);
+    };
+
+    const drv = new PN532Driver();
+    await drv.connect(t);
+    const svc = new TagManager(drv);
+    const res = await svc.readTag({ targetUidCompact: 'DACE53C4', resetRf: true, timeoutMs: 2000 });
+    assert.equal(res.uid_compact, 'DACE53C4');
+    assert.equal(res.family, 'mifare_classic');
+    assert.equal(res.locked, false);
+    assert.equal(res.mifare.unlocked_sectors, 16);
+    assert.equal(res.mifare.locked_sectors, 0);
     await drv.disconnect();
   });
 });

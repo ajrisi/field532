@@ -24,7 +24,7 @@
     <div>
       <div>Field532</div>
       <div style="font-size:11px;font-weight:500;color:var(--muted)"
-           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'PN532 Field Workbench · Web Serial, WebUSB (Android OTG), Python Bridge, or Simulator'"></div>
+           x-text="connected ? (firmware ? firmware.icName + ' FW ' + firmware.firmware + ' · ' + connectionLabel : connectionLabel) : 'PN532 Field Workbench · Web Serial, WebUSB (Direct USB), Python Bridge, or Simulator'"></div>
       <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
         <span class="pill" :class="connected ? 'pill-green' : 'pill-red'" x-text="connected ? '● Online' : '○ Offline'"></span>
         <span class="pill pill-amber" x-show="connected && boardProfile && boardProfile.badge" x-text="boardProfile.badge" :title="boardProfile ? boardProfile.name : ''"></span>
@@ -34,9 +34,9 @@
     </div>
   </div>
   <div class="row">
-    <select x-model="transportMode" :disabled="connected" title="Connection transport: Web Serial connects directly via OS serial port on desktop Chrome/Edge; WebUSB drives NULLLAB CH343P &amp; Teyleten CH340E directly on Android Chrome OTG &amp; driverless Linux; Python Bridge uses local pn532_bridge.py; Simulator runs offline.">
-      <option value="webserial" x-text="webSerialSupported ? 'Web Serial (Direct USB)' : 'Web Serial (Desktop Chrome/Edge)'"></option>
-      <option value="webusb" x-text="webUsbSupported ? 'WebUSB (Android OTG / CH34x, CP210x, FTDI, PL2303, ACR122U)' : 'WebUSB (Not supported)'"></option>
+    <select x-model="transportMode" :disabled="connected" title="Connection transport: Web Serial connects via OS serial port on desktop Chrome/Edge; WebUSB drives CH34x, CP210x, FTDI, PL2303, and ACR122U (CCID) directly on desktop, driverless Linux, and Android USB OTG; Python Bridge uses local pn532_bridge.py; Simulator runs offline.">
+      <option value="webserial" x-text="webSerialSupported ? 'Web Serial (USB Serial)' : 'Web Serial (Desktop Chrome/Edge)'"></option>
+      <option value="webusb" x-text="webUsbSupported ? 'WebUSB (Direct USB: CH34x, CP210x, FTDI, PL2303, ACR122U)' : 'WebUSB (Not supported)'"></option>
       <option value="bridge" x-text="bridgeAvailable ? 'Local Python Bridge (Ready)' : 'Local Python Bridge (Not running)'"></option>
       <option value="mock">Simulator Mode (No Hardware)</option>
     </select>
@@ -67,7 +67,7 @@
   <button class="tab" :class="tab==='read' && 'active'" @click="tab='read'" title="Scan and inspect NFC tags (Type 1-5, NTAG 223/224/413/424 DNA, Ultralight AES, MIFARE Classic Mini/1K/2K/4K, DESFire, ST25TB, PicoPass, SR176, ASK CTS, CryptoRF, Innovatron B', Kovio, FeliCa, LLCP/SNEP), smartcards (EMV, FIDO2, OpenPGP, PIV, ePassport, CIPURSE, CEPAS, T-money, VAS, Smart Tap, SEOS, Calypso), and .trace RF captures with bit-level Memory Explorer.">Read</button>
   <button class="tab" :class="tab==='write' && 'active'" @click="tab='write'" title="Compose all 32 NDEF record types with capacity metering, optional hidden post-0xFE data, batch writing, and saved profiles.">Write <span class="pill pill-amber" x-show="writeRecords.length" x-text="writeRecords.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='emulate' && 'active'" @click="tab='emulate'" title="Emulate Type 4 NDEF or FeliCa targets, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.">Emulate</button>
-  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, write 3D printer filament spools, provision NTAG 223/224 DNA &amp; NTAG 424 DNA SUN tags, authenticate Ultralight C/AES, manage MIFARE Classic keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, offline ePassport BAC, InCommunicateThru Type-B/B'/PicoPass/Kovio, and NFCIP-1 LLCP/SNEP Beam.">Clone &amp; Other</button>
+  <button class="tab" :class="tab==='clone' && 'active'" @click="tab='clone'" title="Clone, erase, password-protect, lock, write 3D printer filament spools, provision NTAG 223/224 DNA &amp; NTAG 424 DNA SUN tags, authenticate Ultralight C/AES, manage MIFARE Classic keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, offline ePassport BAC, InCommunicateThru Type-B/B'/PicoPass/Kovio, and NFCIP-1 LLCP/SNEP Beam.">Clone &amp; Tools</button>
   <button class="tab" :class="tab==='hooks' && 'active'" @click="tab='hooks'" title="Map NFC Tag UIDs to GET or POST webhooks with full tag JSON payload, sorting, and Save/Load config.">Hooks <span class="pill" :class="hooks.active ? 'pill-green' : 'pill-gray'" x-show="hooks.active || hooks.entries.length" x-text="hooks.active ? 'ON' : hooks.entries.length" style="margin-left:4px"></span></button>
   <button class="tab" :class="tab==='labs' && 'active'" @click="tab='labs'" title="28 RF, Crypto Keypair, PRNG Posture, Forensics, Key Dictionary, Case Workspace, Timing/Shmoo Profiling, and 2-Unit Air-Gapped NFC-DEP Labs.">Labs</button>
   <button class="tab" :class="tab==='hardware' && 'active'" @click="tab='hardware'" title="12-point safe PN532 Device Health Check, Air-Gap Integrity Audit, Session Zeroize, CIU RF Gain &amp; Baud tuning, register R/W, and guarded GPIO.">Hardware</button>
@@ -82,11 +82,11 @@
   <div class="card row" x-show="!connected && !welcomeOpen" style="justify-content:space-between;border-color:var(--accent);background:rgba(249,115,22,.07);padding:11px 16px">
     <div style="font-size:13px">
       <b>PN532 not connected.</b>
-      <span class="muted">Plug in your USB PN532 (Desktop USB or Android OTG) or click to connect.</span>
+      <span class="muted">Plug in your USB PN532 or ACR122U reader, or click to connect.</span>
     </div>
     <div class="row" style="flex-wrap:wrap;gap:6px">
-      <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Select and open your USB PN532 reader directly over the browser Web Serial API (auto-negotiates Turbo HSU on NULLLAB CH343P &amp; Teyleten CH340E modules).">Connect Web Serial</button>
-      <button class="btn-sm" :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E/CH343P, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U CCID drivers - enables full Android Chrome USB OTG &amp; driverless Linux support.">Connect WebUSB (Android OTG)</button>
+      <button class="btn-primary btn-sm" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Select and open your USB PN532 reader over the browser Web Serial API (connects immediately at 115,200 bps; Turbo HSU opt-in via baud selector).">Connect Web Serial</button>
+      <button class="btn-sm" :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E/CH343P, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U CCID drivers across desktop Chrome/Edge, driverless Linux, and Android USB OTG.">Connect WebUSB (Direct USB)</button>
       <button class="btn-blue btn-sm" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy" title="Connect to your USB PN532 via the local pn532_bridge.py serial server.">Connect Python Bridge</button>
       <button class="btn-sm" @click="connectFromModal('mock')" :disabled="busy" title="Connect to the built-in virtual PN532 and simulated NTAG215 tag with no physical hardware required.">Simulator</button>
     </div>
@@ -122,9 +122,9 @@
         <div class="row">
           <label class="row" style="font-size:12.5px" title="Continuously poll at high cadence (~20 Hz ISO 14443-A with interleaved FeliCa, ISO 14443-B, and Jewel/Topaz probes) and automatically read any new NFC tag placed on the reader."><input type="checkbox" x-model="autoRead" @change="toggleAutoRead()" :disabled="!connected"> Auto-Scan</label>
           <input type="text" x-model="readPassword" placeholder="Optional NTAG PWD (8 hex)" style="width:180px" class="mono" title="Optional 4-byte (8 hex char) NTAG21x / NTAG 223 DNA PWD_AUTH (0x1B) password for reading password-protected Type 2 tags.">
+          <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Keys panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button type="button" class="btn-sm" :class="ntag22xForm.activeForReadWrite ? 'btn-blue' : ''" @click="ntag22xForm.activeForReadWrite = !ntag22xForm.activeForReadWrite" title="Enable automatic 3-pass AES-128 mutual authentication (0x1A 0x00) when reading or modifying protected NTAG 224 DNA or MIFARE Ultralight AES (including CMAC_PROT) tags.">224/UL AES</button>
           <input type="text" x-show="ntag22xForm.activeForReadWrite" x-model="ntag22xForm.aesKeyHex" placeholder="224 / UL-AES Key (32 hex)" style="width:210px" class="mono" title="16-byte (32 hex char) AES-128 key used for NTAG 224 DNA AES_KEY or MIFARE Ultralight AES DataProtKey 3-pass mutual authentication (0x1A 0x00 + CMAC_PROT) when 224/UL AES is active.">
-          <button class="btn-sm" :class="showKeyVaultPanel ? 'btn-blue' : ''" @click="showKeyVaultPanel = !showKeyVaultPanel" title="Show or hide the Decryption Keys panel to load, inspect, or remove saved browser keys.">Keys<span x-show="keyVaultEntries.length" x-text="' (' + keyVaultEntries.filter(k => k.complete).length + ')'"></span></button>
           <button class="btn-sm" @click="scanMulti()" :disabled="!connected || busy" title="Poll for up to 2 simultaneous ISO 14443-A targets (InListPassiveTarget MaxTg=2 anti-collision).">Multi-Tag (2)</button>
           <button class="btn-sm" @click="clearReadTab()" x-show="lastTag || multiTargets.length || importedBundle || tagDiff" :disabled="busy" title="Clear the current tag scan or loaded bundle and reset the Read page back to empty for a fresh card.">Clear</button>
           <label class="btn btn-sm btn-accent-outline" style="margin:0" title="Import any Field532 / Proxmark3 / Metrodroid .json/.pm3json/.mdjson, Flipper Zero .nfc/.picopass, Proxmark3 .trace RF wire capture or .dfc DESFire Credential, MifareClassicTool .mct / .eml, LLCP/SNEP or tag .bin/.mfd/.mfc/.dmp/.dump binary dump, .ndef file, or decryption key file.">Import Tag<input type="file" accept=".json,.pm3json,.mdjson,.nfc,.picopass,.mct,.eml,.dfc,.trace,.bin,.mfd,.mfc,.dmp,.dump,.ndef,.txt" @change="importTagFile($event)" style="display:none"></label>
@@ -206,7 +206,7 @@
               <button class="btn-sm btn-blue" @click="loadTagToWrite()" title="Load this tag's decoded NDEF records (and any Type 2 Lock Control TLV 0x01) into the Write tab editor.">Edit in Write</button>
               <button class="btn-sm btn-green" @click="emulateLastTag()" :disabled="!connected" title="Emulate this tag's NDEF payload as a phone-scannable ISO 14443-4 Type 4 Tag (or FeliCa target) on the Emulate tab.">Emulate</button>
               <button class="btn-sm" @click="addCurrentTagToFleet()" title="Add this scanned tag to the Forensic Case Fleet (Lab #4) for cross-card comparative auditing and SHA-256 sealed evidence bundling.">+ Case Fleet</button>
-              <button class="btn-sm" @click="tab='clone'" title="Open the Clone &amp; Other tab with this tag loaded as the active source.">Clone</button>
+              <button class="btn-sm" @click="tab='clone'" title="Open the Clone &amp; Tools tab with this tag loaded as the active source.">Clone</button>
               <button class="btn-sm" @click="pinForCompare()" title="Pin a snapshot of this tag so you can scan or import a second dump and compare page/block/NDEF differences.">Pin for Diff</button>
               <button class="btn-sm" x-show="compareTag" @click="runTagDiff()" title="Compare the currently displayed tag byte-for-byte against the pinned reference snapshot.">Diff vs Pinned</button>
               <button class="btn-sm" x-show="canExportFlipper(lastTag)" @click="exportFlipper()" title="Export Flipper Zero .nfc file (supports Type 2 pages, MIFARE Classic Mini/1K/2K/4K blocks, ST25TB, FeliCa, and DESFire/MIFARE Plus/Type 4).">Flipper .nfc</button>
@@ -224,8 +224,8 @@
             <div class="kv"><div class="kv-label"><span class="tip-label" title="Decoded NDEF or captured payload bytes currently stored vs total addressable user memory capacity on this target.">Memory Used</span></div><div class="kv-val" x-text="lastTag.used_bytes + ' / ' + lastTag.user_bytes + ' bytes'"></div></div>
             <div class="kv"><div class="kv-label"><span class="tip-label" title="NFC Forum Capability Container: Page 3 (4B: 0xE1 magic, version, size/8, R/W access) on Type 2 / ST25TB tags, Bytes 10-13 on Type 1, Block 00 AIB on FeliCa, or File E103 (15-32B) on Type 4 / NTAG 424 DNA tags.">Capability Container</span></div><div class="kv-val kv-val-wrap" style="font-size:12px" x-text="lastTag.cc_hex || '-'"></div></div>
             <div class="kv" x-show="lastTag.counter !== null && lastTag.counter !== undefined"><div class="kv-label"><span class="tip-label" title="Hardware 24-bit one-way NFC tap counter (Type 2 READ_CNT 0x39). Automatically increments by +1 on each RF field tap when enabled.">NFC Tap Counter</span></div><div class="kv-val" x-text="lastTag.counter"></div></div>
-            <div class="kv" x-show="lastTag.ultralight_aes"><div class="kv-label"><span class="tip-label" title="MIFARE Ultralight AES (MF0AES20) hardware 3-pass AES-128 mutual auth (0x1A 0x00) &amp; CMAC_PROT secure messaging configuration at Pages 41-42.">Ultralight AES Config</span></div><div class="kv-val row" style="justify-content:space-between;gap:6px;font-size:12px"><span class="mono" x-text="lastTag.ultralight_aes ? ('AUTH0=' + lastTag.ultralight_aes.auth0 + ' · ' + (lastTag.ultralight_aes.protReadWrite ? 'PROT=R/W' : 'PROT=Write') + ' · CMAC=' + (lastTag.ultralight_aes.cmacProt ? 'ON' : 'OFF') + ' · LIM=' + (lastTag.ultralight_aes.authLim || '0')) : ''"></span><button type="button" class="btn-sm" @click="openUlAesLab()" title="Open Clone &amp; Other #8 in MIFARE Ultralight AES mode to authenticate or update DataProtKey, AUTH0, and CMAC_PROT.">Auth / Key in #8</button></div></div>
-            <div class="kv" x-show="lastTag.p2p_snep"><div class="kv-label"><span class="tip-label" title="NFC Forum LLCP 1.1 I-PDU header (DSAP / PTYPE / SSAP) and SNEP v1.0 request/response envelope decoded from this NFCIP-1 Peer-to-Peer capture.">LLCP / SNEP Frame</span></div><div class="kv-val row" style="justify-content:space-between;gap:6px;font-size:12px"><span class="mono" x-text="lastTag.p2p_snep ? ((lastTag.p2p_snep.dsap !== null ? ('DSAP ' + lastTag.p2p_snep.dsap + ' / SSAP ' + lastTag.p2p_snep.ssap + ' · ') : '') + 'SNEP ' + (lastTag.p2p_snep.snep_code_name || 'PUT') + ' (' + (lastTag.p2p_snep.declared_length ?? lastTag.used_bytes ?? 0) + 'B NDEF)') : ''"></span><button type="button" class="btn-sm" @click="tab='clone'; cloneCardsOpen.clone_snep=true" title="Open Clone &amp; Other #16 (NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam &amp; Receiver).">Beam / RX in #16</button></div></div>
+            <div class="kv" x-show="lastTag.ultralight_aes"><div class="kv-label"><span class="tip-label" title="MIFARE Ultralight AES (MF0AES20) hardware 3-pass AES-128 mutual auth (0x1A 0x00) &amp; CMAC_PROT secure messaging configuration at Pages 41-42.">Ultralight AES Config</span></div><div class="kv-val row" style="justify-content:space-between;gap:6px;font-size:12px"><span class="mono" x-text="lastTag.ultralight_aes ? ('AUTH0=' + lastTag.ultralight_aes.auth0 + ' · ' + (lastTag.ultralight_aes.protReadWrite ? 'PROT=R/W' : 'PROT=Write') + ' · CMAC=' + (lastTag.ultralight_aes.cmacProt ? 'ON' : 'OFF') + ' · LIM=' + (lastTag.ultralight_aes.authLim || '0')) : ''"></span><button type="button" class="btn-sm" @click="openUlAesLab()" title="Open Clone &amp; Tools #8 in MIFARE Ultralight AES mode to authenticate or update DataProtKey, AUTH0, and CMAC_PROT.">Auth / Key in #8</button></div></div>
+            <div class="kv" x-show="lastTag.p2p_snep"><div class="kv-label"><span class="tip-label" title="NFC Forum LLCP 1.1 I-PDU header (DSAP / PTYPE / SSAP) and SNEP v1.0 request/response envelope decoded from this NFCIP-1 Peer-to-Peer capture.">LLCP / SNEP Frame</span></div><div class="kv-val row" style="justify-content:space-between;gap:6px;font-size:12px"><span class="mono" x-text="lastTag.p2p_snep ? ((lastTag.p2p_snep.dsap !== null ? ('DSAP ' + lastTag.p2p_snep.dsap + ' / SSAP ' + lastTag.p2p_snep.ssap + ' · ') : '') + 'SNEP ' + (lastTag.p2p_snep.snep_code_name || 'PUT') + ' (' + (lastTag.p2p_snep.declared_length ?? lastTag.used_bytes ?? 0) + 'B NDEF)') : ''"></span><button type="button" class="btn-sm" @click="tab='clone'; cloneCardsOpen.clone_snep=true" title="Open Clone &amp; Tools #16 (NFCIP-1 Peer-to-Peer LLCP / SNEP NDEF Beam &amp; Receiver).">Beam / RX in #16</button></div></div>
             <div class="kv" x-show="lastTag.kovio"><div class="kv-label"><span class="tip-label" title="Kovio / Thinfilm NFC Barcode 128-bit or 256-bit anticollision-less ROM bitstream CRC-16 check and ISO 7816-6 manufacturer ID.">NFC Barcode ROM</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.kovio ? (lastTag.kovio.bitLength + '-bit · Mfg ' + lastTag.kovio.manufacturerHex + ' · CRC ' + lastTag.kovio.crcStoredHex + (lastTag.kovio.crcValid ? ' (VALID)' : ' (Unverified)')) : ''"></div></div>
             <div class="kv" x-show="lastTag.b_prime"><div class="kv-label"><span class="tip-label" title="Innovatron ISO 14443-B' (B-Prime) Answer-To-Reset captured via APGEN (01 0F FF FF 00 10) over PN532 Type-B InCommunicateThru.">Innovatron B' ATR</span></div><div class="kv-val mono" style="font-size:12px" x-text="lastTag.b_prime ? (lastTag.b_prime.atrHex + (lastTag.b_prime.records && lastTag.b_prime.records.length ? (' · ' + lastTag.b_prime.records.length + ' Calypso SFI rec(s)') : '')) : ''"></div></div>
           </div>
@@ -458,7 +458,7 @@
           <div class="kv">
             <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
               <div class="kv-label" style="margin:0"><span class="tip-label" title="ICAO Doc 9303 Electronic Machine Readable Travel Document (EF.CardAccess 011C PACE OIDs &amp; LDS AID A0000002471001).">ICAO 9303 ePassport / eMRTD</span></div>
-              <button type="button" class="btn-sm" @click="openBacLab()" title="Open Clone &amp; Other #14 to derive offline MRZ BAC keys and test Basic Access Control mutual authentication.">BAC Auth in #14</button>
+              <button type="button" class="btn-sm" @click="openBacLab()" title="Open Clone &amp; Tools #14 to derive offline MRZ BAC keys and test Basic Access Control mutual authentication.">BAC Auth in #14</button>
             </div>
             <div class="kv-val" style="margin-top:3px" x-text="lastTag.security_card.epassport.paceSupported ? ('Active · PACE Supported' + (lastTag.security_card.epassport.paceProtocols && lastTag.security_card.epassport.paceProtocols.length ? (' (' + lastTag.security_card.epassport.paceProtocols.map((p) => p.name).join(', ') + ')') : '')) : 'Active · BAC / Standard MRTD'"></div>
           </div>
@@ -479,7 +479,7 @@
           <div class="kv" style="border-left:3px solid var(--purple)">
             <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
               <div class="kv-label" style="margin:0"><span class="tip-label" title="OSPT Alliance CIPURSE Rev2 open transit smartcard architecture (CIPURSE-L / S / T) with 3-pass AES-128 challenge-response mutual authentication (00 84 / 00 82).">OSPT CIPURSE Rev2 Transit Smartcard</span></div>
-              <button type="button" class="btn-sm" @click="openCipurseLab()" title="Open Clone &amp; Other #12 to run OSPT CIPURSE AES-128 mutual authentication and read/write CIPURSE elementary files.">Auth / R/W in #12</button>
+              <button type="button" class="btn-sm" @click="openCipurseLab()" title="Open Clone &amp; Tools #12 to run OSPT CIPURSE AES-128 mutual authentication and read/write CIPURSE elementary files.">Auth / R/W in #12</button>
             </div>
             <div class="kv-val mono" style="font-size:12px;margin-top:3px" x-text="(lastTag.security_card.cipurse.profile || 'CIPURSE') + ' · AID ' + (lastTag.security_card.cipurse.aid || '4144204631') + (lastTag.security_card.cipurse.ef2ff7Hex ? (' · EF.ID_INFO: ' + lastTag.security_card.cipurse.ef2ff7Hex.slice(0, 32)) : '')"></div>
           </div>
@@ -525,7 +525,7 @@
           <span class="pill" :class="lastTag && lastTag.ntag22x && lastTag.ntag22x.mirrorEnabled ? 'pill-green' : 'pill-amber'" title="Indicates whether CFG_B0 bit 7 (MIRROR_EN) dynamic SUN-CMAC ASCII mirroring is currently active on this NTAG 223/224 DNA tag." x-text="lastTag && lastTag.ntag22x ? (lastTag.ntag22x.mirrorEnabled ? ('SUN Mirror Active (' + lastTag.ntag22x.mirrorLen + 'B)') : 'SUN Mirror Off') : ''"></span>
           <span class="pill" x-show="lastTag && lastTag.ntag22x && lastTag.ntag22x.ttStatus" :class="lastTag && lastTag.ntag22x && lastTag.ntag22x.ttStatus && lastTag.ntag22x.ttStatus.intact ? 'pill-green' : 'pill-red'" title="Live 5-byte READ_TT_STATUS (0xA4 0x00) physical StatusDetect tamper loop / capacitive sensor state." x-text="lastTag && lastTag.ntag22x && lastTag.ntag22x.ttStatus ? ((lastTag.ntag22x.ttStatus.intact ? 'Seal Intact' : 'Tamper Open') + ' (' + lastTag.ntag22x.ttStatus.mirrorAscii.slice(0, 2) + (lastTag.ntag22x.ttStatus.capacitive && lastTag.ntag22x.ttStatus.capacitive.capacitancePf !== null ? (' · ' + lastTag.ntag22x.ttStatus.capacitive.capacitancePf + ' pF') : '') + ')') : ''"></span>
           <span class="pill pill-purple" x-text="lastTag ? lastTag.chip : ''"></span>
-          <button class="btn-sm btn-primary" @click="openTagInNtag22xLab()" title="Load this NTAG 223/224 DNA tag's SUN URL, UID, counter, and StatusDetect state into Clone &amp; Other #6 (NTAG 223/224 DNA SUN Provisioner, Verifier &amp; Tap Simulator).">Open in NTAG 22x Lab (#6)</button>
+          <button class="btn-sm btn-primary" @click="openTagInNtag22xLab()" title="Load this NTAG 223/224 DNA tag's SUN URL, UID, counter, and StatusDetect state into Clone &amp; Tools #6 (NTAG 223/224 DNA SUN Provisioner, Verifier &amp; Tap Simulator).">Open in NTAG 22x Lab (#6)</button>
         </div>
       </h3>
       <template x-if="lastTag && lastTag.ntag22x">
@@ -546,10 +546,10 @@
           <template x-if="lastTag.ntag22x.sun && lastTag.ntag22x.sun.length">
             <div class="kv" style="border-left:3px solid var(--green)" x-data="{ get sp22() { return readNtag22xSunPreview(lastTag); } }">
               <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
-                <div class="kv-label" style="margin:0"><span class="tip-label" title="Live browser-side verification of the tapped NTAG 223/224 DNA 8-byte truncated AES-128 SUN-CMAC using the SUNCMAC_KEY configured in Clone &amp; Other #6 (defaults to factory all-zeros 00..00).">NTAG 223/224 DNA Live SUN-CMAC Cryptogram Readout</span></div>
+                <div class="kv-label" style="margin:0"><span class="tip-label" title="Live browser-side verification of the tapped NTAG 223/224 DNA 8-byte truncated AES-128 SUN-CMAC using the SUNCMAC_KEY configured in Clone &amp; Tools #6 (defaults to factory all-zeros 00..00).">NTAG 223/224 DNA Live SUN-CMAC Cryptogram Readout</span></div>
                 <div class="row" style="gap:6px">
-                  <span class="pill" :class="sp22 && sp22.verified && sp22.verified.cmacVerified ? 'pill-green' : 'pill-amber'" style="font-size:11px;cursor:help" title="Indicates whether the tapped URL's 16-hex odd-byte truncated AES-128 SUN-CMAC verified under the active SUNCMAC_KEY in Clone &amp; Other #6." x-text="sp22 && sp22.verified ? (sp22.verified.cmacVerified ? ('CMAC Verified · UID ' + sp22.verified.uid + ' · Tap #' + sp22.verified.counter) : 'Custom SUN Key Required (Set Key in #6)') : 'SUN Token Detected'"></span>
-                  <button type="button" class="btn-sm" @click="openTagInNtag22xLab()" title="Open this tapped SUN URL in Clone &amp; Other #6 to verify with a custom SUNCMAC_KEY or test monotonic replay protection.">Verify / Set Key in #6</button>
+                  <span class="pill" :class="sp22 && sp22.verified && sp22.verified.cmacVerified ? 'pill-green' : 'pill-amber'" style="font-size:11px;cursor:help" title="Indicates whether the tapped URL's 16-hex odd-byte truncated AES-128 SUN-CMAC verified under the active SUNCMAC_KEY in Clone &amp; Tools #6." x-text="sp22 && sp22.verified ? (sp22.verified.cmacVerified ? ('CMAC Verified · UID ' + sp22.verified.uid + ' · Tap #' + sp22.verified.counter) : 'Custom SUN Key Required (Set Key in #6)') : 'SUN Token Detected'"></span>
+                  <button type="button" class="btn-sm" @click="openTagInNtag22xLab()" title="Open this tapped SUN URL in Clone &amp; Tools #6 to verify with a custom SUNCMAC_KEY or test monotonic replay protection.">Verify / Set Key in #6</button>
                 </div>
               </div>
               <div class="mono" style="font-size:11.5px;word-break:break-all" x-show="sp22 && sp22.verified" x-text="sp22 && sp22.verified ? ('Token: ' + sp22.verified.mirrorAscii + '  |  DynamicSUNData: ' + sp22.verified.dynamicSunHex + (sp22.verified.statusDetect && sp22.verified.ttDecoded ? ('  |  StatusDetect: ' + sp22.verified.ttDecoded.state) : '')) : ''"></div>
@@ -568,8 +568,8 @@
           <span class="pill" x-show="lastTag && lastTag.desfire && lastTag.desfire.ttStatus" :class="lastTag && lastTag.desfire && lastTag.desfire.ttStatus && !lastTag.desfire.ttStatus.tampered ? 'pill-green' : 'pill-red'" :title="lastTag && lastTag.desfire && lastTag.desfire.ttStatus ? lastTag.desfire.ttStatus.summary : 'NTAG 424 DNA TagTamper GetTTStatus (0xF7) permanent and live conductive loop status.'" x-text="lastTag && lastTag.desfire && lastTag.desfire.ttStatus ? ('TagTamper ' + (lastTag.desfire.ttStatus.permChar || '?') + (lastTag.desfire.ttStatus.currChar || '?')) : ''"></span>
           <span class="pill pill-purple" title="Identified DESFire / NTAG 413 / NTAG 424 silicon generation and non-volatile storage size." x-text="lastTag && lastTag.desfire ? lastTag.desfire.chip : ''"></span>
           <button type="button" class="btn-sm" x-show="lastTag && hasMemoryExplorer(lastTag) && !(lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.ndefFileSettings)" @click="inspectDesfireExplorer()" title="Jump to Memory Explorer to inspect this DESFire card's 28-byte GetVersion silicon descriptor and plain-readable application files.">Inspect in Memory Explorer</button>
-          <button type="button" class="btn-sm btn-blue" x-show="lastTag && lastTag.desfire && !lastTag.desfire.ntag424" @click="openDesfireLab()" title="Open Clone &amp; Other #12 with this card's first DESFire AID pre-filled for EV2/AES/3DES/DES mutual authentication and file Read/Write.">Auth / Files in #12</button>
-          <button class="btn-sm btn-primary" x-show="lastTag && lastTag.desfire && (lastTag.desfire.ntag424 || (lastTag.desfire.sun && lastTag.desfire.sun.length))" @click="openTagInNtag424Lab()" title="Load this NTAG 424 DNA tag's SUN URL, UID, and File 02 SDM configuration into Clone &amp; Other #13 (NTAG 424 DNA Provisioner, SUN Verifier &amp; Tap Simulator).">Open in NTAG 424 Lab</button>
+          <button type="button" class="btn-sm btn-blue" x-show="lastTag && lastTag.desfire && !lastTag.desfire.ntag424" @click="openDesfireLab()" title="Open Clone &amp; Tools #12 with this card's first DESFire AID pre-filled for EV2/AES/3DES/DES mutual authentication and file Read/Write.">Auth / Files in #12</button>
+          <button class="btn-sm btn-primary" x-show="lastTag && lastTag.desfire && (lastTag.desfire.ntag424 || (lastTag.desfire.sun && lastTag.desfire.sun.length))" @click="openTagInNtag424Lab()" title="Load this NTAG 424 DNA tag's SUN URL, UID, and File 02 SDM configuration into Clone &amp; Tools #13 (NTAG 424 DNA Provisioner, SUN Verifier &amp; Tap Simulator).">Open in NTAG 424 Lab</button>
         </div>
       </h3>
       <template x-if="lastTag && lastTag.desfire">
@@ -608,10 +608,10 @@
           <template x-if="lastTag.desfire.sun && lastTag.desfire.sun.length">
             <div class="kv" style="margin-bottom:10px;border-left:3px solid var(--green)" x-data="{ get sp() { return readSunPreview(lastTag); } }">
               <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px">
-                <div class="kv-label" style="margin:0"><span class="tip-label" title="Live browser-side preview of the tapped NTAG 424 DNA Secure Unique NFC (SUN) cryptogram using the SDM keys configured in Clone &amp; Other #13 (defaults to factory all-zeros 00..00).">NTAG 424 DNA Live SUN Cryptogram Readout</span></div>
+                <div class="kv-label" style="margin:0"><span class="tip-label" title="Live browser-side preview of the tapped NTAG 424 DNA Secure Unique NFC (SUN) cryptogram using the SDM keys configured in Clone &amp; Tools #13 (defaults to factory all-zeros 00..00).">NTAG 424 DNA Live SUN Cryptogram Readout</span></div>
                 <div class="row" style="gap:6px">
-                  <span class="pill" :class="sp && sp.verified && sp.verified.cmacVerified ? 'pill-green' : 'pill-amber'" style="font-size:11px;cursor:help" title="Indicates whether the tapped URL's truncated 8-byte AES-CMAC verified under the active SDM keys in Clone &amp; Other #13." x-text="sp && sp.verified ? (sp.verified.cmacVerified ? ('CMAC Verified · UID ' + sp.verified.uid + ' · Tap #' + sp.verified.counter) : 'Custom SDM Key Required (Set Key in #13)') : 'SUN Parameters Detected'"></span>
-                  <button type="button" class="btn-sm" @click="openTagInNtag424Lab()" title="Open this tapped SUN URL in Clone &amp; Other #13 to test custom SDM keys or monotonic replay protection.">Verify / Set Key in #13</button>
+                  <span class="pill" :class="sp && sp.verified && sp.verified.cmacVerified ? 'pill-green' : 'pill-amber'" style="font-size:11px;cursor:help" title="Indicates whether the tapped URL's truncated 8-byte AES-CMAC verified under the active SDM keys in Clone &amp; Tools #13." x-text="sp && sp.verified ? (sp.verified.cmacVerified ? ('CMAC Verified · UID ' + sp.verified.uid + ' · Tap #' + sp.verified.counter) : 'Custom SDM Key Required (Set Key in #13)') : 'SUN Parameters Detected'"></span>
+                  <button type="button" class="btn-sm" @click="openTagInNtag424Lab()" title="Open this tapped SUN URL in Clone &amp; Tools #13 to test custom SDM keys or monotonic replay protection.">Verify / Set Key in #13</button>
                 </div>
               </div>
               <div class="mono" style="font-size:11.5px;word-break:break-all" x-show="sp && sp.verified" x-text="sp && sp.verified ? ((sp.verified.encryptedPicc ? ('PICCData: ' + (sp.params.picc_data || sp.params.p || sp.params.picc || '-')) : ('Plain UID: ' + sp.verified.uidCompact + ' · Counter: ' + sp.verified.counter)) + '  |  SDMMAC: ' + (sp.params.cmac || sp.params.c || sp.params.m || '-') + (sp.verified.matchedScope && sp.verified.matchedScope !== 'none' ? ('  |  MAC Scope: ' + sp.verified.matchedScope) : '')) : ''"></div>
@@ -678,7 +678,7 @@
         <div class="row">
           <span class="pill pill-blue" title="Decoded filament material type and subtype." x-text="lastTag && lastTag.filament_tag ? (lastTag.filament_tag.detailed_material || lastTag.filament_tag.material) : ''"></span>
           <span class="pill" :class="lastTag && lastTag.filament_tag && lastTag.filament_tag.rsa_signature_present ? 'pill-green' : 'pill-amber'" x-show="lastTag && lastTag.filament_tag && lastTag.filament_tag.format === 'bambu_lab'" title="Indicates whether Sectors 10-15 contain a 256-byte Bambu Lab RSA-2048 signature block." x-text="lastTag && lastTag.filament_tag && lastTag.filament_tag.rsa_signature_present ? 'RSA-2048 Signed' : 'Unsigned'"></span>
-          <button class="btn-sm btn-primary" @click="loadFilamentFromReadTab()" title="Open these filament specifications in the Write tab NDEF Record Editor (OpenSpool / OpenTag3D) or Clone &amp; Other #4 Filament Spool Writer (Bambu Lab / Anycubic / Creality).">Edit / Write Spool</button>
+          <button class="btn-sm btn-primary" @click="loadFilamentFromReadTab()" title="Open these filament specifications in the Write tab NDEF Record Editor (OpenSpool / OpenTag3D) or Clone &amp; Tools #4 Filament Spool Writer (Bambu Lab / Anycubic / Creality).">Edit / Write Spool</button>
         </div>
       </h3>
       <p class="muted" style="margin-top:0;margin-bottom:10px;font-size:12.5px" x-text="lastTag && lastTag.filament_tag ? lastTag.filament_tag.summary : ''"></p>
@@ -698,7 +698,7 @@
         <span x-text="lastTag && lastTag.proprietary_tag ? ((lastTag.proprietary_tag.is_gaming ? 'Gaming Tag Analysis: ' : 'Non-NDEF Binary Analysis: ') + lastTag.proprietary_tag.platform) : ''"></span>
         <div class="row">
           <span class="pill pill-purple" title="Structural signature, key-derivation, checksum, and Shannon byte-entropy match confidence." x-text="lastTag && lastTag.proprietary_tag ? ('Confidence: ' + lastTag.proprietary_tag.confidence) : ''"></span>
-          <button type="button" class="btn-sm btn-primary" x-show="lastTag && lastTag.proprietary_tag && lastTag.proprietary_tag.kind === 'gaming_sega_aime'" @click="openAimeProvisioner()" title="Load this 20-digit BCD Access Code into Clone &amp; Other #9 to edit or provision onto a MIFARE Classic 1K card.">Provision / Edit in #9</button>
+          <button type="button" class="btn-sm btn-primary" x-show="lastTag && lastTag.proprietary_tag && lastTag.proprietary_tag.kind === 'gaming_sega_aime'" @click="openAimeProvisioner()" title="Load this 20-digit BCD Access Code into Clone &amp; Tools #9 to edit or provision onto a MIFARE Classic 1K card.">Provision / Edit in #9</button>
         </div>
       </h3>
       <p class="muted" style="margin-top:0;margin-bottom:10px;font-size:12.5px" x-text="lastTag && lastTag.proprietary_tag ? lastTag.proprietary_tag.summary : ''"></p>
@@ -1264,7 +1264,7 @@
       <div class="kv" style="margin-top:10px;border-left:3px solid var(--amber)" x-show="writeHasSunPlaceholders()">
         <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
           <span style="font-size:12px"><b>Dynamic SUN Placeholders Detected:</b> <code>Write to Tag</code> writes static NDEF records (and clears old SUN/SDM mirror flags). To arm per-tap hardware cryptographic URL mirroring, open this template in the Zero-Math SUN Provisioner.</span>
-          <button type="button" class="btn-sm btn-primary" @click="openWriteRecordInSunProvisioner()" :title="writeSunPlaceholderTarget() === 'ntag22x' ? 'Transfer this URL template into Clone &amp; Other #6 to auto-calculate MIRROR_PAGE + MIRROR_BYTE and provision NTAG 223/224 DNA hardware SUN-CMAC mirroring.' : 'Transfer this URL template into Clone &amp; Other #13 to auto-calculate File 02 byte offsets and provision NTAG 424 DNA hardware SDM mirroring.'" x-text="writeSunPlaceholderTarget() === 'ntag22x' ? 'Open in NTAG 22x SUN Provisioner (#6)' : 'Open in NTAG 424 SUN Provisioner (#13)'"></button>
+          <button type="button" class="btn-sm btn-primary" @click="openWriteRecordInSunProvisioner()" :title="writeSunPlaceholderTarget() === 'ntag22x' ? 'Transfer this URL template into Clone &amp; Tools #6 to auto-calculate MIRROR_PAGE + MIRROR_BYTE and provision NTAG 223/224 DNA hardware SUN-CMAC mirroring.' : 'Transfer this URL template into Clone &amp; Tools #13 to auto-calculate File 02 byte offsets and provision NTAG 424 DNA hardware SDM mirroring.'" x-text="writeSunPlaceholderTarget() === 'ntag22x' ? 'Open in NTAG 22x SUN Provisioner (#6)' : 'Open in NTAG 424 SUN Provisioner (#13)'"></button>
         </div>
       </div>
 
@@ -1312,13 +1312,13 @@
     </div>
   </div>
 
-  <!-- ==================== CLONE & OTHER TAB ==================== -->
+  <!-- ==================== CLONE & TOOLS TAB ==================== -->
   <div x-show="tab==='clone'">
-    <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('clone-other-tab')" @keydown.enter="openReadmeTab('clone-other-tab')" title="Open Clone &amp; Other Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
+    <div class="kv row doc-banner" role="button" tabindex="0" @click="openReadmeTab('clone-tools-tab')" @keydown.enter="openReadmeTab('clone-tools-tab')" title="Open Clone &amp; Tools Tab documentation in README" style="margin-bottom:12px;font-size:12.5px;justify-content:space-between;flex-wrap:wrap;gap:8px">
       <div style="flex:1;min-width:260px"><b>Clone, Keys, Security &amp; Advanced Tag Tools:</b> Clone or batch-clone tags, erase/format, write 3D printer filament spools, configure NTAG21x passwords/mirroring/OTP locks, provision NTAG 223/224 DNA (StatusDetect) &amp; NTAG 424 DNA (TagTamper) SUN anti-cloning tags, authenticate Ultralight C (3DES) &amp; Ultralight AES (<code>CMAC_PROT</code>), manage MIFARE Classic dictionaries/MAD1/Value Blocks/Sega Aime/Gen1a-Gen4 Magic Cards, run DESFire &amp; OSPT CIPURSE file ops, test offline ePassport BAC, drive raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio tags, and push/receive NFCIP-1 LLCP/SNEP NDEF beams.</div>
       <div class="row" style="gap:6px">
-        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 16 Clone &amp; Other tool cards.">Expand All</button>
-        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 16 Clone &amp; Other tool cards.">Collapse All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(true)" title="Expand all 16 Clone &amp; Tools tool cards.">Expand All</button>
+        <button class="btn-sm" @click.stop="setAllCloneCards(false)" title="Collapse all 16 Clone &amp; Tools tool cards.">Collapse All</button>
       </div>
     </div>
 
@@ -1338,11 +1338,11 @@
           <div class="kv-val" x-text="lastTag ? (lastTag.chip + ' · UID ' + lastTag.uid + ' · ' + lastTag.records.length + ' record(s)') : 'None - read a tag on the Read tab first'"></div>
           <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px;gap:8px" x-show="lastTag && lastTag.desfire && lastTag.desfire.ntag424 && lastTag.desfire.ntag424.sdmEnabled">
             <span class="muted" style="font-size:11.5px"><b>NTAG 424 DNA Anti-Cloning Note:</b> Cloning in NDEF Mode copies only the single static snapshot URL from the last tap (hardware AES-128 keys cannot be extracted, so a SUN verifier rejects the clone on UID/CMAC/replay check).</span>
-            <button type="button" class="btn-sm btn-blue" @click="openTagInNtag424Lab()" title="Open Clone &amp; Other #13 to provision a fresh genuine NTAG 424 DNA tag with your SUN URL template and AES-128 keys.">Provision in #13</button>
+            <button type="button" class="btn-sm btn-blue" @click="openTagInNtag424Lab()" title="Open Clone &amp; Tools #13 to provision a fresh genuine NTAG 424 DNA tag with your SUN URL template and AES-128 keys.">Provision in #13</button>
           </div>
           <div class="row" style="justify-content:space-between;align-items:center;margin-top:6px;gap:8px" x-show="lastTag && lastTag.ntag22x && lastTag.ntag22x.mirrorEnabled">
             <span class="muted" style="font-size:11.5px"><b>NTAG 223/224 DNA Anti-Cloning Note:</b> Cloning copies only the static snapshot URL from the last tap (write-only <code>SUNCMAC_KEY</code> pages always read as <code>00 00 00 00</code>, so a SUN verifier rejects clones on UID/CMAC/replay check).</span>
-            <button type="button" class="btn-sm btn-blue" @click="openTagInNtag22xLab()" title="Open Clone &amp; Other #6 to provision a fresh genuine NTAG 223/224 DNA tag with your SUN URL template and AES-128 SUNCMAC_KEY.">Provision in #6</button>
+            <button type="button" class="btn-sm btn-blue" @click="openTagInNtag22xLab()" title="Open Clone &amp; Tools #6 to provision a fresh genuine NTAG 223/224 DNA tag with your SUN URL template and AES-128 SUNCMAC_KEY.">Provision in #6</button>
           </div>
         </div>
         <div class="grid2" style="gap:10px">
@@ -4700,9 +4700,9 @@
             <span x-show="draft.format === 'bambu_lab'">Bambu Lab RFID tags use raw MIFARE Classic 1K sectors (Blocks 1-16 with HKDF-SHA256 keys and RSA-2048 signatures in Sectors 10-15), not NDEF records.</span>
             <span x-show="draft.format === 'anycubic_ace'">Anycubic ACE Pro tags use raw Type 2 pages (Pages 4-31 with 0x7B magic header), not NDEF records.</span>
             <span x-show="draft.format === 'creality_cfs'">Creality CFS tags use raw MIFARE Classic 1K Sector 1 blocks (Blocks 4-6 ASCII layout), not NDEF records.</span>
-            Use <b>#4. 3D Printer Filament Spool Writer</b> in the <b>Clone &amp; Other</b> tab to write or export this format.
+            Use <b>#4. 3D Printer Filament Spool Writer</b> in the <b>Clone &amp; Tools</b> tab to write or export this format.
           </div>
-          <button class="btn-sm btn-primary" @click="openFilamentCloneLab(draft.format)" title="Switch to the Clone &amp; Other tab and open #4. 3D Printer Filament Spool Writer with this format pre-selected.">Open Filament Spool Writer (Clone &amp; Other #4)</button>
+          <button class="btn-sm btn-primary" @click="openFilamentCloneLab(draft.format)" title="Switch to the Clone &amp; Tools tab and open #4. 3D Printer Filament Spool Writer with this format pre-selected.">Open Filament Spool Writer (Clone &amp; Tools #4)</button>
         </div>
 
         <!-- NDEF filament fields (OpenSpool / OpenTag3D) -->
@@ -4792,8 +4792,8 @@
       <button class="btn-primary" style="justify-content:center;padding:10px" x-show="webSerialSupported" @click="connectFromModal('webserial')" :disabled="busy" title="Connect directly to a USB PN532 reader over Web Serial (zero install; auto-negotiates Turbo HSU on NULLLAB CH343P &amp; Teyleten CH340E modules).">
         Connect USB PN532 (Web Serial)
       </button>
-      <button :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" style="justify-content:center;padding:10px" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH340E (Teyleten V2.0) &amp; WCH CH343P / CDC-ACM (NULLLAB) drivers on Android Chrome OTG or driverless Linux.">
-        Connect USB OTG / WebUSB (Android &amp; Direct USB)
+      <button :class="webSerialSupported ? 'btn-blue' : 'btn-primary'" style="justify-content:center;padding:10px" x-show="webUsbSupported" @click="connectFromModal('webusb')" :disabled="busy" title="Connect directly over WebUSB using built-in WCH CH34x, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U (CCID) drivers across desktop Chrome/Edge, driverless Linux, and Android USB OTG.">
+        Connect WebUSB (Direct USB / ACR122U / OTG)
       </button>
       <button class="btn-blue" style="justify-content:center;padding:10px" x-show="bridgeAvailable" @click="connectFromModal('bridge')" :disabled="busy" title="Connect to a USB PN532 reader through the local pn532_bridge.py server.">
         Connect via Local Python Bridge
@@ -4845,7 +4845,7 @@
       <ul class="md-list" style="margin-top:0">
         <li><b>Read:</b> ~20 Hz interleaved Auto-Scan is on by default - tap any tag (or import <code>.json</code>, <code>.pm3json</code>, <code>.mdjson</code>, <code>.nfc</code>, <code>.picopass</code>, <code>.dfc</code>, <code>.trace</code>, <code>.mct</code>/<code>.eml</code>, single or multi-tag <code>.bin</code>/<code>.mfd</code>, <code>.ndef</code>). Click any NDEF record card to expand full fields, or hover/click any byte in the Memory Explorer for live bit-by-bit spec meanings.</li>
         <li><b>Write:</b> Pick from 32 NDEF record types, drag-reorder them, meter capacity across NTAG / DNA / Ultralight AES / ST25TB sizes, optionally prepend a Lock Control TLV (<code>0x01</code>) or append post-<code>0xFE</code> hidden data, and write with automatic verification.</li>
-        <li><b>Clone &amp; Other:</b> 17 tools covering Clone/Batch Clone (incl. Amiibo UID re-keying), Erase, double-guarded OTP Lock, 3D Filament Spools, NTAG21x &amp; NTAG 223/224/424 DNA SUN Provisioning, Ultralight C/AES, MIFARE Classic Keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, ePassport BAC, raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio, NFCIP-1 LLCP/SNEP Beam, and the Magic Card Detector &amp; Soft-Bricked Tag Unbricker.</li>
+        <li><b>Clone &amp; Tools:</b> 17 tools covering Clone/Batch Clone (incl. Amiibo UID re-keying), Erase, double-guarded OTP Lock, 3D Filament Spools, NTAG21x &amp; NTAG 223/224/424 DNA SUN Provisioning, Ultralight C/AES, MIFARE Classic Keys/Sega Aime/Gen1a-Gen4 Magic Cards, DESFire &amp; OSPT CIPURSE, ePassport BAC, raw <code>InCommunicateThru</code> Type-B/B'/PicoPass/Kovio, NFCIP-1 LLCP/SNEP Beam, and the Magic Card Detector &amp; Soft-Bricked Tag Unbricker.</li>
         <li><b>Emulate:</b> Emulate a phone-scannable Type 4 NDEF or FeliCa target, or run the External Reader Protocol Analyzer &amp; Programmable APDU Responder.</li>
         <li><b>Terminal &amp; Activity Log:</b> Send manual PN532/APDU/raw RF commands, run multi-step Protocol Sequencer scripts &amp; NDEF Boundary QA vectors, and inspect or export logs to Wireshark <code>.pcap</code> or JSON.</li>
         <li><b>Hooks:</b> Map Tag UIDs (or <code>*</code>) to HTTP <code>GET</code> (<code>{uid}</code> &amp; <code>{tag_data}</code>) or <code>POST</code> (complete tag JSON) webhooks with 3s cooldown debounce, per-hook ON/OFF, sorting, and Save/Load config.</li>

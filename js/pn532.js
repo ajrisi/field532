@@ -151,7 +151,13 @@ export class PN532Driver {
             throw retryErr || firstErr;
           }
           let recovered = false;
-          for (const candidateBaud of HSU_TURBO_BAUD_CANDIDATES) {
+          const isMacWebSerial = this.transport && this.transport.constructor && this.transport.constructor.name === 'WebSerialTransport'
+            && typeof navigator !== 'undefined'
+            && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+          const recoveryCandidates = isMacWebSerial
+            ? HSU_TURBO_BAUD_CANDIDATES.filter((b) => Number(b) !== 1288000)
+            : HSU_TURBO_BAUD_CANDIDATES;
+          for (const candidateBaud of recoveryCandidates) {
             if (candidateBaud === initialBaud) continue;
             try {
               await this.transport.setBaudRate(candidateBaud);
@@ -638,7 +644,12 @@ export class PN532Driver {
       : ((this.boardProfile && Array.isArray(this.boardProfile.turboCandidates) && this.boardProfile.turboCandidates.length)
         ? this.boardProfile.turboCandidates
         : [921600, 460800, 230400, 115200]);
-    const ordered = Array.from(new Set([...rawList.map(Number), startBaud, 115200]))
+    const isMacWebSerial = !Array.isArray(candidates)
+      && this.transport && this.transport.constructor && this.transport.constructor.name === 'WebSerialTransport'
+      && typeof navigator !== 'undefined'
+      && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+    const filteredList = isMacWebSerial ? rawList.filter((b) => Number(b) !== 1288000) : rawList;
+    const ordered = Array.from(new Set([...filteredList.map(Number), startBaud, 115200]))
       .filter((b) => BAUD_RATE_CODES[b] !== undefined);
 
     const attempts = [];
@@ -695,6 +706,27 @@ export class PN532Driver {
               // Keep probing
             }
           }
+        }
+        if (!synced && typeof this.transport.pulseReset === 'function') {
+          try {
+            await this.transport.setBaudRate(115200);
+            await this.transport.pulseReset({ pulseMs: 25, bootMs: 45 });
+            await this.sendCommand(CMD_SAM_CONFIGURATION, new Uint8Array([0x01, 0x14, 0x01]), {
+              timeoutMs: 400,
+              prependBytes: WAKEUP_SEQUENCE,
+              logSummary: 'SAMConfiguration (Turbo Fallback Reset @ 115200 bps)',
+            });
+            await this.getFirmwareVersion(300);
+            this.currentBaudRate = 115200;
+            synced = true;
+          } catch {
+            // Still unsynced
+          }
+        }
+        if (!synced) {
+          throw new PN532Error(
+            `Turbo HSU switch to ${targetBaud.toLocaleString()} bps lost serial sync (host OS/driver could not lock ${targetBaud.toLocaleString()} bps). Unplug and replug the PN532 USB cable to reset to 115,200 bps.`,
+          );
         }
       }
     }
@@ -767,7 +799,7 @@ export class PN532Driver {
   }
 
   // --- Initiator Commands ---
-  async inListPassiveTarget(maxTg = 1, brTy = 0x00, initiatorData = new Uint8Array(0), timeoutMs = 1200, { quietEmpty = false, quietTimeout = false } = {}) {
+  async inListPassiveTarget(maxTg = 1, brTy = 0x00, initiatorData = new Uint8Array(0), timeoutMs = 1200, { quiet = false, quietEmpty = false, quietTimeout = false } = {}) {
     // Per NXP UM0701-02 §7.3.5: Type B (0x03) requires 1B AFI, and FeliCa (0x01/0x02) requires 5B Polling payload
     let initData = initiatorData instanceof Uint8Array ? initiatorData : new Uint8Array(initiatorData || []);
     if (!initData.length) {
@@ -781,6 +813,7 @@ export class PN532Driver {
         timeoutMs,
         logSummary: `InListPassiveTarget (BrTy=0x${brTy.toString(16).padStart(2, '0')})`,
         category: 'tag',
+        quiet,
         quietEmptyTarget: quietEmpty,
         quietTimeout,
       },

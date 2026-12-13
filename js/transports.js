@@ -133,16 +133,18 @@ export class WebSerialTransport extends BufferedTransport {
     const serialPort = port || await navigator.serial.requestPort();
     if (!serialPort) throw new Error('No serial port selected');
     this._port = serialPort;
-    if (!serialPort.readable && !serialPort.writable) {
-      await serialPort.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
-    }
-    // Explicitly de-assert DTR & RTS on open and allow 27.12 MHz crystal / RSTPD_N to settle (CH340E pin 5 RTS#)
-    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
     const info = typeof serialPort.getInfo === 'function' ? serialPort.getInfo() : {};
     const vid = info.usbVendorId ? info.usbVendorId.toString(16).toLowerCase().padStart(4, '0') : '';
     const pid = info.usbProductId ? info.usbProductId.toString(16).toLowerCase().padStart(4, '0') : '';
     this.usbInfo = { vid, pid };
     this.boardProfile = detectBoardProfile({ vid, pid });
+    if (!serialPort.readable && !serialPort.writable) {
+      await serialPort.open({ baudRate: baudrate, dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
+    }
+    // De-assert DTR/RTS only on CH340/Teyleten boards (pin 5 RTS# -> RSTPD_N); keep CDC-ACM DTR active on NULLLAB CH343P
+    if (this.boardProfile.isTeyleten || this.boardProfile.id === 'wch_ch340') {
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    }
     this.baudRate = Number(baudrate) || 115200;
     this.label = formatTransportBoardLabel('Web Serial', this.boardProfile, vid, pid);
     this._writer = serialPort.writable.getWriter();
@@ -184,7 +186,9 @@ export class WebSerialTransport extends BufferedTransport {
     this._writer = null;
     try { await port.close(); } catch {}
     await port.open({ baudRate: Number(baudrate), dataBits: 8, stopBits: 1, parity: 'none', flowControl: 'none' });
-    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    if (this.boardProfile && (this.boardProfile.isTeyleten || this.boardProfile.id === 'wch_ch340')) {
+      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    }
     this.baudRate = Number(baudrate);
     this._writer = port.writable.getWriter();
     this._reader = port.readable.getReader();
@@ -729,7 +733,8 @@ export class WebUsbTransport extends BufferedTransport {
       await this.setSignals({ dataTerminalReady: false, requestToSend: false });
     } else {
       await this._ctrlInVendor(0x5F, 0, 0, 8).catch(() => {});
-      await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+      // Keep DTR asserted (0x01) on CDC-ACM / NULLLAB CH343P so the bridge forwards UART frames
+      await this.setSignals({ dataTerminalReady: true, requestToSend: false });
       await this._applyDeviceBaud(targetBaud);
     }
 
@@ -820,7 +825,8 @@ export class WebUsbTransport extends BufferedTransport {
   async setBaudRate(baudrate) {
     if (!this._device) throw new Error('WebUSB device not open');
     await this._applyDeviceBaud(baudrate);
-    await this.setSignals({ dataTerminalReady: false, requestToSend: false });
+    const keepDtr = this._protocol === 'cdc_ch343';
+    await this.setSignals({ dataTerminalReady: keepDtr, requestToSend: false });
   }
 
   async close() {

@@ -1,6 +1,6 @@
 // Field532 Service Worker - enables offline-capable installable PWA
 
-const CACHE_NAME = 'field532-v1.3.8';
+const CACHE_NAME = 'field532-v1.3.9';
 const APP_SHELL = [
   './',
   './index.html',
@@ -71,6 +71,7 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/bridge/') || event.request.method !== 'GET') {
     return;
   }
+  const isLocalDev = url.hostname === 'localhost' || url.hostname === '127.0.0.1';
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
@@ -82,7 +83,8 @@ self.addEventListener('fetch', (event) => {
           return resp;
         })
         .catch(() => cached || (event.request.mode === 'navigate' ? caches.match('./index.html') : undefined));
-      return cached || networkFetch;
+      // Always prefer live network on localhost so local edits take effect immediately; cache-first offline-capable on production hosts
+      return isLocalDev ? networkFetch : (cached || networkFetch);
     }),
   );
 });

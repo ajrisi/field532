@@ -199,7 +199,7 @@ window.pn532App = function () {
     profiles: [],
     profileName: '',
 
-    // Clone & Other
+    // Clone & Tools
     cloneMode: 'ndef',
     filamentPresets: FILAMENT_PRESETS,
     crealityMaterialCodes: CREALITY_CFS_MATERIALS,
@@ -415,7 +415,7 @@ window.pn532App = function () {
     selfTestRunning: false,
     selfTestReport: null,
 
-    // Clone & Other collapsible cards (#1 Clone and #2 Erase default to open)
+    // Clone & Tools collapsible cards (#1 Clone and #2 Erase default to open)
     cloneCardsOpen: { clone_dup: true, clone_erase: true },
     // Labs
     labsOpen: {},
@@ -908,7 +908,9 @@ window.pn532App = function () {
       try {
         let transport;
         const requestedBaud = Number(this.baudrate) || 115200;
-        let opts = { baudrate: requestedBaud, autoTurbo: requestedBaud === 115200 };
+        // Connect immediately at 115,200 bps; Turbo HSU (460.8k/921.6k/1.288M) is opt-in via the baud selector or Hardware tab
+        // so macOS CDC-ACM / Web Serial drivers that cannot lock 1.288 Mbps never strand the PN532 mid-connect.
+        let opts = { baudrate: requestedBaud, autoTurbo: false };
         if (this.transportMode !== 'mock') {
           await this._claimHardwareFromOtherTabs();
         }
@@ -1579,20 +1581,26 @@ window.pn532App = function () {
                   0x00,
                   new Uint8Array(0),
                   probeMulti ? 260 : 160,
-                  { quietEmpty: true, quietTimeout: true },
+                  { quiet: true, quietEmpty: true, quietTimeout: true },
                 );
               } catch {}
 
-              // If 2 tags were previously on the coil and one was just removed,
-              // the remaining tag may still be in HALT — run an immediate cold RF wake to detect it.
+              // If 2 tags were previously on the coil and fewer than 2 responded (either because
+              // the currently viewed tag is still in ACTIVE/HALT after a read, or because one tag was removed),
+              // run an immediate cold RF wake whenever the currently displayed tag is missing from `found`
+              // so we never falsely switch away from a tag that is still sitting on the coil.
               if (multiActive && found.length < 2) {
                 singleWhileMultiTicks++;
-                if (found.length === 0 || singleWhileMultiTicks >= 2) {
+                const showingUid = this.lastTag ? this.lastTag.uid_compact : '';
+                const showingMissing = Boolean(showingUid)
+                  && !found.some((x) => fmtHex(x.uid).replace(/\s+/g, '') === showingUid);
+                if (found.length === 0 || showingMissing || singleWhileMultiTicks >= 2) {
                   singleWhileMultiTicks = 0;
                   await coldWake();
                   await driver.ensurePassiveRetries(0x03, { quiet: true });
                   try {
                     found = await driver.inListPassiveTarget(2, 0x00, new Uint8Array(0), 260, {
+                      quiet: true,
                       quietEmpty: true,
                       quietTimeout: true,
                     });
@@ -1612,6 +1620,7 @@ window.pn532App = function () {
                 await driver.ensurePassiveRetries(0x01, { quiet: true });
                 try {
                   found = await driver.inListPassiveTarget(1, secBrTy, new Uint8Array(0), 120, {
+                    quiet: true,
                     quietEmpty: true,
                     quietTimeout: true,
                   });
@@ -1628,7 +1637,7 @@ window.pn532App = function () {
                 const wasHeld = cardHeldOnCoil;
                 cardHeldOnCoil = true;
                 holdTicks = wasHeld ? (holdTicks + 1) : 0;
-                loopDelayMs = 85;
+                loopDelayMs = 150;
 
                 const uids = found.map((x) => fmtHex(x.uid).replace(/\s+/g, ''));
                 const presentKey = [...uids].sort().join(',');
@@ -1992,7 +2001,7 @@ window.pn532App = function () {
       let recToSave = { ...this.draft };
       if (recToSave.kind === 'filament') {
         if (recToSave.format !== 'openspool' && recToSave.format !== 'opentag3d') {
-          this.notify('Non-NDEF filament formats must be written from Clone & Other (#4 3D Printer Filament Spool Writer).', 'info');
+          this.notify('Non-NDEF filament formats must be written from Clone & Tools (#4 3D Printer Filament Spool Writer).', 'info');
           return;
         }
         const encoded = recToSave.format === 'openspool'
@@ -2315,7 +2324,7 @@ window.pn532App = function () {
       localStorage.setItem(PROFILES_KEY, JSON.stringify(this.profiles));
     },
 
-    // Clone & Other
+    // Clone & Tools
     async cloneTag() {
       if (!this.lastTag) return;
       await this._stopEmuIfRunning();
@@ -2829,12 +2838,12 @@ window.pn532App = function () {
       }
       this.tab = 'clone';
       this.cloneCardsOpen.clone_desfire = true;
-      this.notify('Opened MIFARE DESFire Auth / File Workbench in Clone & Other #12', 'info');
+      this.notify('Opened MIFARE DESFire Auth / File Workbench in Clone & Tools #12', 'info');
     },
     openBacLab() {
       this.tab = 'clone';
       this.cloneCardsOpen.clone_bac = true;
-      this.notify('Opened ICAO 9303 ePassport MRZ BAC Workbench in Clone & Other #14', 'info');
+      this.notify('Opened ICAO 9303 ePassport MRZ BAC Workbench in Clone & Tools #14', 'info');
     },
     openUlAesLab() {
       this.ulcForm.mode = 'ulaes';
@@ -2845,7 +2854,7 @@ window.pn532App = function () {
       }
       this.tab = 'clone';
       this.cloneCardsOpen.clone_ulc = true;
-      this.notify('Opened MIFARE Ultralight AES Workbench in Clone & Other #8', 'info');
+      this.notify('Opened MIFARE Ultralight AES Workbench in Clone & Tools #8', 'info');
     },
     openCipurseLab() {
       if (this.lastTag?.security_card?.cipurse?.aid) {
@@ -2853,7 +2862,7 @@ window.pn532App = function () {
       }
       this.tab = 'clone';
       this.cloneCardsOpen.clone_desfire = true;
-      this.notify('Opened OSPT CIPURSE Workbench in Clone & Other #12', 'info');
+      this.notify('Opened OSPT CIPURSE Workbench in Clone & Tools #12', 'info');
     },
     async runCipurseAction(op) {
       if (op === 'write' && this.multiTargets && this.multiTargets.length > 1) {
@@ -3672,7 +3681,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
         this.tab = 'clone';
         this.cloneCardsOpen.clone_mirror = true;
         this.mirrorCardMode = 'ntag22x';
-        this.notify('Loaded URL template into Clone & Other #6 NTAG 223/224 DNA SUN Provisioner', 'info');
+        this.notify('Loaded URL template into Clone & Tools #6 NTAG 223/224 DNA SUN Provisioner', 'info');
         return;
       }
       if (full) {
@@ -3684,7 +3693,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       }
       this.tab = 'clone';
       this.cloneCardsOpen.clone_ntag424 = true;
-      this.notify('Loaded URL template into Clone & Other #13 NTAG 424 DNA SUN Provisioner', 'info');
+      this.notify('Loaded URL template into Clone & Tools #13 NTAG 424 DNA SUN Provisioner', 'info');
     },
 
     // --- NTAG 223 DNA / NTAG 224 DNA (and StatusDetect) Inspector, Provisioner, Verifier & Tap Simulator ---
@@ -3746,7 +3755,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       if (this.ntag22xVerifyUrl) {
         try { this.verifyNtag22xUrlAction(); } catch {}
       }
-      this.notify('Opened NTAG 223/224 DNA tag in Clone & Other #6', 'info');
+      this.notify('Opened NTAG 223/224 DNA tag in Clone & Tools #6', 'info');
     },
 
     onNtag22xChipChange() {
@@ -4097,7 +4106,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       if (this.ntag424VerifyUrl) {
         try { this.verifyNtag424UrlAction(); } catch {}
       }
-      this.notify('Opened NTAG 424 DNA tag in Clone & Other #13', 'info');
+      this.notify('Opened NTAG 424 DNA tag in Clone & Tools #13', 'info');
     },
 
     generateNtag424TestUrl() {
@@ -4866,7 +4875,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
         this.notify(`Loaded ${ft.format_label} filament spec into Write NDEF editor`);
       } else {
         this.openFilamentCloneLab(writableFormat);
-        this.notify(`Loaded ${ft.format_label} filament spec into Clone & Other (#4 Filament Spool Writer)`);
+        this.notify(`Loaded ${ft.format_label} filament spec into Clone & Tools (#4 Filament Spool Writer)`);
       }
     },
     async writeFilamentToTag() {
@@ -5164,7 +5173,12 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       await this._stopEmuIfRunning();
       this.busy = true;
       try {
-        const candidates = (this.boardProfile && this.boardProfile.supportsTurbo1288k)
+        // macOS AppleUSBCDCACMData over Web Serial reliably locks standard 921,600 bps (8x)
+        // but cannot lock non-standard 1,288,000 bps; keep 1.288M for Linux/Windows/WebUSB.
+        const isMacWebSerial = this.transportMode === 'webserial'
+          && typeof navigator !== 'undefined'
+          && /Mac/i.test(navigator.platform || navigator.userAgent || '');
+        const candidates = (this.boardProfile && this.boardProfile.supportsTurbo1288k && !isMacWebSerial)
           ? [1288000, 921600, 460800, 230400, 115200]
           : [921600, 460800, 230400, 115200];
         const res = await driver.negotiateTurboBaud({ candidates, bursts: 3 });
@@ -5295,7 +5309,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       finally { this.busy = false; }
     },
 
-    // ==================== CLONE & OTHER COLLAPSIBLE CARDS ====================
+    // ==================== CLONE & TOOLS COLLAPSIBLE CARDS ====================
     toggleCloneCard(id) {
       this.cloneCardsOpen[id] = !this.cloneCardsOpen[id];
     },
@@ -5398,7 +5412,7 @@ Field532 will temporarily override PN532 RATS/anticollision/parity CIU registers
       if (code) this.aimeForm.accessCode = code;
       this.tab = 'clone';
       this.cloneCardsOpen.clone_mfc = true;
-      this.notify('Opened Sega Aime / Banapassport Provisioner in Clone & Other #9', 'info');
+      this.notify('Opened Sega Aime / Banapassport Provisioner in Clone & Tools #9', 'info');
     },
 
     async provisionSegaAimeAction() {

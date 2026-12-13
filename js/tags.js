@@ -813,43 +813,75 @@ export class TagManager {
    * Re-select an ISO 14443-A card (required on real MIFARE Classic silicon after any failed Auth,
    * because failed authentication immediately transitions the card into HALT state).
    */
-  async _reselectIso14443A(timeoutMs = 180) {
+  async _reselectIso14443A(timeoutMs = 180, targetUid = null) {
+    const uidBytes = (targetUid instanceof Uint8Array && targetUid.length >= 4) ? targetUid : null;
+    const expectedCompact = uidBytes ? fmtHexCompact(uidBytes) : '';
+    const initUid = uidBytes
+      ? (uidBytes.length === 7
+        ? new Uint8Array([0x88, uidBytes[0], uidBytes[1], uidBytes[2]])
+        : uidBytes.slice(0, 4))
+      : new Uint8Array(0);
+    const matchesTarget = (t) => {
+      if (!t || !t.uid) return false;
+      if (!expectedCompact) return true;
+      const got = fmtHexCompact(t.uid);
+      if (got === expectedCompact) return true;
+      if (expectedCompact.length === 8 && t.uid.length > 4) {
+        return fmtHexCompact(t.uid.slice(-4)) === expectedCompact;
+      }
+      return false;
+    };
+
     try {
-      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs, {
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, initUid, timeoutMs, {
         quietEmpty: true,
         quietTimeout: true,
       });
-      if (targets.length) return targets[0];
+      if (targets.length && matchesTarget(targets[0])) return targets[0];
     } catch {}
-    // Fallback: brief RF field cycle wakes cards that ignore REQA in HALT state
+    // Fallback: brief RF field cycle wakes cards that entered HALT after a failed Crypto1 auth
     try {
       await this.drv.setRfField(false, false, { quiet: true });
-      await new Promise((r) => setTimeout(r, 12));
+      await new Promise((r) => setTimeout(r, 15));
     } catch {}
     finally {
       await this.drv.setRfField(true, false, { quiet: true }).catch(() => {});
     }
     try {
       await new Promise((r) => setTimeout(r, 8));
-      const targets = await this.drv.inListPassiveTarget(1, 0x00, new Uint8Array(0), timeoutMs, {
+      const targets = await this.drv.inListPassiveTarget(1, 0x00, initUid, timeoutMs, {
         quietEmpty: true,
         quietTimeout: true,
       });
-      if (targets.length) return targets[0];
+      if (targets.length && matchesTarget(targets[0])) return targets[0];
+      if (expectedCompact) {
+        // Fallback for readers/clones that ignore InitiatorData UID prefix when 2 cards are stacked
+        const both = await this.drv.inListPassiveTarget(2, 0x00, new Uint8Array(0), timeoutMs, {
+          quietEmpty: true,
+          quietTimeout: true,
+        });
+        const exact = both.find((x) => matchesTarget(x));
+        if (exact) {
+          if (exact.tg > 1) await this.drv.inSelect(exact.tg).catch(() => {});
+          return exact;
+        }
+      }
     } catch {}
     return null;
   }
 
   /**
    * Authenticate a MIFARE Classic sector trying all candidate Key A values first, then Key B values.
-   * Re-selects the card after each failed Crypto1 auth and aborts immediately if the card leaves the coil.
+   * Re-selects the exact target UID after each failed Crypto1 auth so stacked cards never hijack tg=1,
+   * and aborts immediately if the card leaves the coil.
    */
-  async _authMifareSector(tgRef, firstBlk, uid4, keyHexList, { tryKeyB = true } = {}) {
+  async _authMifareSector(tgRef, firstBlk, uid4, keyHexList, { tryKeyB = true, targetUid = null } = {}) {
     const parsedKeys = [];
     for (const kHex of keyHexList) {
       const key = parseHex(kHex);
       if (key.length === 6) parsedKeys.push([kHex, key]);
     }
+    const reselectUid = (targetUid instanceof Uint8Array && targetUid.length >= 4) ? targetUid : uid4;
     const modes = tryKeyB
       ? [['A', MIFARE_CMD_AUTH_A], ['B', MIFARE_CMD_AUTH_B]]
       : [['A', MIFARE_CMD_AUTH_A]];
@@ -859,7 +891,7 @@ export class TagManager {
         if (res.status === 0) {
           return { authed: true, keyHex: kHex, keyType: kType, cardLost: false };
         }
-        const re = await this._reselectIso14443A(180);
+        const re = await this._reselectIso14443A(180, reselectUid);
         if (!re) {
           return { authed: false, keyHex: '', keyType: 'A', cardLost: true };
         }
@@ -991,7 +1023,7 @@ export class TagManager {
               emit({ sector: sec, sectorIndex: si + 1, keyHex: kHex, keyType: kType, keyIndex: ki + 1, justFound: true });
               if (stopAtFirstKeyPerSector) break;
             } else {
-              const re = await this._reselectIso14443A(450);
+              const re = await this._reselectIso14443A(450, t.uid);
               if (re) tgRef.tg = re.tg;
             }
           }
@@ -1665,6 +1697,7 @@ export class TagManager {
 
         const auth = await this._authMifareSector(tgRef, firstBlk, uid4, orderedKeys, {
           tryKeyB: sec <= 1 || sec === 16 || cleanCustomKeys.length > 0 || matchedKeys.length > 0,
+          targetUid: uid,
         });
         if (auth.cardLost) {
           cardLost = true;
@@ -1695,7 +1728,7 @@ export class TagManager {
               });
             } else {
               // Recover if a single block read fails (e.g. read-protected block)
-              const re = await this._reselectIso14443A(180);
+              const re = await this._reselectIso14443A(180, uid);
               if (!re) { cardLost = true; break; }
               tgRef.tg = re.tg;
             }
@@ -2029,7 +2062,7 @@ export class TagManager {
           try {
             ev2Session = await ntag424AuthEv2First(this.drv, t.tg, { keyNo: wKeyNo, keyHex: candKey, selectApp: true });
           } catch {
-            throw new PN532Error(`NTAG 424 DNA File 02 Write requires Key #${wKeyNo} EV2 authentication - set App Key in Clone & Other #13`);
+            throw new PN532Error(`NTAG 424 DNA File 02 Write requires Key #${wKeyNo} EV2 authentication - set App Key in Clone & Tools #13`);
           }
           const fileImage = concatBytes(new Uint8Array([(nlen >>> 8) & 0xFF, nlen & 0xFF]), ndefBytes);
           await ntag424WriteData(this.drv, t.tg, {
@@ -2703,7 +2736,7 @@ export class TagManager {
       const trailerBlk = firstBlk + 3;
       const a = await this.drv.inDataExchange(tgRef.tg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, firstBlk]), curKey, uid4));
       if (a.status !== 0) {
-        const re = await this._reselectIso14443A(450);
+        const re = await this._reselectIso14443A(450, t.uid);
         if (re) tgRef.tg = re.tg;
         continue;
       }
@@ -3332,7 +3365,7 @@ export class TagManager {
     }
 
     // Re-select and verify readback under Sega Aime Key A 574343467632
-    const re = await this._reselectIso14443A(800);
+    const re = await this._reselectIso14443A(800, t.uid);
     const verifyTg = re ? re.tg : tgRef.tg;
     const reAuth = await this.drv.inDataExchange(verifyTg, concatBytes(new Uint8Array([MIFARE_CMD_AUTH_A, 0]), aimeKeyBytes, uid4));
     if (reAuth.status !== 0) {

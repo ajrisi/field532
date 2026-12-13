@@ -257,9 +257,9 @@ export const RECORD_DOCS = {
     },
   },
   filament: {
-    summary: '3D Printer Filament Spool metadata record for NDEF spool standards: OpenSpool (MIME "application/json") and OpenTag3D (MIME "application/opentag3d"). Non-NDEF raw/MIFARE formats (Bambu Lab RFID, Anycubic ACE Pro, Creality CFS) are written from Clone & Other (#4 3D Printer Filament Spool Writer).',
+    summary: '3D Printer Filament Spool metadata record for NDEF spool standards: OpenSpool (MIME "application/json") and OpenTag3D (MIME "application/opentag3d"). Non-NDEF raw/MIFARE formats (Bambu Lab RFID, Anycubic ACE Pro, Creality CFS) are written from Clone & Tools (#4 3D Printer Filament Spool Writer).',
     fields: {
-      format: 'Target 3D printer filament tag specification. OpenSpool and OpenTag3D are standard NDEF MIME records written on NTAG215/216; Bambu Lab RFID, Anycubic ACE Pro, and Creality CFS use raw MIFARE Classic / Type 2 page layouts in Clone & Other (#4 3D Printer Filament Spool Writer).',
+      format: 'Target 3D printer filament tag specification. OpenSpool and OpenTag3D are standard NDEF MIME records written on NTAG215/216; Bambu Lab RFID, Anycubic ACE Pro, and Creality CFS use raw MIFARE Classic / Type 2 page layouts in Clone & Tools (#4 3D Printer Filament Spool Writer).',
       preset: 'Quick-fill standard nozzle, bed, drying, diameter, and density values for common 3D printing polymers (PLA, PETG, ABS, ASA, TPU, PA-CF).',
       brand: 'Filament manufacturer or brand name (e.g. "Bambu Lab", "Polymaker", "Prusament", "Generic").',
       material: 'Base polymer type (e.g. "PLA", "PETG", "ABS", "ASA", "TPU", "PA", "PC").',

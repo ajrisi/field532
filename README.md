@@ -45,7 +45,7 @@ Field532 talks directly to the PN532 over HSU serial with no installation or dri
 
 ## 2. Hardware Setup
 
-Most USB PN532 modules consist of an NXP PN532 / PN5321 controller paired with a USB-to-UART serial bridge - including the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, the **Teyleten Robot PN532 V2.0 USB-C module (`1a86:7523`, WCH CH340E 12 MHz RC, hardwired HSU)**, **WCH CH343/CH9102**, **CH341A**, **Silicon Labs CP2102/CP2104**, **FTDI FT232R/FT232H/FT231X**, **Prolific PL2303**, or **ACS ACR122U (PN532 over USB CCID)**. Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, de-asserts `DTR#`/`RTS#` with startup settling so `RSTPD_N` is not glitched during crystal boot, auto-negotiates **1,288,000 bps Turbo HSU** on NULLLAB CH343P modules and **64-byte burst-verified 921,600 / 460,800 bps Turbo HSU** on Teyleten CH340E modules, and ships built-in **WebUSB drivers for WCH CH343P/CDC-ACM, WCH CH340E/CH341A, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U (CCID)** for native **Android Chrome USB OTG** and driverless Linux support.
+Most USB PN532 modules consist of an NXP PN532 / PN5321 controller paired with a USB-to-UART serial bridge - including the **NULLLAB PN532 USB-C module (`1a86:55d3`, WCH CH343P 6 Mbps)**, the **Teyleten Robot PN532 V2.0 USB-C module (`1a86:7523`, WCH CH340E 12 MHz RC, hardwired HSU)**, **WCH CH343/CH9102**, **CH341A**, **Silicon Labs CP2102/CP2104**, **FTDI FT232R/FT232H/FT231X**, **Prolific PL2303**, or **ACS ACR122U (PN532 over USB CCID)**. Field532 automatically fingerprints USB `VID:PID` hardware profiles on connect, connects immediately at **115,200 bps** (keeping CDC-ACM `DTR` active on CH343P/CH9102 while de-asserting `DTR#`/`RTS#` on CH340/Teyleten so `RSTPD_N` is not glitched during crystal boot), supports opt-in **1,288,000 bps Turbo HSU** (CH343P/FTDI) and **64-byte burst-verified 921,600 / 460,800 bps Turbo HSU** (CH340E) with fail-fast sync recovery, and ships built-in **WebUSB drivers for WCH CH343P/CDC-ACM, WCH CH340E/CH341A, Silicon Labs CP210x, FTDI FT232, Prolific PL2303, and ACS ACR122U (CCID)** for direct USB access across desktop Chrome/Edge, driverless Linux, and Android USB OTG.
 
 1. **Set the PN532 interface switches to HSU (UART) mode:**
    * `SEL0 = 0` (`OFF` / `L`)
@@ -62,7 +62,7 @@ Most USB PN532 modules consist of an NXP PN532 / PN5321 controller paired with a
 ### Option A: Hosted HTTPS Web App / Installable PWA (Zero Install)
 
 1. Open the hosted HTTPS URL in **Chrome, Edge, or Brave**.
-2. Click **Connect Web Serial** (desktop Chrome/Edge/Brave) or **Connect WebUSB (Android OTG)** (Android Chrome USB OTG & driverless Linux via built-in CH340E / CH343P drivers) in the startup prompt and pick your USB PN532 device.
+2. Click **Connect Web Serial** (OS serial port on desktop Chrome/Edge/Brave) or **Connect WebUSB (Direct USB)** (direct USB across desktop, driverless Linux, ACR122U CCID, and Android USB OTG via built-in drivers) in the startup prompt and pick your USB PN532 / ACR122U device.
 3. **Auto-Scan** is enabled by default; tap an NFC tag to the reader to inspect it.
 4. Click **Install App** in the top bar (or your browser's address-bar install icon) to install Field532 as a standalone offline desktop app.
 
@@ -144,7 +144,7 @@ Field532 encodes and decodes **all 32 NDEF record types** (plus Chunked NDEF and
 20. **Matter Smart Home Setup** (`MT:...`) - CSA Matter tap-to-commission onboarding payload URI.
 21. **Wi-Fi Easy Connect (DPP)** (`DPP:...;;`) - Wi-Fi Alliance Device Provisioning Protocol public-key onboarding URI (Channel, MAC, Info, Bootstrapping Key).
 22. **NFC Digital Product Passport (NDPP)** (`text/ndpp`) - Structured JSON sustainability, GTIN, serial, material, and compliance passport metadata.
-23. **3D Printer Filament** (`application/json` OpenSpool & `application/opentag3d` OpenTag3D) - Structured NDEF filament spool specifications (brand, material, subtype, RGB color, nozzle/bed/drying temperatures, diameter, weight, length, SKU) with polymer presets, plus automatic Read decoding for `application/vnd.openprinttag` (CBOR) and one-click redirect to **Clone & Other #4** for non-NDEF raw/MIFARE filament formats.
+23. **3D Printer Filament** (`application/json` OpenSpool & `application/opentag3d` OpenTag3D) - Structured NDEF filament spool specifications (brand, material, subtype, RGB color, nozzle/bed/drying temperatures, diameter, weight, length, SKU) with polymer presets, plus automatic Read decoding for `application/vnd.openprinttag` (CBOR) and one-click redirect to **Clone & Tools #4** for non-NDEF raw/MIFARE filament formats.
 24. **Windows LaunchApp** (`windows.com:LaunchApp`) - Microsoft Windows app launcher (Platform, Package Family Name / App ID, Arguments).
 25. **NFC Forum Connection Handover** (`RTD 'Hs'` / `'Hr'`) - Static Handover Select / Request referencing Alternative Carrier (`ac`) Record IDs and Carrier Power State.
 26. **NFC Forum RTD Signature** (`RTD 'Sig'`) - Standard NDEF digital signature record (version, signature algorithm code, hex signature).
@@ -199,15 +199,15 @@ Every record modal includes an **Optional NDEF Record ID** field (sets the `IL` 
 
 ### Write Tab
 
-* Click any of the **32 record types** to add it via a documented form with modal summaries and per-field hover tooltips (including **3D Printer Filament** for NDEF spool formats, with a direct link to **Clone & Other #4** for raw/MIFARE spool formats).
+* Click any of the **32 record types** to add it via a documented form with modal summaries and per-field hover tooltips (including **3D Printer Filament** for NDEF spool formats, with a direct link to **Clone & Tools #4** for raw/MIFARE spool formats).
 * **Drag-and-drop** (or use `↑`/`↓`) to reorder records, with a live byte-capacity bar across NTAG213 / 223 DNA / UL-AES (`144B`), NTAG 413 DNA / ST25TN01K (`160B`), NTAG 224 DNA (`208B`), NTAG 424 DNA (`256B`), ST25TB04K / SRIX4K (`484B`), NTAG215 (`504B`), NTAG216 (`888B`), and Ultralight (`48B`).
 * **Optional Hidden Trailing Data (Post-`0xFE`):** Embed a password-optional post-`0xFE` vault (`0xF533` unencrypted or `0xF532` AES-128-CBC + CMAC encrypted) or raw hidden bytes strictly after the `0xFE` NDEF terminator on Type 2 tags while keeping visible NDEF records intact.
 * **Optional Factory Lock Control TLV (`0x01`):** Prepend the chip-matched 5-byte NXP factory Lock Control TLV (`0x01 0x03 ...`) at Page 4 before the `0x03` NDEF TLV (off by default; automatically detected on Read, decoded bit-by-bit in Memory Explorer, and preserved on **Edit in Write** / **Clone**) for embedded readers that hardcode factory `+5B` NDEF byte offsets.
-* **Write to Tag (Type 1-4, MIFARE Classic, ST25TB, Ultralight AES & NTAG 224/424 DNA):** Writes and verifies Type 1-4, MIFARE Classic MAD1, and Type-B **ST25TB** tags, supporting **NTAG 224 DNA (208B)** & **MIFARE Ultralight AES (144B `CMAC_PROT`)** 3-pass AES-128 mutual auth (`0x1A 0x00`) and **NTAG 424 DNA** App Key #0 (`AuthenticateEV2First 0x71` + `WriteData 0x8D`), automatically clearing stale Type 2 `MIRROR_EN` or Type 4 SDM mirror offsets on static NDEF writes, and detecting `{UID}x{CTR}x{CMAC}` / `{PICC}` / `{TT}` templates with one-click jumps to **Clone & Other #6** or **#13**.
+* **Write to Tag (Type 1-4, MIFARE Classic, ST25TB, Ultralight AES & NTAG 224/424 DNA):** Writes and verifies Type 1-4, MIFARE Classic MAD1, and Type-B **ST25TB** tags, supporting **NTAG 224 DNA (208B)** & **MIFARE Ultralight AES (144B `CMAC_PROT`)** 3-pass AES-128 mutual auth (`0x1A 0x00`) and **NTAG 424 DNA** App Key #0 (`AuthenticateEV2First 0x71` + `WriteData 0x8D`), automatically clearing stale Type 2 `MIRROR_EN` or Type 4 SDM mirror offsets on static NDEF writes, and detecting `{UID}x{CTR}x{CMAC}` / `{PICC}` / `{TT}` templates with one-click jumps to **Clone & Tools #6** or **#13**.
 * **Batch Write:** Toggle Batch Write to program stacks of tags back-to-back automatically.
 * **Saved Profiles:** Store reusable layouts in your browser library, or export/import JSON and raw `.ndef` files.
 
-### Clone & Other Tab
+### Clone & Tools Tab
 
 Organized as **17 full-width collapsible cards** (**#1 Clone / Duplicate** and **#2 Erase / Format** open by default, with **Expand All / Collapse All** controls):
 
@@ -343,7 +343,7 @@ Each OS executable is built on its target platform. Pushing a `v*` tag (or runni
 
 ## 10. Testing & Project Layout
 
-Run the automated JavaScript unit & integration test suite (150 tests across 50 suites):
+Run the automated JavaScript unit & integration test suite (157 tests across 51 suites):
 
 ```bash
 node --experimental-global-webcrypto --test tests/test_web_core.mjs
@@ -416,7 +416,7 @@ field532/
 ├── validate_nfc_corpus.mjs      # Automated 4,000-file importer, lossless JSON & fuzz corpus validator
 ├── requirements.txt             # Optional Python dependencies (pyserial) for local serial bridge
 ├── LICENSE                      # MIT License
-├── tests/test_web_core.mjs      # Automated unit & integration test suite (150 tests across 50 suites)
+├── tests/test_web_core.mjs      # Automated unit & integration test suite (157 tests across 51 suites)
 └── .github/workflows/           # GitHub Pages & cross-platform macOS/Windows/Linux CI
 ```
 
@@ -428,7 +428,7 @@ field532/
 * **`CFGLCK` & `AUTHLIM`:** Password setup leaves `CFGLCK = 0` so you can change or remove the password later, and defaults `AUTHLIM = 0` (unlimited attempts) to avoid locking out a tag.
 * **Magic Card Block 0 (Gen1a/Gen2/Gen3/Gen4) & MIFARE Sector Trailers:** Writing Block 0 to an OTP FUID card or writing invalid access bits (`C1/C2/C3`) to a MIFARE Classic sector trailer can permanently brick the card or sector; Field532 auto-calculates Block 0 BCC, enforces valid inverted `C1/C2/C3` trailer bits, and blocks multi-tag writes whenever 2+ targets are on the coil.
 * **Ultralight AES / NTAG 224 / NTAG 424 Key Provisioning:** Field532 re-authenticates with newly written Ultralight AES `DataProtKey` pages (`K15..K00`) before lowering `AUTH0`, and auto-downloads a local JSON key-backup receipt whenever rotating NTAG 223/224 DNA or NTAG 424 DNA (`ChangeKey 0xC4`) AES-128 keys.
-* **Raw `InCommunicateThru` OTP & System Block Guards:** Direct Layer-2/3 block writes in **Clone & Other #15** and the **Memory Explorer** reject writes to factory UID, OTP lock, hardware down-counter, and system configuration blocks (ST25TB Blocks `0..6`/`255`, SR176 Blocks `0..3`/`15`, ASK CTS Block `0`, PicoPass Blocks `0..5`) and restore PN532 CIU framing registers automatically.
+* **Raw `InCommunicateThru` OTP & System Block Guards:** Direct Layer-2/3 block writes in **Clone & Tools #15** and the **Memory Explorer** reject writes to factory UID, OTP lock, hardware down-counter, and system configuration blocks (ST25TB Blocks `0..6`/`255`, SR176 Blocks `0..3`/`15`, ASK CTS Block `0`, PicoPass Blocks `0..5`) and restore PN532 CIU framing registers automatically.
 * **GPIO Pins (`P30-P35` & `P71-P72`):** PN532 GPIO outputs are 3.3V CMOS logic only (low current, ~10 mA max). Outputs must be explicitly armed before toggling (on NULLLAB PCBs, `P30-P35` are unrouted NC while `P71`/`P72` are exposed on `J1-4 MISO` / `J1-3 SCK` in HSU `[0, 0]` mode); never drive relays, motors, or 5V loads directly without a transistor/MOSFET driver.
 * **RF / Harmonic Experiments:** 13.56 MHz OOK, Harmonic FM/AM, and `RFRegulationTest` features are strictly for ultra-short-range bench and near-field testing.
 
